@@ -28,6 +28,7 @@ import {
 } from "lucide-react"
 import { formatTokens, formatUsd, splitModelEffort } from "../api"
 import type { SessionMessage } from "../types"
+import { copyText, downloadFromSrc, openContextMenu } from "./ContextMenu"
 import { MarkdownContent } from "./MarkdownContent"
 
 export interface LiveToolEvent {
@@ -1414,7 +1415,24 @@ export function AgentTurnCard({
                             <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
                               Параметры ({step.toolName})
                             </div>
-                            <pre className="text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap">
+                            <pre
+                              onContextMenu={(event) =>
+                                openContextMenu(
+                                  event,
+                                  [
+                                    {
+                                      label: "Копировать параметры",
+                                      hint: "⌘C",
+                                      icon: <Copy className="w-3.5 h-3.5" />,
+                                      onSelect: () =>
+                                        copyText(prettyJson(step.argsRaw || "{}"), "Параметры скопированы"),
+                                    },
+                                  ],
+                                  { title: step.toolName }
+                                )
+                              }
+                              className="text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap"
+                            >
                               {prettyJson(step.argsRaw || "{}")}
                             </pre>
                           </div>
@@ -1423,7 +1441,27 @@ export function AgentTurnCard({
                               <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
                                 Результат
                               </div>
-                              <pre className="text-zinc-300 overflow-x-auto max-h-52 whitespace-pre-wrap">
+                              <pre
+                                onContextMenu={(event) =>
+                                  openContextMenu(
+                                    event,
+                                    [
+                                      {
+                                        label: "Копировать результат",
+                                        hint: "⌘C",
+                                        icon: <Copy className="w-3.5 h-3.5" />,
+                                        onSelect: () =>
+                                          copyText(
+                                            prettyJson(step.resultRaw ?? ""),
+                                            "Результат скопирован"
+                                          ),
+                                      },
+                                    ],
+                                    { title: step.toolName }
+                                  )
+                                }
+                                className="text-zinc-300 overflow-x-auto max-h-52 whitespace-pre-wrap"
+                              >
                                 {prettyJson(step.resultRaw)}
                               </pre>
                             </div>
@@ -1449,7 +1487,45 @@ export function AgentTurnCard({
             </div>
           </div>
         ) : (
-          <div className="rounded-2xl rounded-bl-sm border border-white/[0.08] bg-[#12131e] px-4 py-3 text-sm text-zinc-100 leading-relaxed min-w-0 break-words">
+          <div
+            onContextMenu={(event) =>
+              openContextMenu(
+                event,
+                [
+                  {
+                    label: "Копировать ответ",
+                    hint: "⌘C",
+                    icon: <Copy className="w-3.5 h-3.5" />,
+                    onSelect: () => copyText(displayAnswer, "Ответ скопирован"),
+                  },
+                  {
+                    label: "Копировать без Markdown",
+                    onSelect: () =>
+                      copyText(
+                        displayAnswer
+                          .replace(/```[\s\S]*?```/g, (block) =>
+                            block.replace(/^```[^\n]*\n?/, "").replace(/```$/, "")
+                          )
+                          .replace(/[*_`>#]/g, "")
+                          .trim(),
+                        "Текст скопирован"
+                      ),
+                  },
+                  {
+                    label: "Сохранить как Markdown…",
+                    separatorBefore: true,
+                    onSelect: () =>
+                      downloadFromSrc(
+                        `data:text/markdown;charset=utf-8,${encodeURIComponent(displayAnswer)}`,
+                        `answer-${turn.finalMessage?.id || turn.firstMessage?.id || "session"}.md`
+                      ),
+                  },
+                ],
+                { title: "Ответ модели", subtitle: `${displayAnswer.length} симв.` }
+              )
+            }
+            className="rounded-2xl rounded-bl-sm border border-white/[0.08] bg-[#12131e] px-4 py-3 text-sm text-zinc-100 leading-relaxed min-w-0 break-words"
+          >
             <MarkdownContent content={displayAnswer} />
             {turn.isLive && turn.liveText && (
               <span className="inline-block w-1.5 h-4 mt-1 bg-cyan-400 animate-pulse align-middle" />

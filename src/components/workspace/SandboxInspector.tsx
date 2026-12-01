@@ -23,6 +23,7 @@ import {
 } from "lucide-react"
 import { formatAttachmentSize, type SandboxFileItem } from "./workspace-utils"
 import { CodeLines } from "./CodeView"
+import { copyText, openContextMenu } from "../ContextMenu"
 
 interface TreeNode {
   name: string
@@ -248,6 +249,34 @@ export function SandboxInspector({
           <div key={node.path}>
             <div
               style={{ paddingLeft: indentPx }}
+              onContextMenu={(event) =>
+                openContextMenu(
+                  event,
+                  [
+                    {
+                      label: isOpen ? "Свернуть папку" : "Развернуть папку",
+                      onSelect: () => toggleDir(node.path),
+                    },
+                    {
+                      label: "Копировать путь",
+                      icon: <Link2 className="w-3.5 h-3.5" />,
+                      onSelect: () => copyText(node.path, "Путь скопирован"),
+                    },
+                    {
+                      label: "Удалить папку со всем содержимым",
+                      separatorBefore: true,
+                      danger: true,
+                      disabled: isTemp,
+                      onSelect: () => {
+                        if (window.confirm(`Удалить папку «${node.path}» со всем содержимым?`)) {
+                          onDeleteFile(node.path)
+                        }
+                      },
+                    },
+                  ],
+                  { title: node.name, subtitle: node.path }
+                )
+              }
               className="w-full group flex items-center gap-1.5 pr-2 py-1 rounded-md hover:bg-white/[0.06] transition"
               title={node.path}
             >
@@ -329,6 +358,41 @@ export function SandboxInspector({
         <div
           key={node.path}
           style={{ paddingLeft: indentPx + 16 }}
+          onContextMenu={(event) =>
+            openContextMenu(
+              event,
+              [
+                {
+                  label: "Открыть",
+                  onSelect: () => onOpenFile(node.path),
+                },
+                {
+                  label: "Копировать путь",
+                  icon: <Link2 className="w-3.5 h-3.5" />,
+                  onSelect: () => copyText(node.path, "Путь скопирован"),
+                },
+                {
+                  label: "Копировать имя",
+                  onSelect: () => copyText(node.name, "Имя скопировано"),
+                },
+                ...(node.pcPath
+                  ? [
+                      {
+                        label: "Копировать путь на ПК",
+                        onSelect: () => copyText(node.pcPath!, "Путь на ПК скопирован"),
+                      },
+                    ]
+                  : []),
+                {
+                  label: node.tracked ? "Удалить отовсюду (и с ПК)" : "Удалить файл",
+                  separatorBefore: true,
+                  danger: true,
+                  onSelect: () => onDeleteFile(node.path),
+                },
+              ],
+              { title: node.name, subtitle: `${node.path}${node.tracked ? " · ↔ ПК" : ""}` }
+            )
+          }
           className={`group flex items-center gap-1.5 pr-2 py-1 rounded-md transition ${
             isSelected
               ? "bg-violet-500/20 text-white"

@@ -45,6 +45,12 @@ import {
   PROVIDER_CARDS,
   type ProviderCardDef,
 } from "./accounts/provider-cards"
+import {
+  AccountsStatsStrip,
+  QuotaStatsModal,
+  formatRelativeTime,
+  type AccountsStatsResponse,
+} from "./accounts/QuotaStats"
 
 export function AccountsView({
   client,
@@ -66,6 +72,10 @@ export function AccountsView({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc")
   const [refreshingId, setRefreshingId] = useState<string | null>(null)
   const [refreshingAll, setRefreshingAll] = useState(false)
+  const [refreshingQuotas, setRefreshingQuotas] = useState(false)
+  const [stats, setStats] = useState<AccountsStatsResponse | null>(null)
+  const [statsLoading, setStatsLoading] = useState(true)
+  const [statsOpen, setStatsOpen] = useState(false)
   const [editingAccount, setEditingAccount] = useState<SanitizedAccount | null>(null)
   const [addModal, setAddModal] = useState<{
     tab: "quick" | "import"
@@ -113,14 +123,38 @@ export function AccountsView({
     setSubscriptions(prxRes.subscriptions || [])
   }
 
+  async function loadStats() {
+    try {
+      const res = await client.get<AccountsStatsResponse>("/api/accounts/stats")
+      setStats(res)
+    } catch {
+      // Stats are an enrichment: never block the accounts page if the endpoint is unavailable.
+    } finally {
+      setStatsLoading(false)
+    }
+  }
+
   useEffect(() => {
     load().catch(() => {})
-    return client.subscribeEvents((event) => {
+    loadStats().catch(() => {})
+    const statsTimer = setInterval(() => {
+      loadStats().catch(() => {})
+    }, 30_000)
+    const unsubscribe = client.subscribeEvents((event) => {
       if (event.type === "account.updated") {
         load().catch(() => {})
+        // Debounced by the 30s poll; refresh stats a couple of seconds after the burst settles.
+        window.setTimeout(() => {
+          loadStats().catch(() => {})
+        }, 2_000)
       }
     })
+    return () => {
+      clearInterval(statsTimer)
+      unsubscribe()
+    }
   }, [client])
+
 
   async function handleExport() {
     try {
@@ -216,10 +250,60 @@ export function AccountsView({
         { id: tid }
       )
       await load()
+      await loadStats()
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
       setRefreshingAll(false)
+    }
+  }
+
+  async function handleRefreshQuotas() {
+    if (refreshingQuotas) return
+    setRefreshingQuotas(true)
+    const tid = toast.loading("Перечитываю квоты аккаунтов...")
+    try {
+      const res = await client.post<{ refreshedIds?: string[]; failedIds?: string[] }>(
+        "/api/accounts/refresh-quotas"
+      )
+      const ok = res?.refreshedIds?.length ?? 0
+      const failed = res?.failedIds?.length ?? 0
+      toast.success(
+        failed > 0 ? `Квоты обновлены: ${ok}, ошибок: ${failed}` : `Квоты обновлены (${ok})`,
+        { id: tid }
+      )
+      await load()
+      await loadStats()
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setRefreshingQuotas(false)
+    }
+  }
+
+  async function handleToggleAutoQuotaRefresh(enabled: boolean) {
+    try {
+      await client.patch("/api/settings", { autoQuotaRefreshEnabled: enabled })
+      setStats((prev) =>
+        prev
+          ? { ...prev, settings: { ...prev.settings, autoQuotaRefreshEnabled: enabled } }
+          : prev
+      )
+      toast.success(enabled ? "Автообновление квот включено" : "Автообновление квот выключено")
+    } catch (err) {
+      toast.error(err, "Не удалось изменить автообновление")
+    }
+  }
+
+  async function handleChangeQuotaInterval(seconds: number) {
+    try {
+      await client.patch("/api/settings", { quotaPollIntervalSec: seconds })
+      setStats((prev) =>
+        prev ? { ...prev, settings: { ...prev.settings, quotaPollIntervalSec: seconds } } : prev
+      )
+      toast.success(`Квоты будут обновляться каждые ${Math.round(seconds / 60)} мин`)
+    } catch (err) {
+      toast.error(err, "Не удалось изменить интервал")
     }
   }
 
@@ -333,6 +417,16 @@ export function AccountsView({
           </button>
         </div>
       </div>
+
+      <AccountsStatsStrip
+        stats={stats}
+        loading={statsLoading}
+        refreshing={refreshingQuotas}
+        onRefreshNow={handleRefreshQuotas}
+        onOpenDetails={() => setStatsOpen(true)}
+        onToggleAutoRefresh={handleToggleAutoQuotaRefresh}
+        onChangeInterval={handleChangeQuotaInterval}
+      />
 
       {/* Provider filter pills + Search + Sort toolbar */}
       {accounts.length > 0 && (
@@ -756,6 +850,26 @@ export function AccountsView({
                             {acc.isShared ? "Общий пул" : "Личный"}
                           </span>
                           <span
+                            className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400"
+                            title={
+                              acc.quota.lastCheckedAt
+                                ? `Квота проверена: ${new Date(acc.quota.lastCheckedAt).toLocaleString("ru-RU")}`
+                                : "Квота ещё не проверялась"
+                            }
+                          >
+                            квота: {formatRelativeTime(acc.quota.lastCheckedAt)}
+                          </span>
+                          <span
+                            className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400"
+                            title={
+                              acc.lastUsedAt
+                                ? `Последний запрос: ${new Date(acc.lastUsedAt).toLocaleString("ru-RU")}`
+                                : "Аккаунт ещё не использовался"
+                            }
+                          >
+                            запрос: {formatRelativeTime(acc.lastUsedAt)}
+                          </span>
+                          <span
                             className={`text-[10px] font-mono ${
                               countUsableModels(acc) === 0 && acc.models.length > 0 ? "text-rose-300" : "text-emerald-300"
                             }`}
@@ -933,6 +1047,16 @@ export function AccountsView({
           onSaved={load}
           onRefresh={handleRefresh}
           onDelete={handleDelete}
+        />
+      )}
+
+      {statsOpen && (
+        <QuotaStatsModal
+          stats={stats}
+          loading={statsLoading}
+          refreshing={refreshingQuotas}
+          onRefreshNow={handleRefreshQuotas}
+          onClose={() => setStatsOpen(false)}
         />
       )}
     </div>

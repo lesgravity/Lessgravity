@@ -1,0 +1,30 @@
+name: Prepare version
+description: >-
+  Derives the next release version from existing v* tags (patch bump) and writes it into
+  package.json so every platform builds artifacts with the same version number.
+
+outputs:
+  version:
+    description: Computed version (without the leading "v")
+    value: ${{ steps.ver.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - id: ver
+      shell: bash
+      run: |
+        set -euo pipefail
+        BASE=$(node -p "require('./package.json').version")
+        LATEST=$(git tag --list 'v*' --sort=-v:refname | head -1 | sed 's/^v//')
+        if [ -z "$LATEST" ]; then
+          NEXT="$BASE"
+        else
+          IFS='.' read -r MAJ MIN PAT <<< "$LATEST"
+          PAT=${PAT%%-*}
+          if [ -z "${PAT:-}" ]; then PAT=0; fi
+          NEXT="$MAJ.$MIN.$((PAT+1))"
+        fi
+        echo "version=$NEXT" >> "$GITHUB_OUTPUT"
+        npm pkg set version="$NEXT"
+        echo "Building version $NEXT"

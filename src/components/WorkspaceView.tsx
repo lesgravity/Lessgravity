@@ -23,6 +23,13 @@ import {
 import { formatTokens, formatUsd, type EngineApiClient } from "../api"
 import { toast } from "../toast"
 import {
+  copyImageFromSrc,
+  copyText,
+  downloadFromSrc,
+  guessFileName,
+  openContextMenu,
+} from "./ContextMenu"
+import {
   AgentTurnCard,
   groupSessionMessages,
   type LiveStageEvent,
@@ -1492,7 +1499,44 @@ export function WorkspaceView({
                         </div>
                       ) : (
                         <>
-                          <div className="max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border border-violet-500/35 px-4 py-3 text-sm text-zinc-100 space-y-2">
+                          <div
+                            onContextMenu={(event) =>
+                              openContextMenu(
+                                event,
+                                [
+                                  {
+                                    label: "Копировать сообщение",
+                                    hint: "⌘C",
+                                    icon: <Copy className="w-3.5 h-3.5" />,
+                                    onSelect: () => copyText(m.content, "Сообщение скопировано"),
+                                  },
+                                  {
+                                    label: "Копировать как цитату",
+                                    onSelect: () =>
+                                      copyText(
+                                        m.content
+                                          .split("\n")
+                                          .map((line) => `> ${line}`)
+                                          .join("\n"),
+                                        "Цитата скопирована"
+                                      ),
+                                  },
+                                  {
+                                    label: "Редактировать и перезапустить",
+                                    separatorBefore: true,
+                                    icon: <Pencil className="w-3.5 h-3.5" />,
+                                    disabled: m.id !== (messages[messages.length - 1]?.id ?? ""),
+                                    onSelect: () => {
+                                      setEditingMsgId(m.id)
+                                      setEditingText(m.content)
+                                    },
+                                  },
+                                ],
+                                { title: "Сообщение", subtitle: `${m.content.length} симв.` }
+                              )
+                            }
+                            className="max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border border-violet-500/35 px-4 py-3 text-sm text-zinc-100 space-y-2"
+                          >
                             {m.attachments && m.attachments.length > 0 && (
                               <div className="flex flex-wrap gap-2">
                                 {m.attachments.map((att) =>
@@ -1502,6 +1546,38 @@ export function WorkspaceView({
                                       type="button"
                                       onClick={() =>
                                         setLightboxImage({ src: att.dataUrl!, name: att.name })
+                                      }
+                                      onContextMenu={(event) =>
+                                        openContextMenu(
+                                          event,
+                                          [
+                                            {
+                                              label: "Копировать изображение",
+                                              hint: "⌘C",
+                                              icon: <Copy className="w-3.5 h-3.5" />,
+                                              onSelect: () => copyImageFromSrc(att.dataUrl!),
+                                            },
+                                            {
+                                              label: "Сохранить изображение…",
+                                              icon: <Download className="w-3.5 h-3.5" />,
+                                              onSelect: () =>
+                                                downloadFromSrc(
+                                                  att.dataUrl!,
+                                                  att.name || guessFileName(att.dataUrl!, "image")
+                                                ),
+                                            },
+                                            {
+                                              label: "Открыть крупно",
+                                              separatorBefore: true,
+                                              onSelect: () =>
+                                                setLightboxImage({
+                                                  src: att.dataUrl!,
+                                                  name: att.name,
+                                                }),
+                                            },
+                                          ],
+                                          { title: att.name, subtitle: formatAttachmentSize(att.size) }
+                                        )
                                       }
                                       className="group/img relative overflow-hidden rounded-xl border border-white/[0.15] bg-black/30 cursor-zoom-in"
                                       title={`${att.name} (${formatAttachmentSize(att.size)})`}
@@ -1810,6 +1886,29 @@ export function WorkspaceView({
             <img
               src={lightboxImage.src}
               alt={lightboxImage.name}
+              onContextMenu={(event) =>
+                openContextMenu(
+                  event,
+                  [
+                    {
+                      label: "Копировать изображение",
+                      hint: "⌘C",
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => copyImageFromSrc(lightboxImage.src),
+                    },
+                    {
+                      label: "Сохранить изображение…",
+                      icon: <Download className="w-3.5 h-3.5" />,
+                      onSelect: () =>
+                        downloadFromSrc(
+                          lightboxImage.src,
+                          lightboxImage.name || guessFileName(lightboxImage.src, "image")
+                        ),
+                    },
+                  ],
+                  { title: lightboxImage.name }
+                )
+              }
               className="max-w-[92vw] max-h-[82vh] rounded-2xl border border-white/15 shadow-2xl object-contain"
             />
             <div className="text-xs font-mono text-zinc-300 bg-black/60 px-3 py-1 rounded-full border border-white/10">

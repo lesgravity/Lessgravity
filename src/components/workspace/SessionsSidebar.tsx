@@ -2,6 +2,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy as CopyIcon,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -12,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react"
 import type { AgentProject, AgentSession } from "../../types"
+import { copyText, openContextMenu } from "../ContextMenu"
 
 interface SessionRowProps {
   session: AgentSession
@@ -34,6 +36,37 @@ function SessionRow({
   return (
     <div
       onClick={() => onSelect(session.id)}
+      onContextMenu={(event) =>
+        openContextMenu(
+          event,
+          [
+            { label: "Открыть сессию", onSelect: () => onSelect(session.id) },
+            {
+              label: "Копировать название",
+              icon: <CopyIcon className={iconCls} />,
+              onSelect: () => copyText(session.title, "Название скопировано"),
+            },
+            {
+              label: "Копировать ID",
+              hint: session.id.slice(0, 10),
+              onSelect: () => copyText(session.id, "ID скопирован"),
+            },
+            {
+              label: "Настройки сессии",
+              separatorBefore: true,
+              icon: <Settings2 className={iconCls} />,
+              onSelect: () => onOpenSettings(session),
+            },
+            {
+              label: "Удалить сессию",
+              danger: true,
+              icon: <Trash2 className={iconCls} />,
+              onSelect: () => onDelete(session.id),
+            },
+          ],
+          { title: session.title, subtitle: session.model }
+        )
+      }
       className={`group flex items-center justify-between gap-1.5 ${
         compact ? "px-2.5 py-2" : "px-3 py-2.5"
       } rounded-xl cursor-pointer transition ${

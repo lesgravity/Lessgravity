@@ -32,6 +32,7 @@ import type {
   UnifiedModel,
 } from "../../types"
 import { ProviderBadge, QuotaBar } from "../Logo"
+import { openTextEditingMenu } from "../ContextMenu"
 import {
   EFFORT_META,
   contextTone,
@@ -328,6 +329,7 @@ export function PromptComposer({
         <textarea
           style={{ height: textareaHeight }}
           value={prompt}
+          onContextMenu={(e) => openTextEditingMenu(e, e.currentTarget)}
           onPaste={(e) => {
             const items = Array.from(e.clipboardData?.items || [])
             const files: File[] = []

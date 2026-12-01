@@ -23,13 +23,17 @@ import {
   Check,
   Code2,
   Copy,
+  Download,
+  ExternalLink,
   GitBranch,
   Info,
   Lightbulb,
+  Maximize2,
   ShieldAlert,
   WrapText,
   X,
 } from "lucide-react"
+import { copyImageFromSrc, copyText, downloadFromSrc, guessFileName, openContextMenu } from "./ContextMenu"
 
 const SANITIZE_SCHEMA = {
   ...defaultSchema,
@@ -150,8 +154,31 @@ function MermaidBlock({ code }: { code: string }) {
     setTimeout(() => setCopied(false), 1500)
   }
 
+  function handleContextMenu(event: React.MouseEvent) {
+    openContextMenu(
+      event,
+      [
+        {
+          label: "Копировать код диаграммы",
+          hint: "⌘C",
+          icon: <Copy className="w-3.5 h-3.5" />,
+          onSelect: () => copyText(code, "Код диаграммы скопирован"),
+        },
+        {
+          label: "Копировать как Markdown",
+          icon: <Code2 className="w-3.5 h-3.5" />,
+          onSelect: () => copyText("```mermaid\n" + code + "\n```", "Блок скопирован"),
+        },
+      ],
+      { title: "Mermaid-диаграмма", subtitle: `${code.split("\n").length} строк` }
+    )
+  }
+
   return (
-    <div className="my-2.5 rounded-xl border border-white/[0.09] bg-[#090a12] overflow-hidden">
+    <div
+      onContextMenu={handleContextMenu}
+      className="my-2.5 rounded-xl border border-white/[0.09] bg-[#090a12] overflow-hidden"
+    >
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-white/[0.07] bg-white/[0.03] text-[11px] font-mono text-zinc-400">
         <span className="inline-flex items-center gap-1.5 text-cyan-300">
           <GitBranch className="w-3.5 h-3.5" /> mermaid
@@ -214,8 +241,48 @@ function CodeBlock({
     setTimeout(() => setCopied(false), 1500)
   }
 
+  function handleContextMenu(event: React.MouseEvent) {
+    openContextMenu(
+      event,
+      [
+        {
+          label: "Копировать код",
+          hint: "⌘C",
+          icon: <Copy className="w-3.5 h-3.5" />,
+          onSelect: () => copyText(code, "Код скопирован"),
+        },
+        {
+          label: "Копировать как Markdown",
+          icon: <Code2 className="w-3.5 h-3.5" />,
+          onSelect: () => copyText("```" + (language || "") + "\n" + code + "\n```", "Блок скопирован"),
+        },
+        {
+          label: "Сохранить как файл…",
+          separatorBefore: true,
+          icon: <Download className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            const ext = language && /^[a-z0-9+#]+$/i.test(language) ? language : "txt"
+            downloadFromSrc(
+              `data:text/plain;charset=utf-8,${encodeURIComponent(code)}`,
+              `snippet.${ext}`
+            )
+          },
+        },
+        {
+          label: wrapped ? "Отключить перенос строк" : "Переносить длинные строки",
+          icon: <WrapText className="w-3.5 h-3.5" />,
+          onSelect: () => setWrapped((v) => !v),
+        },
+      ],
+      { title: language ? `Код · ${language}` : "Код", subtitle: `${code.split("\n").length} строк` }
+    )
+  }
+
   return (
-    <div className="my-2.5 rounded-xl border border-white/[0.09] bg-[#090a12] overflow-hidden">
+    <div
+      onContextMenu={handleContextMenu}
+      className="my-2.5 rounded-xl border border-white/[0.09] bg-[#090a12] overflow-hidden"
+    >
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-white/[0.07] bg-white/[0.03] text-[11px] font-mono text-zinc-400">
         <span>{language || "code"}</span>
         <div className="flex items-center gap-1">
@@ -253,6 +320,57 @@ function CodeBlock({
         {renderedCode}
       </pre>
     </div>
+  )
+}
+
+/** Right-click menu for every image rendered from markdown (copy / save / open / zoom). */
+function openImageMenu(
+  event: React.MouseEvent,
+  src: string,
+  alt: string | undefined,
+  onZoom: () => void
+): void {
+  const isRemote = /^https?:/i.test(src)
+  openContextMenu(
+    event,
+    [
+      {
+        label: "Копировать изображение",
+        hint: "⌘C",
+        icon: <Copy className="w-3.5 h-3.5" />,
+        onSelect: () => copyImageFromSrc(src),
+      },
+      {
+        label: "Сохранить изображение…",
+        icon: <Download className="w-3.5 h-3.5" />,
+        onSelect: () => downloadFromSrc(src, guessFileName(src, alt || "image")),
+      },
+      {
+        label: "Открыть в браузере",
+        separatorBefore: true,
+        icon: <ExternalLink className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          if (isRemote && typeof window.lessgravityDesktop !== "undefined") {
+            window.lessgravityDesktop.openExternal(src).catch(() => {})
+          } else {
+            window.open(src, "_blank", "noopener")
+          }
+        },
+      },
+      {
+        label: "Копировать ссылку",
+        icon: <Code2 className="w-3.5 h-3.5" />,
+        disabled: src.startsWith("data:"),
+        onSelect: () => copyText(src, "Ссылка скопирована"),
+      },
+      {
+        label: "Открыть крупно",
+        separatorBefore: true,
+        icon: <Maximize2 className="w-3.5 h-3.5" />,
+        onSelect: onZoom,
+      },
+    ],
+    { title: alt || "Изображение" }
   )
 }
 
@@ -484,6 +602,9 @@ export const MarkdownContent = memo(function MarkdownContent({
                 src={src}
                 alt={alt || ""}
                 onClick={() => setLightboxSrc({ src, alt })}
+                onContextMenu={(event) =>
+                  openImageMenu(event, src, alt, () => setLightboxSrc({ src, alt }))
+                }
                 className="my-2 max-w-full max-h-80 rounded-xl border border-white/[0.1] object-contain cursor-zoom-in hover:border-violet-400/50 transition"
               />
             )
@@ -550,6 +671,9 @@ export const MarkdownContent = memo(function MarkdownContent({
             src={lightboxSrc.src}
             alt={lightboxSrc.alt || ""}
             onClick={(e) => e.stopPropagation()}
+            onContextMenu={(event) =>
+              openImageMenu(event, lightboxSrc.src, lightboxSrc.alt, () => {})
+            }
             className="max-w-[92vw] max-h-[88vh] rounded-2xl border border-white/15 shadow-2xl object-contain"
           />
         </div>
