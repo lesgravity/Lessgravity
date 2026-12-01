@@ -332,13 +332,22 @@ export function openTextEditingMenu(
     field.setSelectionRange(start, end)
     let inserted = false
     try {
-      inserted = document.execCommand("insertText", false, text)
+      inserted = text
+        ? document.execCommand("insertText", false, text)
+        : document.execCommand("delete")
     } catch {
       inserted = false
     }
     if (!inserted) {
       const next = field.value.slice(0, start) + text + field.value.slice(end)
-      field.value = next
+      // Use the native setter so React's value tracker notices the change.
+      const proto =
+        field instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set
+      if (setter) setter.call(field, next)
+      else field.value = next
       field.dispatchEvent(new Event("input", { bubbles: true }))
       field.setSelectionRange(start + text.length, start + text.length)
     }
