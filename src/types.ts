@@ -1,0 +1,496 @@
+export interface ServerProfile {
+  id: string
+  name: string
+  url: string
+  apiKey: string
+  isLocalDocker: boolean
+  username?: string
+  role?: "admin" | "user"
+  isMasterAdmin?: boolean
+}
+
+export interface LocalDockerImageInfo {
+  id: string
+  repository: string
+  tag: string
+  fullName: string
+  size: string
+  createdSince: string
+}
+
+export interface DockerDeployOptions {
+  image?: string
+  port?: number
+  preferLocalBuild?: boolean
+  localSourceMode?: "folder" | "image" | "tar"
+  localBuildDir?: string
+  localImage?: string
+  localImageTar?: string
+}
+
+export interface DesktopBridgeApi {
+  getInfo: () => Promise<{
+    isElectron: boolean
+    platform: string
+    arch: string
+    appVersion: string
+    userDataDir?: string
+  }>
+  listProfiles: () => Promise<ServerProfile[]>
+  saveProfiles: (profiles: ServerProfile[]) => Promise<boolean>
+  dockerStatus: () => Promise<DockerStatus>
+  dockerListImages: () => Promise<LocalDockerImageInfo[]>
+  dockerLocalCredentials: () => Promise<{ url: string; adminApiKey: string } | null>
+  dockerDeploy: (opts?: DockerDeployOptions) => Promise<{
+    ok: boolean
+    url: string
+    adminApiKey: string
+    isLocalDeploy: boolean
+    logs: string
+    error?: string
+  }>
+  dockerControl: (action: "start" | "stop" | "restart") => Promise<{ ok: boolean; output: string }>
+  dockerLogs: (tail?: number) => Promise<string>
+  dockerDeployLogs: () => Promise<string[]>
+  pcBridgeGetState: () => Promise<PcBridgeState>
+  pcBridgeConfigure: (cfg: { serverUrl: string | null; apiKey: string | null }) => Promise<PcBridgeState>
+  pcBridgeSetEnabled: (enabled: boolean) => Promise<PcBridgeState>
+  onPcBridgeState: (cb: (state: PcBridgeState) => void) => () => void
+  launchOAuthHelper: (options: {
+    authUrl: string
+    callbackPort?: number
+    callbackPath?: string
+    mode?: "system_browser" | "isolated_proxy"
+    proxyRules?: string
+  }) => Promise<{ ok: boolean; code?: string; state?: string; fullCallbackUrl?: string; error?: string }>
+  cancelOAuthHelper: () => Promise<boolean>
+  openExternal: (url: string) => Promise<void>
+  openPath: (targetPath: string) => Promise<string>
+  pickFolder: (defaultPath?: string, title?: string) => Promise<string | null>
+  pickFile: (options?: {
+    title?: string
+    defaultPath?: string
+    filters?: Array<{ name: string; extensions: string[] }>
+  }) => Promise<string | null>
+}
+
+declare global {
+  interface Window {
+    lessgravityDesktop?: DesktopBridgeApi
+  }
+}
+
+export interface DockerStatus {
+  installed: boolean
+  daemonRunning: boolean
+  composeAvailable: boolean
+  version: string | null
+  containerName: string
+  containerRunning: boolean
+  containerStatus: string
+  localUrl: string
+  hasLocalAdminKey: boolean
+  deployDir: string
+  detectedLocalDir?: string | null
+  error?: string
+}
+
+export interface PcBridgeState {
+  enabled: boolean
+  connected: boolean
+  serverUrl: string | null
+  clientId: string
+  hostname: string
+  platform: string
+  arch: string
+  lastConnectedAt: string | null
+  lastError: string | null
+}
+
+export interface AuthMeResponse {
+  user: {
+    id: string
+    username: string
+    displayName: string
+    role: "admin" | "user"
+    isMasterAdmin: boolean
+    scopes: string[]
+    quotas: UserQuotas
+  }
+  server: {
+    name: string
+    version: string
+    isLocalDeploy: boolean
+    adminKeySource?: string
+    opencode: {
+      enabled: boolean
+      available: boolean
+      url: string
+      configPath: string
+      lastError: string | null
+    }
+    singbox: { available: boolean; running: boolean }
+    pcOnline: boolean
+  }
+}
+
+export interface UserQuotas {
+  maxRequestsPerMinute: number
+  maxDailyTokens: number
+  maxMonthlyTokens: number
+  allowedProviders: string[]
+  allowedModels: string[]
+  canUseSharedAccounts: boolean
+  canAddOwnAccounts: boolean
+  canUseSandbox: boolean
+  canUsePcBridge: boolean
+  canManageOwnProxies: boolean
+  maxConcurrentSessions: number
+}
+
+export type EffortLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+export type OrchestratorRoleId = "planner" | "worker" | "reviewer" | "fast"
+export type OrchestratorMode = "smart_stages" | "always_pipeline" | "single_chain"
+
+export interface OrchestratorRoleConfig {
+  enabled: boolean
+  model: string
+  fallbackModels?: string[]
+  effort?: EffortLevel | ""
+  instruction?: string
+}
+
+export interface OrchestratorSchema {
+  mode: OrchestratorMode
+  description?: string
+  roles: {
+    planner?: OrchestratorRoleConfig
+    worker: OrchestratorRoleConfig
+    reviewer?: OrchestratorRoleConfig
+    fast?: OrchestratorRoleConfig
+  }
+}
+
+export type SessionPlanStepStatus = "pending" | "in_progress" | "done" | "failed" | "skipped"
+
+export interface SessionPlanStep {
+  id: string
+  title: string
+  status: SessionPlanStepStatus
+  detail?: string
+}
+
+export interface SessionPlan {
+  title: string
+  steps: SessionPlanStep[]
+  updatedAt: string
+}
+
+export interface QuotaWindowLimit {
+  id: string
+  label: string
+  remainingPct: number
+  resetAt?: string | null
+  unlimited?: boolean
+  used?: number
+  remaining?: number
+  limit?: number
+  unit?: string
+}
+
+export interface QuotaGroup {
+  id: string
+  displayName: string
+  description?: string
+  models?: string[]
+  windows: QuotaWindowLimit[]
+}
+
+export interface AccountRateLimitSnapshot {
+  requestsLimit?: number | null
+  requestsRemaining?: number | null
+  tokensLimit?: number | null
+  tokensRemaining?: number | null
+  resetAt?: string | null
+  updatedAt?: string | null
+}
+
+export interface AccountBillingState {
+  mode: "payg"
+  balanceAvailable?: boolean
+  balanceAmount?: number | null
+  balanceCurrency?: string
+  grantedBalance?: number | null
+  toppedUpBalance?: number | null
+  spentUsd?: number
+  spent24hUsd?: number
+  requests24h?: number
+  tokens24h?: number
+  monthlyBudgetUsd?: number | null
+  rateLimit?: AccountRateLimitSnapshot
+  lastBalanceCheckedAt?: string | null
+}
+
+export interface UnifiedModel {
+  id: string
+  displayName: string
+  family: string
+  providers: string[]
+  accountsReady: number
+  accountsTotal: number
+  avgQuotaPct: number
+  bestTier: string
+  contextWindow: number
+  maxOutputTokens: number
+  supportsTools: boolean
+  supportsVision: boolean
+  supportsThinking: boolean
+  availableEfforts?: EffortLevel[]
+  defaultEffort?: EffortLevel
+  effortVariants?: Record<string, string>
+  rawModelIds?: string[]
+  isProfile?: boolean
+  isOrchestrator?: boolean
+  orchestratorMode?: OrchestratorMode
+  orchestratorRoles?: Array<{
+    role: OrchestratorRoleId
+    label: string
+    model: string
+    effort?: EffortLevel
+  }>
+  profileModels?: string[]
+  profileStrategy?: string
+  ownerUserId?: string | null
+  inputCostPer1M: number
+  outputCostPer1M: number
+}
+
+export interface SanitizedAccount {
+  id: string
+  ownerUserId: string | null
+  isShared: boolean
+  provider: string
+  authType: string
+  label: string
+  email: string
+  tier: string
+  subscriptionName?: string
+  stickyProxyId?: string | null
+  stickyProxyName?: string | null
+  stickyCountry?: string | null
+  proxyMode: "auto" | "direct" | "specific" | "pool"
+  proxyId: string | null
+  models: string[]
+  quota: {
+    overallRemainingPct: number
+    fiveHourRemainingPct?: number
+    weeklyRemainingPct?: number
+    resetAt?: string | null
+    subscriptionName?: string
+    groups?: QuotaGroup[]
+    billing?: AccountBillingState
+    lastCheckedAt?: string | null
+    source?: "live_api" | "estimated" | "manual"
+  }
+  billing?: AccountBillingState | null
+  healthStatus: "healthy" | "rate_limited" | "forbidden_403" | "expired_401" | "error" | "disabled"
+  cooldownUntil: string | null
+  priority: number
+  weight: number
+  enabled: boolean
+  totalRequests: number
+  totalTokens: number
+  lastUsedAt: string | null
+  lastError: string
+  credentialSummary: {
+    hasApiKey: boolean
+    hasAccessToken: boolean
+    hasRefreshToken: boolean
+    expiresAt: string | null
+    baseUrl: string
+    projectId: string
+    secretHint: string
+  }
+}
+
+export interface SanitizedProxy {
+  id: string
+  name: string
+  protocol: string
+  maskedUri: string
+  host: string
+  port: number
+  country: string
+  tags: string[]
+  subscriptionId: string | null
+  localPort: number | null
+  enabled: boolean
+  healthStatus: "healthy" | "degraded" | "blocked" | "unchecked"
+  latencyMs: number | null
+  verifiedDomains: Record<
+    string,
+    { ok: boolean; statusCode: number; latencyMs: number; checkedAt: string; blockedReason?: string }
+  >
+  failCount: number
+  cooldownUntil: string | null
+  lastCheckedAt: string | null
+  lastError: string
+}
+
+export interface ProxySubscriptionSummary {
+  id: string
+  name: string
+  nodeCount: number
+}
+
+export interface BypassRule {
+  id: string
+  domainPattern: string
+  service: string
+  strategy: "auto_canary" | "proxy_pool" | "specific_proxy" | "direct"
+  proxyId: string | null
+  forceIpv4: boolean
+  dohEnabled: boolean
+  canaryUrl: string
+  enabled: boolean
+  priority: number
+}
+
+export interface ModelRouteRule {
+  id: string
+  ownerUserId?: string | null
+  name: string
+  pattern: string
+  matchType: "exact" | "prefix" | "regex"
+  targetModel: string
+  targetProvider: string
+  strategy: "highest_quota" | "tiered_priority" | "round_robin" | "lowest_latency"
+  fallbackModels: string[]
+  orchestrator?: OrchestratorSchema
+  isBackgroundDowngrade: boolean
+  enabled: boolean
+  priority: number
+}
+
+export interface ChatAttachment {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  kind: "image" | "text" | "binary"
+  dataUrl?: string
+  textContent?: string
+  savedPath?: string
+}
+
+export type PcPermissionMode = "ask_always" | "ask_smart" | "full_access"
+
+export interface AgentProject {
+  id: string
+  userId: string
+  name: string
+  rootPath: string
+  description: string
+  defaultModel: string
+  defaultSystemPrompt: string
+  defaultPermissionMode: PcPermissionMode | ""
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AgentSession {
+  id: string
+  userId: string
+  projectId: string | null
+  title: string
+  model: string
+  runtime: "auto" | "opencode" | "native"
+  systemPrompt: string
+  sandboxPath: string
+  status: "idle" | "running" | "awaiting_pc_approval" | "paused" | "error" | "archived"
+  activeRunId: string | null
+  metadata?: {
+    permissionMode?: PcPermissionMode
+    reasoningEffort?: EffortLevel
+    workingDir?: string
+    plan?: SessionPlan | null
+    interrupted?: {
+      reason: "stopped" | "error" | "max_steps"
+      error?: string
+      at: string
+    } | null
+    [key: string]: unknown
+  }
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SessionMessage {
+  id: string
+  sessionId: string
+  seq: number
+  role: "system" | "user" | "assistant" | "tool"
+  content: string
+  thinking: string
+  toolCalls: Array<{ id: string; name: string; arguments: string }> | null
+  toolCallId: string | null
+  toolName: string | null
+  model: string
+  accountId: string
+  usage?: Record<string, unknown>
+  attachments?: ChatAttachment[]
+  createdAt: string
+}
+
+export interface PcApproval {
+  id: string
+  sessionId: string
+  runId: string
+  toolCallId: string
+  userId: string
+  clientId: string
+  toolName: string
+  args: Record<string, unknown>
+  reason: string
+  riskLevel: "low" | "medium" | "high"
+  status: "pending" | "approved" | "denied" | "expired" | "offline"
+  createdAt: string
+  resolvedAt: string | null
+}
+
+export interface ServerSettings {
+  serverName: string
+  agentRuntimeMode: "auto" | "opencode" | "native"
+  rotationStrategy: "highest_quota" | "tiered_priority" | "round_robin" | "lowest_latency"
+  autoRotateOn429: boolean
+  autoRefreshOn401: boolean
+  autoSkipOn403: boolean
+  rateLimitCooldownSec: number
+  forbiddenCooldownSec: number
+  backgroundDowngradeEnabled: boolean
+  backgroundDowngradeModel: string
+  autoProxyEnabled: boolean
+  forceIpv4: boolean
+  dohEnabled: boolean
+  dohServers: string[]
+  canaryProbeIntervalSec: number
+  proxyFailCooldownSec: number
+  quotaPollIntervalSec: number
+  sandboxCommandTimeoutSec: number
+  sandboxMaxOutputKb: number
+  pcApprovalTimeoutSec: number
+  allowPcBridge: boolean
+  requireManualPcApproval: boolean
+  logRetentionDays: number
+  maxConcurrentRunsPerUser: number
+  customSystemPromptPrefix: string
+}
+
+export type NavTab =
+  | "workspace"
+  | "dashboard"
+  | "accounts"
+  | "proxies"
+  | "gateway"
+  | "monitor"
+  | "admin"

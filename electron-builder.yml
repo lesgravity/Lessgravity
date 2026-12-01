@@ -1,0 +1,26 @@
+appId: dev.lessgravity.desktop
+productName: Lessgravity
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+mac:
+  category: public.app-category.developer-tools
+  identity: null
+  target:
+    - dmg
+    - zip
+win:
+  target:
+    - portable
+linux:
+  target:
+    - AppImage
+  category: Development
+  maintainer: Lessgravity <dev@lessgravity.dev>
+protocols:
+  - name: Lessgravity
+    schemes:
+      - lessgravity

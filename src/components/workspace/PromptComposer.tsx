@@ -1,0 +1,782 @@
+import { useMemo, useRef, useState } from "react"
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  File,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  Paperclip,
+  Play,
+  Search,
+  Send,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Undo2,
+  Wand2,
+  Workflow,
+  X,
+  Zap,
+} from "lucide-react"
+import type {
+  AgentSession,
+  ChatAttachment,
+  EffortLevel,
+  PcBridgeState,
+  PcPermissionMode,
+  UnifiedModel,
+} from "../../types"
+import { ProviderBadge, QuotaBar } from "../Logo"
+import {
+  EFFORT_META,
+  formatAttachmentSize,
+  SLASH_COMMANDS,
+  type ComposerPicker,
+} from "./workspace-utils"
+
+interface PromptComposerProps {
+  prompt: string
+  sending: boolean
+  enhancing?: boolean
+  canUndoEnhance?: boolean
+  activeSessionStatus: AgentSession["status"] | undefined
+  pendingAttachments: ChatAttachment[]
+  userPromptHistory: string[]
+  historyCursor: number
+  models: UnifiedModel[]
+  selectedModel: string
+  selectedEffort: EffortLevel
+  permissionMode: PcPermissionMode
+  effectivePcOnline: boolean
+  pcBridgeState: PcBridgeState | null
+  openPicker: ComposerPicker
+  onOpenPickerChange: (picker: ComposerPicker) => void
+  onPromptChange: (value: string) => void
+  onHistoryCursorChange: (cursor: number) => void
+  onAddFiles: (files: FileList | File[]) => void
+  onRemoveAttachment: (id: string) => void
+  onOpenLightbox: (img: { src: string; name: string }) => void
+  onRunSlashCommand: (cmd: string) => void
+  onSelectModel: (model: UnifiedModel) => void
+  onSelectEffort: (effort: EffortLevel) => void
+  onSelectPermissionMode: (mode: PcPermissionMode) => void
+  onTogglePcBridge: (enabled: boolean) => void
+  onEnhancePrompt?: () => void
+  onUndoEnhance?: () => void
+  onGoToAccounts?: () => void
+  canContinue?: boolean
+  onContinue?: () => void
+  onStop: () => void
+  onSend: () => void
+}
+
+export function PromptComposer({
+  prompt,
+  sending,
+  enhancing,
+  canUndoEnhance,
+  activeSessionStatus,
+  pendingAttachments,
+  userPromptHistory,
+  historyCursor,
+  models,
+  selectedModel,
+  selectedEffort,
+  permissionMode,
+  effectivePcOnline,
+  pcBridgeState,
+  openPicker,
+  onOpenPickerChange,
+  onPromptChange,
+  onHistoryCursorChange,
+  onAddFiles,
+  onRemoveAttachment,
+  onOpenLightbox,
+  onRunSlashCommand,
+  onSelectModel,
+  onSelectEffort,
+  onSelectPermissionMode,
+  onTogglePcBridge,
+  onEnhancePrompt,
+  onUndoEnhance,
+  onGoToAccounts,
+  canContinue,
+  onContinue,
+  onStop,
+  onSend,
+}: PromptComposerProps) {
+  const [slashIdx, setSlashIdx] = useState(0)
+  const [modelSearch, setModelSearch] = useState("")
+  const [textareaHeight, setTextareaHeight] = useState<number>(() => {
+    const raw = Number(localStorage.getItem("lg:composerHeight"))
+    return Number.isFinite(raw) && raw >= 60 && raw <= 420 ? raw : 84
+  })
+  const [resizingHeight, setResizingHeight] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  function startResizeHeight(e: React.MouseEvent) {
+    e.preventDefault()
+    const startY = e.clientY
+    const startH = textareaHeight
+    setResizingHeight(true)
+    const prevCursor = document.body.style.cursor
+    const prevUserSelect = document.body.style.userSelect
+    document.body.style.cursor = "ns-resize"
+    document.body.style.userSelect = "none"
+
+    let latestH = startH
+    const onMove = (ev: MouseEvent) => {
+      const dy = startY - ev.clientY
+      latestH = Math.max(60, Math.min(420, Math.round(startH + dy)))
+      setTextareaHeight(latestH)
+    }
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove)
+      window.removeEventListener("mouseup", onUp)
+      document.body.style.cursor = prevCursor
+      document.body.style.userSelect = prevUserSelect
+      setResizingHeight(false)
+      localStorage.setItem("lg:composerHeight", String(latestH))
+    }
+    window.addEventListener("mousemove", onMove)
+    window.addEventListener("mouseup", onUp)
+  }
+
+  const slashMatches = useMemo(() => {
+    if (!prompt.startsWith("/") || prompt.includes("\n") || prompt.includes(" ")) return []
+    const q = prompt.toLowerCase()
+    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q))
+  }, [prompt])
+
+  const filteredModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase()
+    const matched = !q
+      ? models
+      : models.filter(
+          (m) =>
+            m.id.toLowerCase().includes(q) ||
+            m.displayName.toLowerCase().includes(q) ||
+            m.providers.some((p) => p.toLowerCase().includes(q)) ||
+            (m.profileModels || []).some((pm) => pm.toLowerCase().includes(q)) ||
+            (m.orchestratorRoles || []).some(
+              (r) => r.label.toLowerCase().includes(q) || r.model.toLowerCase().includes(q)
+            )
+        )
+    // Always pin the currently selected model at the very top of the list
+    const idx = matched.findIndex((m) => m.id === selectedModel)
+    if (idx <= 0) return matched
+    return [matched[idx], ...matched.slice(0, idx), ...matched.slice(idx + 1)]
+  }, [models, modelSearch, selectedModel])
+
+  const activeModelObj = useMemo(
+    () => models.find((m) => m.id === selectedModel) || null,
+    [models, selectedModel]
+  )
+  const activeEfforts = activeModelObj?.availableEfforts || []
+  const currentEffort: EffortLevel | null = activeEfforts.length
+    ? activeEfforts.includes(selectedEffort)
+      ? selectedEffort
+      : activeModelObj?.defaultEffort || activeEfforts[0]
+    : null
+
+  const togglePicker = (target: Exclude<ComposerPicker, null>) =>
+    onOpenPickerChange(openPicker === target ? null : target)
+
+  return (
+    <div className="px-4 pb-3.5 pt-1 bg-transparent relative z-40 pointer-events-none">
+      {slashMatches.length > 0 && (
+        <div className="pointer-events-auto absolute left-4 right-4 bottom-full mb-1.5 z-40 rounded-xl border border-white/[0.12] bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 p-1.5 space-y-0.5">
+          {slashMatches.map((item, idx) => {
+            const active = idx === Math.min(slashIdx, slashMatches.length - 1)
+            return (
+              <button
+                key={item.cmd}
+                type="button"
+                onMouseEnter={() => setSlashIdx(idx)}
+                onClick={() => {
+                  setSlashIdx(0)
+                  onRunSlashCommand(item.cmd)
+                }}
+                className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer ${
+                  active
+                    ? "bg-violet-600/25 border border-violet-500/35 text-white"
+                    : "border border-transparent text-zinc-300 hover:bg-white/[0.04]"
+                }`}
+              >
+                <code className="font-mono font-semibold text-violet-300">{item.cmd}</code>
+                <span className="text-[11px] text-zinc-400">{item.desc}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      <div
+        className={`pointer-events-auto relative rounded-xl border bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 transition-colors p-3 ${
+          resizingHeight
+            ? "border-violet-400/70"
+            : "border-white/[0.12] focus-within:border-violet-500/55"
+        }`}
+      >
+        {/* Top-edge vertical resize handle */}
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          onMouseDown={startResizeHeight}
+          onDoubleClick={() => {
+            setTextareaHeight(84)
+            localStorage.setItem("lg:composerHeight", "84")
+          }}
+          title="Потяните вверх/вниз для изменения высоты поля ввода (двойной клик — сброс)"
+          className="group/resize absolute -top-2 left-3 right-3 h-4 cursor-ns-resize flex items-center justify-center z-20"
+        >
+          <span
+            className={`h-[3px] rounded-full transition-all ${
+              resizingHeight
+                ? "w-16 bg-violet-400"
+                : "w-10 bg-white/15 group-hover/resize:w-14 group-hover/resize:bg-violet-400/80"
+            }`}
+          />
+        </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              onAddFiles(e.target.files)
+            }
+            e.target.value = ""
+          }}
+        />
+
+        {pendingAttachments.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pb-2.5 mb-2 border-b border-white/[0.06]">
+            {pendingAttachments.map((att) =>
+              att.kind === "image" && att.dataUrl ? (
+                <div
+                  key={att.id}
+                  className="relative group/att w-14 h-14 rounded-xl overflow-hidden border border-white/[0.14] bg-[#090a12] shrink-0"
+                  title={`${att.name} (${formatAttachmentSize(att.size)})`}
+                >
+                  <img
+                    src={att.dataUrl}
+                    alt={att.name}
+                    onClick={() => onOpenLightbox({ src: att.dataUrl!, name: att.name })}
+                    className="w-full h-full object-cover cursor-zoom-in"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onRemoveAttachment(att.id)}
+                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/80 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer transition"
+                    title="Убрать"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#0b0c14] pl-2.5 pr-1.5 py-1.5 text-xs text-zinc-200 max-w-[220px]"
+                  title={`${att.name} (${formatAttachmentSize(att.size)})`}
+                >
+                  {att.kind === "text" ? (
+                    <FileText className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  ) : att.mimeType.startsWith("image/") ? (
+                    <ImageIcon className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                  ) : (
+                    <File className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                  )}
+                  <span className="truncate font-mono text-[11px]">{att.name}</span>
+                  <span className="text-[10px] text-zinc-500 shrink-0">
+                    {formatAttachmentSize(att.size)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveAttachment(att.id)}
+                    className="p-0.5 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] cursor-pointer shrink-0"
+                    title="Убрать"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )
+            )}
+          </div>
+        )}
+
+        <textarea
+          style={{ height: textareaHeight }}
+          value={prompt}
+          onPaste={(e) => {
+            const items = Array.from(e.clipboardData?.items || [])
+            const files: File[] = []
+            for (const item of items) {
+              if (item.kind === "file") {
+                const f = item.getAsFile()
+                if (f) files.push(f)
+              }
+            }
+            if (files.length > 0) {
+              e.preventDefault()
+              onAddFiles(files)
+            }
+          }}
+          onChange={(e) => {
+            onPromptChange(e.target.value)
+            setSlashIdx(0)
+            onHistoryCursorChange(-1)
+          }}
+          onKeyDown={(e) => {
+            if (slashMatches.length > 0) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault()
+                setSlashIdx((i) => (i + 1) % slashMatches.length)
+                return
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault()
+                setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length)
+                return
+              }
+              if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                e.preventDefault()
+                const chosen = slashMatches[Math.min(slashIdx, slashMatches.length - 1)]
+                if (chosen) {
+                  setSlashIdx(0)
+                  onRunSlashCommand(chosen.cmd)
+                }
+                return
+              }
+              if (e.key === "Escape") {
+                e.preventDefault()
+                onPromptChange("")
+                return
+              }
+            }
+            if (
+              e.key === "ArrowUp" &&
+              !e.shiftKey &&
+              userPromptHistory.length > 0 &&
+              (prompt === "" || historyCursor >= 0) &&
+              (e.currentTarget.selectionStart ?? 0) === 0
+            ) {
+              e.preventDefault()
+              const nextCursor =
+                historyCursor < 0 ? userPromptHistory.length - 1 : Math.max(0, historyCursor - 1)
+              onHistoryCursorChange(nextCursor)
+              onPromptChange(userPromptHistory[nextCursor])
+              return
+            }
+            if (e.key === "ArrowDown" && !e.shiftKey && historyCursor >= 0) {
+              e.preventDefault()
+              if (historyCursor + 1 >= userPromptHistory.length) {
+                onHistoryCursorChange(-1)
+                onPromptChange("")
+              } else {
+                const nextCursor = historyCursor + 1
+                onHistoryCursorChange(nextCursor)
+                onPromptChange(userPromptHistory[nextCursor])
+              }
+              return
+            }
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.metaKey &&
+              !e.ctrlKey &&
+              !e.altKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              e.preventDefault()
+              onSend()
+            }
+          }}
+          placeholder="Поставьте задачу агенту (/ — команды, Enter — отправить, Shift+Enter — новая строка)..."
+          className="w-full resize-none overflow-y-auto bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none leading-relaxed"
+        />
+
+        <div className="flex flex-nowrap items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06] mt-2">
+          <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1">
+            {/* Model & Orchestrator Picker */}
+            <div className="relative min-w-0 shrink">
+              <button
+                type="button"
+                onClick={() => togglePicker("model")}
+                className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1.5 rounded-xl bg-[#1a1c2c] hover:bg-[#22253a] border border-white/[0.1] text-xs font-medium text-zinc-100 cursor-pointer"
+                title={
+                  models.length === 0
+                    ? "Нет подключённых моделей"
+                    : `${activeModelObj?.isOrchestrator || activeModelObj?.isProfile ? "Оркестратор" : "Модель"}: ${activeModelObj?.displayName || selectedModel}`
+                }
+              >
+                {activeModelObj?.isOrchestrator || activeModelObj?.isProfile ? (
+                  <Workflow className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                )}
+                <span className="max-w-[165px] truncate">
+                  {models.length === 0
+                    ? "Нет моделей"
+                    : activeModelObj?.isOrchestrator || activeModelObj?.isProfile
+                      ? activeModelObj.displayName
+                      : selectedModel === "auto"
+                        ? "auto"
+                        : activeModelObj?.displayName || selectedModel}
+                </span>
+                <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+              </button>
+
+              {openPicker === "model" && (
+                <div className="absolute left-0 bottom-11 z-50 w-[420px] max-w-[85vw] max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden">
+                  <div className="p-2.5 border-b border-white/[0.07] flex items-center gap-2">
+                    <Search className="w-3.5 h-3.5 text-zinc-400" />
+                    <input
+                      autoFocus
+                      value={modelSearch}
+                      onChange={(e) => setModelSearch(e.target.value)}
+                      placeholder="Поиск среди всех подписок, API и оркестраторов..."
+                      className="flex-1 bg-transparent text-xs text-zinc-100 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onOpenPickerChange(null)}
+                      className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="overflow-y-auto p-1.5 space-y-1">
+                    {filteredModels.length === 0 ? (
+                      <div className="p-4 text-center space-y-2.5">
+                        <div className="text-xs text-zinc-400">
+                          {models.length === 0
+                            ? "Пока нет доступных моделей — войдите в подписку или добавьте API-ключ."
+                            : "Ничего не найдено по вашему запросу."}
+                        </div>
+                        {models.length === 0 && onGoToAccounts && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenPickerChange(null)
+                              onGoToAccounts()
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            Подключить аккаунт →
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      filteredModels.map((m) => {
+                        const isOrch = Boolean(m.isOrchestrator || m.isProfile)
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectModel(m)
+                              onOpenPickerChange(null)
+                            }}
+                            className={`w-full text-left px-3 py-2 rounded-xl transition cursor-pointer ${
+                              selectedModel === m.id
+                                ? "bg-violet-600/20 border border-violet-500/40"
+                                : "hover:bg-white/[0.05] border border-transparent"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {isOrch && (
+                                  <Workflow className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                                )}
+                                <span className="text-xs font-semibold text-zinc-100 truncate">
+                                  {m.displayName}
+                                </span>
+                                {isOrch && (
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/35 shrink-0">
+                                    Оркестратор
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                                {m.accountsReady}/{m.accountsTotal} акк
+                              </span>
+                            </div>
+                            {m.orchestratorRoles && m.orchestratorRoles.length > 0 ? (
+                              <div className="flex flex-wrap items-center gap-1 mt-1 text-[10px] font-mono text-zinc-400">
+                                {m.orchestratorRoles.map((r, rIdx) => (
+                                  <span key={`${r.role}-${rIdx}`} className="inline-flex items-center gap-1">
+                                    {rIdx > 0 && <span className="text-zinc-600">→</span>}
+                                    <span className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.07] text-zinc-300">
+                                      <span className="text-violet-300">{r.label}:</span> {r.model}
+                                    </span>
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              m.profileModels &&
+                              m.profileModels.length > 0 && (
+                                <div className="text-[10px] font-mono text-zinc-400 truncate mt-0.5">
+                                  {m.profileModels.join(" → ")}
+                                </div>
+                              )
+                            )}
+                            <div className="flex items-center justify-between gap-2 mt-1.5">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {m.providers.slice(0, 4).map((p) => (
+                                  <ProviderBadge key={p} provider={p} />
+                                ))}
+                                {m.availableEfforts && m.availableEfforts.length > 0 ? (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 font-mono">
+                                    ⚡ {m.availableEfforts.map((e) => EFFORT_META[e]?.short || e).join("/")}
+                                  </span>
+                                ) : (
+                                  m.supportsThinking && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300">
+                                      Think
+                                    </span>
+                                  )
+                                )}
+                              </div>
+                              <div className="w-16">
+                                <QuotaBar pct={m.avgQuotaPct} compact />
+                              </div>
+                            </div>
+                          </button>
+                        )
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Effort Picker */}
+            {activeEfforts.length > 0 && currentEffort && (
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => togglePicker("effort")}
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-xs font-medium text-violet-200 cursor-pointer whitespace-nowrap"
+                  title={`Уровень размышлений (Effort): ${EFFORT_META[currentEffort].label}`}
+                >
+                  <Zap className="w-3 h-3 text-violet-300 shrink-0" />
+                  <span>{EFFORT_META[currentEffort].short}</span>
+                  {activeEfforts.length > 1 && <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />}
+                </button>
+
+                {openPicker === "effort" && (
+                  <div className="absolute left-0 bottom-11 z-50 w-60 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1">
+                    <div className="px-2.5 py-1 text-[10px] font-medium text-zinc-400 border-b border-white/[0.07]">
+                      Уровень размышлений (Effort)
+                    </div>
+                    {activeEfforts.map((eff) => (
+                      <button
+                        key={eff}
+                        type="button"
+                        onClick={() => {
+                          onSelectEffort(eff)
+                          onOpenPickerChange(null)
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-xl transition cursor-pointer ${
+                          currentEffort === eff
+                            ? "bg-violet-600/25 border border-violet-500/40 text-white"
+                            : "hover:bg-white/[0.05] border border-transparent text-zinc-300"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold">{EFFORT_META[eff].label}</span>
+                          {currentEffort === eff && <Check className="w-3.5 h-3.5 text-violet-300" />}
+                        </div>
+                        <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug">
+                          {EFFORT_META[eff].desc}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Permission Level Picker */}
+            <div className="relative min-w-0 shrink">
+              <button
+                type="button"
+                onClick={() => togglePicker("perm")}
+                className={`inline-flex items-center gap-1.5 max-w-full px-2.5 py-1.5 rounded-xl border text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                  permissionMode === "full_access"
+                    ? "bg-rose-500/15 border-rose-500/35 text-rose-200 hover:bg-rose-500/25"
+                    : permissionMode === "ask_smart"
+                      ? "bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25"
+                      : "bg-cyan-500/12 border-cyan-500/30 text-cyan-200 hover:bg-cyan-500/20"
+                }`}
+                title={`Уровень разрешений агента · ПК Bridge: ${effectivePcOnline ? "подключён" : "офлайн"}`}
+              >
+                {permissionMode === "full_access" ? (
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-rose-300" />
+                ) : permissionMode === "ask_smart" ? (
+                  <Shield className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-cyan-300" />
+                )}
+                <span className="truncate">
+                  {permissionMode === "ask_always"
+                    ? "Спрашивать всегда"
+                    : permissionMode === "ask_smart"
+                      ? "Спрашивать"
+                      : "Полный доступ"}
+                </span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    effectivePcOnline ? "bg-emerald-400" : "bg-zinc-500"
+                  }`}
+                />
+                <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+              </button>
+
+              {openPicker === "perm" && (
+                <div className="absolute left-0 bottom-11 z-50 w-72 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1">
+                  <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] text-zinc-400 border-b border-white/[0.07]">
+                    <span>Уровень разрешений</span>
+                    <button
+                      type="button"
+                      onClick={() => onTogglePcBridge(!pcBridgeState?.enabled)}
+                      className={`px-1.5 py-0.5 rounded font-mono cursor-pointer ${
+                        effectivePcOnline
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-zinc-700/50 text-zinc-400"
+                      }`}
+                    >
+                      ПК: {effectivePcOnline ? "ON" : "OFF"}
+                    </button>
+                  </div>
+
+                  {(
+                    [
+                      [
+                        "ask_always",
+                        "Спрашивать всегда",
+                        "Ручное подтверждение на каждый вызов к ПК (файлы, команды, localhost)",
+                        "text-cyan-300",
+                      ],
+                      [
+                        "ask_smart",
+                        "Спрашивать",
+                        "Чтение файлов и проверка localhost автоматически, команды — с подтверждением",
+                        "text-amber-300",
+                      ],
+                      [
+                        "full_access",
+                        "Полный доступ",
+                        "Автономное выполнение действий без остановок на подтверждение",
+                        "text-rose-300",
+                      ],
+                    ] as const
+                  ).map(([mode, title, desc, color]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        onSelectPermissionMode(mode)
+                        onOpenPickerChange(null)
+                      }}
+                      className={`w-full text-left px-2.5 py-2 rounded-xl transition cursor-pointer ${
+                        permissionMode === mode
+                          ? "bg-white/[0.08] border border-white/[0.14]"
+                          : "hover:bg-white/[0.04] border border-transparent"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className={`text-xs font-semibold ${color}`}>{title}</span>
+                        {permissionMode === mode && <Check className="w-3.5 h-3.5 text-white" />}
+                      </div>
+                      <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug">{desc}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
+            {canUndoEnhance && onUndoEnhance && (
+              <button
+                type="button"
+                onClick={onUndoEnhance}
+                className="inline-flex items-center justify-center p-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 hover:text-amber-100 cursor-pointer transition"
+                title="Отменить улучшение промпта (вернуть исходный текст)"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onEnhancePrompt && (
+              <button
+                type="button"
+                disabled={Boolean(enhancing) || sending || !prompt.trim()}
+                onClick={onEnhancePrompt}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-35 border border-violet-500/35 text-xs font-medium text-violet-200 hover:text-white cursor-pointer transition whitespace-nowrap"
+                title={`Улучшить промпт моделью «${activeModelObj?.displayName || selectedModel}»`}
+              >
+                {enhancing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-300" />
+                ) : (
+                  <Wand2 className="w-3.5 h-3.5 text-violet-300" />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center justify-center p-1.5 rounded-xl bg-[#1a1c2c] hover:bg-[#242740] border border-white/[0.1] text-zinc-300 hover:text-white cursor-pointer transition"
+              title="Прикрепить файлы или изображения (также работает Ctrl/Cmd+V и Drag & Drop)"
+            >
+              <Paperclip className="w-3.5 h-3.5" />
+            </button>
+            {activeSessionStatus === "running" && (
+              <button
+                type="button"
+                onClick={onStop}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-xs font-medium text-rose-200 cursor-pointer whitespace-nowrap"
+                title="Остановить выполнение"
+              >
+                <Square className="w-3 h-3" /> Стоп
+              </button>
+            )}
+            {activeSessionStatus === "awaiting_pc_approval" && (
+              <span
+                className="p-1.5 rounded-lg bg-amber-500/15 text-amber-300"
+                title="Ожидает вашего подтверждения доступа к ПК"
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+              </span>
+            )}
+            {canContinue && onContinue && activeSessionStatus !== "running" && (
+              <button
+                type="button"
+                disabled={sending}
+                onClick={onContinue}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 disabled:opacity-40 border border-emerald-500/40 text-xs font-semibold text-emerald-200 cursor-pointer whitespace-nowrap transition"
+                title="Продолжить прерванную задачу с того места, где остановился агент"
+              >
+                <Play className="w-3 h-3 fill-current shrink-0" /> Продолжить
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={sending || (!prompt.trim() && pendingAttachments.length === 0)}
+              onClick={onSend}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+            >
+              <Send className="w-3.5 h-3.5 shrink-0" /> Отправить
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

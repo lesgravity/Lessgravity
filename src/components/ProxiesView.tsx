@@ -1,0 +1,615 @@
+import { useEffect, useMemo, useState } from "react"
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  Globe,
+  Link2,
+  Plus,
+  Radio,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react"
+import type { EngineApiClient } from "../api"
+import { toast } from "../toast"
+import type { BypassRule, SanitizedProxy } from "../types"
+import { HealthBadge, PanelCard } from "./Logo"
+
+interface SingboxInfo {
+  available: boolean
+  binary: string
+  version: string | null
+  running: boolean
+  pid: number | null
+  activeNodes: Array<{ proxyId: string; name: string; localPort: number }>
+  lastError: string | null
+  recentLogs: string[]
+}
+
+interface SubscriptionInfo {
+  id: string
+  name: string
+  lastSyncedAt: string | null
+  nodeCount: number
+  lastError: string
+}
+
+export function ProxiesView({
+  client,
+  isAdmin,
+}: {
+  client: EngineApiClient
+  isAdmin: boolean
+}) {
+  const [proxies, setProxies] = useState<SanitizedProxy[]>([])
+  const [subscriptions, setSubscriptions] = useState<SubscriptionInfo[]>([])
+  const [rules, setRules] = useState<BypassRule[]>([])
+  const [singbox, setSingbox] = useState<SingboxInfo | null>(null)
+  const [bulkUris, setBulkUris] = useState("")
+  const [subName, setSubName] = useState("")
+  const [subUrl, setSubUrl] = useState("")
+  const [probingId, setProbingId] = useState<string | null>(null)
+  const [sweeping, setSweeping] = useState(false)
+  const [dohHost, setDohHost] = useState("cloudcode-pa.googleapis.com")
+  const [dohResult, setDohResult] = useState<string | null>(null)
+  const [newRuleDomain, setNewRuleDomain] = useState("")
+  const [newRuleService, setNewRuleService] = useState("custom")
+  const [proxySearch, setProxySearch] = useState("")
+  const [proxyHealthFilter, setProxyHealthFilter] = useState<"all" | "healthy" | "issues" | "unchecked">("all")
+  const [proxySort, setProxySort] = useState<"latency" | "status" | "name" | "protocol" | "country" | "fails">("latency")
+  const [proxySortDir, setProxySortDir] = useState<"asc" | "desc">("asc")
+
+  const visibleProxies = useMemo(() => {
+    const q = proxySearch.trim().toLowerCase()
+    const filtered = proxies.filter((p) => {
+      if (proxyHealthFilter === "healthy" && p.healthStatus !== "healthy") return false
+      if (proxyHealthFilter === "issues" && !(p.healthStatus === "degraded" || p.healthStatus === "blocked")) return false
+      if (proxyHealthFilter === "unchecked" && p.healthStatus !== "unchecked") return false
+      if (!q) return true
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.protocol.toLowerCase().includes(q) ||
+        p.host.toLowerCase().includes(q) ||
+        (p.country || "").toLowerCase().includes(q)
+      )
+    })
+    const statusOrder: Record<string, number> = { healthy: 0, unchecked: 1, degraded: 2, blocked: 3 }
+    const dir = proxySortDir === "asc" ? 1 : -1
+    return [...filtered].sort((a, b) => {
+      if (proxySort === "latency") {
+        const la = a.latencyMs ?? 999_999
+        const lb = b.latencyMs ?? 999_999
+        return (la - lb) * dir
+      }
+      if (proxySort === "status") {
+        return ((statusOrder[a.healthStatus] ?? 9) - (statusOrder[b.healthStatus] ?? 9)) * dir
+      }
+      if (proxySort === "protocol") return a.protocol.localeCompare(b.protocol) * dir
+      if (proxySort === "country") return (a.country || "ZZ").localeCompare(b.country || "ZZ") * dir
+      if (proxySort === "fails") return (a.failCount - b.failCount) * dir
+      return a.name.localeCompare(b.name) * dir
+    })
+  }, [proxies, proxySearch, proxyHealthFilter, proxySort, proxySortDir])
+
+  async function load() {
+    const res = await client.get<{
+      proxies: SanitizedProxy[]
+      subscriptions: SubscriptionInfo[]
+      bypassRules: BypassRule[]
+      singbox: SingboxInfo
+    }>("/api/proxies")
+    setProxies(res.proxies || [])
+    setSubscriptions(res.subscriptions || [])
+    setRules(res.bypassRules || [])
+    setSingbox(res.singbox || null)
+  }
+
+  useEffect(() => {
+    load().catch(() => {})
+  }, [client])
+
+  async function handleAddProxies() {
+    const uris = bulkUris
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (uris.length === 0) return
+    try {
+      await client.post("/api/proxies", { uris })
+      setBulkUris("")
+      toast.success(`Добавлено прокси-нод: ${uris.length}`)
+      await load()
+    } catch (err) {
+      toast.error(err, "Не удалось добавить прокси")
+    }
+  }
+
+  async function handleAddSubscription() {
+    if (!subUrl.trim()) return
+    const tid = toast.loading("Синхронизация подписки...")
+    try {
+      const res = await client.post<{ importedCount: number; error?: string }>("/api/proxy-subscriptions", {
+        name: subName.trim() || "VLESS/SS Subscription",
+        url: subUrl.trim(),
+      })
+      setSubName("")
+      setSubUrl("")
+      if (res.error) {
+        toast.error(res.error, { id: tid })
+      } else {
+        toast.success(`Подписка подключена: ${res.importedCount} нод`, { id: tid })
+      }
+      await load()
+    } catch (err) {
+      toast.error(err, { id: tid })
+    }
+  }
+
+  async function handleProbe(id: string) {
+    setProbingId(id)
+    try {
+      await client.post(`/api/proxies/${id}/probe`, {})
+      await load()
+      toast.success("Проверка прокси завершена")
+    } catch (err) {
+      toast.error(err, "Ошибка проверки прокси")
+    } finally {
+      setProbingId(null)
+    }
+  }
+
+  async function handleCanarySweep() {
+    setSweeping(true)
+    const tid = toast.loading("Запущена Canary-проверка прокси...")
+    try {
+      const res = await client.post<{ probed: number }>("/api/proxies/canary-sweep")
+      toast.success(`Canary-проверка завершена (${res.probed} пар)`, { id: tid })
+      await load()
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setSweeping(false)
+    }
+  }
+
+  async function handleReloadSingbox() {
+    try {
+      await client.post("/api/singbox/reload")
+      await load()
+      toast.success("sing-box перезагружен")
+    } catch (err) {
+      toast.error(err, "Ошибка перезагрузки sing-box")
+    }
+  }
+
+  async function handleDohTest() {
+    try {
+      const res = await client.post<{ addresses: string[]; resolver: string; latencyMs: number }>(
+        "/api/doh/test",
+        { hostname: dohHost }
+      )
+      setDohResult(`${dohHost} → [${res.addresses.join(", ")}] via ${res.resolver} (${res.latencyMs}ms)`)
+    } catch (err) {
+      toast.error(err, "Ошибка DoH-проверки")
+    }
+  }
+
+  async function handleAddRule() {
+    if (!newRuleDomain.trim()) return
+    try {
+      await client.post("/api/bypass-rules", {
+        domainPattern: newRuleDomain.trim(),
+        service: newRuleService.trim() || "custom",
+        strategy: "auto_canary",
+        forceIpv4: true,
+        dohEnabled: true,
+      })
+      setNewRuleDomain("")
+      toast.success("Правило маршрутизации добавлено")
+      await load()
+    } catch (err) {
+      toast.error(err, "Не удалось добавить правило")
+    }
+  }
+
+  return (
+    <div className="h-full overflow-y-auto p-6 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-white tracking-tight">Прокси, sing-box и обход блокировок</h1>
+          <p className="text-xs text-zinc-400 mt-0.5">
+            HTTP/SOCKS5 + VLESS/Reality/VMess/SS/Trojan/Hysteria2, Canary-маршрутизация по реальному ответу API (как в confeden/Antigravity) и DoH/IPv4
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                disabled={sweeping}
+                onClick={handleCanarySweep}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/35 text-xs font-medium text-cyan-200 cursor-pointer"
+              >
+                <Activity className={`w-3.5 h-3.5 ${sweeping ? "animate-spin" : ""}`} />
+                Canary Sweep по всем API
+              </button>
+              <button
+                type="button"
+                onClick={handleReloadSingbox}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Перезагрузить sing-box
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Bulk add HTTP/SOCKS5/VLESS/SS/Trojan */}
+        <PanelCard
+          title="Добавить прокси / туннели (URI)"
+          subtitle="Поддерживаются http://, socks5://, vless:// (Reality), vmess://, ss://, trojan://, hy2://"
+        >
+          <textarea
+            rows={4}
+            value={bulkUris}
+            onChange={(e) => setBulkUris(e.target.value)}
+            placeholder={`socks5://user:pass@1.2.3.4:1080#NL-Proxy\nvless://uuid@example.com:443?security=reality&pbk=...&sni=google.com#DE-Reality`}
+            className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] p-3 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
+          />
+          <button
+            type="button"
+            disabled={!bulkUris.trim()}
+            onClick={handleAddProxies}
+            className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" /> Добавить в пул
+          </button>
+        </PanelCard>
+
+        {/* sing-box Sidecar + Subscriptions */}
+        <PanelCard
+          title="sing-box Sidecar и подписки"
+          subtitle="Каждая VLESS/SS/Trojan нода получает свой изолированный локальный порт (127.0.0.1:20100+)"
+          action={
+            <span
+              className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                singbox?.running
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : singbox?.available
+                    ? "bg-zinc-700/40 text-zinc-300"
+                    : "bg-amber-500/15 text-amber-300"
+              }`}
+            >
+              {singbox?.running ? `Running (${singbox.activeNodes.length} nodes)` : singbox?.available ? "Standby" : "Docker Ready"}
+            </span>
+          }
+        >
+          {singbox?.lastError && (
+            <div className="mb-3 rounded-lg bg-amber-500/10 border border-amber-500/25 p-2.5 text-[11px] text-amber-200">
+              {singbox.lastError}
+            </div>
+          )}
+
+          {isAdmin && (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  value={subName}
+                  onChange={(e) => setSubName(e.target.value)}
+                  placeholder="Имя подписки"
+                  className="rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
+                />
+                <input
+                  value={subUrl}
+                  onChange={(e) => setSubUrl(e.target.value)}
+                  placeholder="https://sub.example.com/..."
+                  className="col-span-2 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={!subUrl.trim()}
+                onClick={handleAddSubscription}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-500/35 text-xs font-medium text-cyan-200 cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5" /> Подключить подписку
+              </button>
+
+              {subscriptions.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-white/[0.06] max-h-44 overflow-y-auto pr-1">
+                  {subscriptions.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between text-xs bg-[#0b0c12] rounded-lg px-3 py-2"
+                    >
+                      <div>
+                        <span className="font-medium text-zinc-200">{s.name}</span>
+                        <span className="ml-2 text-zinc-500">{s.nodeCount} нод</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await client.post(`/api/proxy-subscriptions/${s.id}/sync`)
+                              toast.success(`Подписка «${s.name}» обновлена`)
+                              await load()
+                            } catch (err) {
+                              toast.error(err, "Ошибка синхронизации подписки")
+                            }
+                          }}
+                          className="p-1 text-zinc-400 hover:text-cyan-300 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await client.del(`/api/proxy-subscriptions/${s.id}`)
+                              toast.success("Подписка удалена")
+                              await load()
+                            } catch (err) {
+                              toast.error(err, "Не удалось удалить подписку")
+                            }
+                          }}
+                          className="p-1 text-zinc-400 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </PanelCard>
+      </div>
+
+      {/* Proxy Pool & Canary Matrix */}
+      <PanelCard
+        title={`Пул прокси (${visibleProxies.length}${visibleProxies.length !== proxies.length ? ` из ${proxies.length}` : ""})`}
+        action={
+          proxies.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={proxySearch}
+                  onChange={(e) => setProxySearch(e.target.value)}
+                  placeholder="Поиск ноды, страны..."
+                  className="w-44 rounded-xl bg-[#0b0c12] border border-white/[0.08] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
+                />
+              </div>
+              <div className="flex rounded-xl border border-white/[0.08] bg-[#0b0c12] p-0.5 text-[11px]">
+                {(
+                  [
+                    ["all", "Все"],
+                    ["healthy", "OK"],
+                    ["issues", "Проблемы"],
+                    ["unchecked", "Новые"],
+                  ] as const
+                ).map(([id, lbl]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setProxyHealthFilter(id)}
+                    className={`px-2 py-1 rounded-lg cursor-pointer transition ${
+                      proxyHealthFilter === id
+                        ? "bg-violet-600/30 text-violet-200"
+                        : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0b0c12] px-2 py-1 text-xs">
+                <select
+                  value={proxySort}
+                  onChange={(e) => setProxySort(e.target.value as typeof proxySort)}
+                  className="bg-transparent text-zinc-300 focus:outline-none cursor-pointer"
+                >
+                  <option value="latency">По пингу</option>
+                  <option value="status">По статусу</option>
+                  <option value="name">По имени</option>
+                  <option value="country">По стране</option>
+                  <option value="protocol">По протоколу</option>
+                  <option value="fails">По ошибкам</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setProxySortDir((d) => (d === "asc" ? "desc" : "asc"))}
+                  className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  {proxySortDir === "asc" ? <ArrowUp className="w-3.5 h-3.5" /> : <ArrowDown className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+          ) : undefined
+        }
+      >
+        {proxies.length === 0 ? (
+          <div className="py-8 text-center text-xs text-zinc-500">
+            Прокси пока не добавлены. Движок работает напрямую через DoH + IPv4.
+          </div>
+        ) : visibleProxies.length === 0 ? (
+          <div className="py-6 text-center text-xs text-zinc-500">
+            Нет прокси по выбранному фильтру.
+          </div>
+        ) : (
+          <div className="space-y-2.5 max-h-[440px] overflow-y-auto pr-1">
+            {visibleProxies.map((p) => (
+              <div
+                key={p.id}
+                className="rounded-xl border border-white/[0.07] bg-[#0b0c12] p-3.5 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-white">{p.name}</span>
+                    <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">
+                      {p.protocol}
+                    </span>
+                    <HealthBadge status={p.healthStatus} />
+                    {p.localPort && (
+                      <span className="text-[10px] font-mono text-cyan-300">
+                        127.0.0.1:{p.localPort}
+                      </span>
+                    )}
+                    {p.latencyMs != null && (
+                      <span className="text-[11px] font-mono text-zinc-400">{p.latencyMs}ms</span>
+                    )}
+                  </div>
+                  <div className="text-[11px] font-mono text-zinc-500 truncate">{p.maskedUri}</div>
+                  {Object.keys(p.verifiedDomains).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {Object.entries(p.verifiedDomains).map(([dom, v]) => (
+                        <span
+                          key={dom}
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                            v.ok
+                              ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
+                              : "bg-rose-500/10 text-rose-300 border-rose-500/25"
+                          }`}
+                          title={v.blockedReason || `HTTP ${v.statusCode}`}
+                        >
+                          {dom}: {v.ok ? `OK (${v.statusCode})` : v.blockedReason || "ERR"}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={probingId === p.id}
+                    onClick={() => handleProbe(p.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-xs cursor-pointer"
+                  >
+                    <Radio className={`w-3.5 h-3.5 ${probingId === p.id ? "animate-spin" : ""}`} />
+                    Canary
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await client.del(`/api/proxies/${p.id}`)
+                        toast.success(`Прокси «${p.name}» удалён`)
+                        await load()
+                      } catch (err) {
+                        toast.error(err, "Не удалось удалить прокси")
+                      }
+                    }}
+                    className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </PanelCard>
+
+      {/* Domain Split-Routing Rules & DoH Tester */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <PanelCard
+          title="Правила маршрутизации доменов"
+          subtitle="Точечный обход для Antigravity, Anthropic, OpenAI, Codex, GLM"
+          className="lg:col-span-2"
+        >
+          <div className="space-y-1.5 max-h-64 overflow-y-auto">
+            {rules.map((r) => (
+              <div
+                key={r.id}
+                className="flex items-center justify-between gap-2 rounded-lg bg-[#0b0c12] px-3 py-2 text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="font-mono text-zinc-200 truncate">{r.domainPattern}</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400">
+                    {r.service}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono text-zinc-400">
+                  <span>{r.strategy}</span>
+                  {r.dohEnabled && <span className="text-cyan-300">DoH</span>}
+                  {r.forceIpv4 && <span className="text-violet-300">IPv4</span>}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await client.del(`/api/bypass-rules/${r.id}`)
+                          toast.success("Правило удалено")
+                          await load()
+                        } catch (err) {
+                          toast.error(err, "Не удалось удалить правило")
+                        }
+                      }}
+                      className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {isAdmin && (
+            <div className="mt-3 pt-3 border-t border-white/[0.06] flex gap-2">
+              <input
+                value={newRuleDomain}
+                onChange={(e) => setNewRuleDomain(e.target.value)}
+                placeholder="domain.googleapis.com"
+                className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-1.5 text-xs font-mono text-zinc-100"
+              />
+              <input
+                value={newRuleService}
+                onChange={(e) => setNewRuleService(e.target.value)}
+                placeholder="service"
+                className="w-28 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-1.5 text-xs text-zinc-100"
+              />
+              <button
+                type="button"
+                onClick={handleAddRule}
+                className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                Добавить
+              </button>
+            </div>
+          )}
+        </PanelCard>
+
+        <PanelCard title="Проверка DoH / IPv4" subtitle="Тест защищённого резолва DNS без подмены">
+          <div className="space-y-3">
+            <input
+              value={dohHost}
+              onChange={(e) => setDohHost(e.target.value)}
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100"
+            />
+            <button
+              type="button"
+              onClick={handleDohTest}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-zinc-100 cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5 text-cyan-400" /> Резолвить через DoH
+            </button>
+            {dohResult && (
+              <pre className="rounded-xl bg-[#090a10] border border-cyan-500/25 p-3 text-[11px] font-mono text-cyan-200 whitespace-pre-wrap">
+                {dohResult}
+              </pre>
+            )}
+          </div>
+        </PanelCard>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,255 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
+import { cancelActiveOAuthHelper, runLocalOAuthHelper, type LocalOAuthFlowOptions } from "./oauth-helper"
+import { PcBridgeClient } from "./pc-bridge-client"
+
+interface SavedServerProfile {
+  id: string
+  name: string
+  url: string
+  apiKey: string
+  isLocalDocker: boolean
+  username?: string
+  role?: "admin" | "user"
+  isMasterAdmin?: boolean
+}
+
+app.setName("Lessgravity")
+
+let mainWindow: BrowserWindow | null = null
+let dockerManager: DockerDeployManager
+let pcBridge: PcBridgeClient
+let profilesPath: string
+
+function loadProfiles(): SavedServerProfile[] {
+  if (!existsSync(profilesPath)) return []
+  try {
+    return JSON.parse(readFileSync(profilesPath, "utf8")) as SavedServerProfile[]
+  } catch {
+    return []
+  }
+}
+
+function saveProfiles(profiles: SavedServerProfile[]): void {
+  writeFileSync(profilesPath, JSON.stringify(profiles, null, 2), { mode: 0o600 })
+}
+
+function setupApplicationMenu(): void {
+  const isMac = process.platform === "darwin"
+  const template: Electron.MenuItemConstructorOptions[] = [
+    ...(isMac
+      ? [
+          {
+            label: "Lessgravity",
+            submenu: [
+              { role: "about" as const },
+              { type: "separator" as const },
+              { role: "hide" as const },
+              { role: "hideOthers" as const },
+              { role: "unhide" as const },
+              { type: "separator" as const },
+              { role: "quit" as const },
+            ],
+          },
+        ]
+      : []),
+    {
+      label: "Edit",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" },
+      ],
+    },
+    {
+      label: "View",
+      submenu: [
+        { role: "reload" },
+        { role: "forceReload" },
+        { role: "toggleDevTools" },
+        { type: "separator" },
+        { role: "resetZoom" },
+        { role: "zoomIn" },
+        { role: "zoomOut" },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+      ],
+    },
+    {
+      label: "Window",
+      submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }],
+    },
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1480,
+    height: 920,
+    minWidth: 1024,
+    minHeight: 680,
+    show: false,
+    title: "Lessgravity",
+    backgroundColor: "#09090d",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    ...(process.platform === "darwin" ? { trafficLightPosition: { x: 16, y: 14 } } : {}),
+    webPreferences: {
+      preload: join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  })
+
+  mainWindow.once("ready-to-show", () => {
+    mainWindow?.show()
+    mainWindow?.focus()
+  })
+
+  const devUrl = process.env.ELECTRON_RENDERER_URL
+  if (devUrl) {
+    mainWindow.loadURL(devUrl)
+  } else {
+    mainWindow.loadFile(join(__dirname, "../dist/index.html"))
+  }
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url)
+    return { action: "deny" }
+  })
+
+  mainWindow.on("closed", () => {
+    mainWindow = null
+  })
+}
+
+app.whenReady().then(() => {
+  setupApplicationMenu()
+  const userData = app.getPath("userData")
+  profilesPath = join(userData, "server-profiles.json")
+
+  const siblingEngine = resolve(process.cwd(), "../lessgravity-engine")
+  dockerManager = new DockerDeployManager(
+    userData,
+    existsSync(siblingEngine) ? siblingEngine : undefined
+  )
+
+  pcBridge = new PcBridgeClient(userData, (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("pc-bridge:state", state)
+    }
+  })
+
+  ipcMain.handle("desktop:info", () => ({
+    isElectron: true,
+    platform: process.platform,
+    arch: process.arch,
+    appVersion: app.getVersion(),
+    userDataDir: userData,
+  }))
+
+  ipcMain.handle("profiles:list", () => loadProfiles())
+  ipcMain.handle("profiles:save", (_e, profiles: SavedServerProfile[]) => {
+    saveProfiles(profiles)
+    return true
+  })
+
+  ipcMain.handle("docker:status", () => dockerManager.getStatus())
+  ipcMain.handle("docker:list-images", () => dockerManager.listLocalImages())
+  ipcMain.handle("docker:local-credentials", () => dockerManager.getLocalCredentials())
+  ipcMain.handle("docker:deploy", (_e, opts?: LocalDeployOptions) =>
+    dockerManager.deployLocal(opts)
+  )
+  ipcMain.handle("docker:control", (_e, action: "start" | "stop" | "restart") =>
+    dockerManager.controlContainer(action)
+  )
+  ipcMain.handle("docker:logs", (_e, tail?: number) => dockerManager.getContainerLogs(tail))
+  ipcMain.handle("docker:deploy-logs", () => dockerManager.getDeployLogs())
+
+  ipcMain.handle("pc-bridge:state", () => pcBridge.getState())
+  ipcMain.handle("pc-bridge:configure", (_e, cfg: { serverUrl: string | null; apiKey: string | null }) => {
+    pcBridge.configure(cfg.serverUrl, cfg.apiKey)
+    return pcBridge.getState()
+  })
+  ipcMain.handle("pc-bridge:set-enabled", (_e, enabled: boolean) => pcBridge.setEnabled(enabled))
+
+  ipcMain.handle("oauth:launch", (_e, options: LocalOAuthFlowOptions) =>
+    runLocalOAuthHelper(options, () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
+      }
+    })
+  )
+  ipcMain.handle("oauth:cancel", () => {
+    cancelActiveOAuthHelper()
+    return true
+  })
+  ipcMain.handle("shell:open-external", (_e, url: string) => shell.openExternal(url))
+  ipcMain.handle("shell:open-path", (_e, targetPath: string) => shell.openPath(targetPath))
+  ipcMain.handle("dialog:pick-folder", async (_e, defaultPath?: string, title?: string) => {
+    const opts: Electron.OpenDialogOptions = {
+      title: title || "Выберите папку",
+      properties: ["openDirectory", "createDirectory"],
+      ...(defaultPath && existsSync(defaultPath) ? { defaultPath } : {}),
+    }
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, opts)
+      : await dialog.showOpenDialog(opts)
+    if (res.canceled || res.filePaths.length === 0) return null
+    return res.filePaths[0]
+  })
+  ipcMain.handle(
+    "dialog:pick-file",
+    async (
+      _e,
+      options?: {
+        title?: string
+        defaultPath?: string
+        filters?: Array<{ name: string; extensions: string[] }>
+      }
+    ) => {
+      const opts: Electron.OpenDialogOptions = {
+        title: options?.title || "Выберите файл",
+        properties: ["openFile"],
+        ...(options?.filters?.length ? { filters: options.filters } : {}),
+        ...(options?.defaultPath && existsSync(options.defaultPath)
+          ? { defaultPath: options.defaultPath }
+          : {}),
+      }
+      const res = mainWindow
+        ? await dialog.showOpenDialog(mainWindow, opts)
+        : await dialog.showOpenDialog(opts)
+      if (res.canceled || res.filePaths.length === 0) return null
+      return res.filePaths[0]
+    }
+  )
+
+  createWindow()
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow()
+    } else {
+      mainWindow?.show()
+      mainWindow?.focus()
+    }
+  })
+})
+
+app.on("before-quit", () => {
+  pcBridge?.shutdown()
+})
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit()
+  }
+})

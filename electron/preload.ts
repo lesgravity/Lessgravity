@@ -1,0 +1,41 @@
+import { contextBridge, ipcRenderer } from "electron"
+
+contextBridge.exposeInMainWorld("lessgravityDesktop", {
+  getInfo: () => ipcRenderer.invoke("desktop:info"),
+  listProfiles: () => ipcRenderer.invoke("profiles:list"),
+  saveProfiles: (profiles: unknown[]) => ipcRenderer.invoke("profiles:save", profiles),
+  dockerStatus: () => ipcRenderer.invoke("docker:status"),
+  dockerListImages: () => ipcRenderer.invoke("docker:list-images"),
+  dockerLocalCredentials: () => ipcRenderer.invoke("docker:local-credentials"),
+  dockerDeploy: (opts?: Record<string, unknown>) => ipcRenderer.invoke("docker:deploy", opts),
+  dockerControl: (action: "start" | "stop" | "restart") =>
+    ipcRenderer.invoke("docker:control", action),
+  dockerLogs: (tail?: number) => ipcRenderer.invoke("docker:logs", tail),
+  dockerDeployLogs: () => ipcRenderer.invoke("docker:deploy-logs"),
+  pcBridgeGetState: () => ipcRenderer.invoke("pc-bridge:state"),
+  pcBridgeConfigure: (cfg: { serverUrl: string | null; apiKey: string | null }) =>
+    ipcRenderer.invoke("pc-bridge:configure", cfg),
+  pcBridgeSetEnabled: (enabled: boolean) => ipcRenderer.invoke("pc-bridge:set-enabled", enabled),
+  onPcBridgeState: (cb: (state: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: unknown) => cb(state)
+    ipcRenderer.on("pc-bridge:state", listener)
+    return () => ipcRenderer.removeListener("pc-bridge:state", listener)
+  },
+  launchOAuthHelper: (options: {
+    authUrl: string
+    callbackPort?: number
+    callbackPath?: string
+    mode?: "system_browser" | "isolated_proxy"
+    proxyRules?: string
+  }) => ipcRenderer.invoke("oauth:launch", options),
+  cancelOAuthHelper: () => ipcRenderer.invoke("oauth:cancel"),
+  openExternal: (url: string) => ipcRenderer.invoke("shell:open-external", url),
+  openPath: (targetPath: string) => ipcRenderer.invoke("shell:open-path", targetPath),
+  pickFolder: (defaultPath?: string, title?: string) =>
+    ipcRenderer.invoke("dialog:pick-folder", defaultPath, title),
+  pickFile: (options?: {
+    title?: string
+    defaultPath?: string
+    filters?: Array<{ name: string; extensions: string[] }>
+  }) => ipcRenderer.invoke("dialog:pick-file", options),
+})

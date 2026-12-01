@@ -1,0 +1,374 @@
+import { useState } from "react"
+import { KeyRound, Loader2, RefreshCw, Settings2, Shield, Trash2, X } from "lucide-react"
+import type { EngineApiClient } from "../../api"
+import { toast } from "../../toast"
+import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy } from "../../types"
+import { isApiKeyAccount, ProviderBadge } from "../Logo"
+import { accountToProxyRouteValue, parseProxyRouteValue, ProxyRouteSelect } from "./ProxyRouteSelect"
+import { countUniqueBaseModels } from "./provider-cards"
+
+interface EditAccountModalProps {
+  account: SanitizedAccount
+  client: EngineApiClient
+  isAdmin: boolean
+  proxies: SanitizedProxy[]
+  subscriptions: ProxySubscriptionSummary[]
+  refreshing: boolean
+  onClose: () => void
+  onSaved: () => Promise<void>
+  onRefresh: (id: string) => Promise<void>
+  onDelete: (id: string) => Promise<void>
+}
+
+export function EditAccountModal({
+  account,
+  client,
+  isAdmin,
+  proxies,
+  subscriptions,
+  refreshing,
+  onClose,
+  onSaved,
+  onRefresh,
+  onDelete,
+}: EditAccountModalProps) {
+  const b = account.billing || account.quota?.billing
+  const [label, setLabel] = useState(account.label || "")
+  const [email, setEmail] = useState(account.email || "")
+  const [tier, setTier] = useState(account.tier || "pro")
+  const [enabled, setEnabled] = useState(account.enabled)
+  const [isShared, setIsShared] = useState(account.isShared)
+  const [priority, setPriority] = useState(account.priority ?? 50)
+  const [weight, setWeight] = useState(account.weight ?? 100)
+  const [proxyVal, setProxyVal] = useState(accountToProxyRouteValue(account))
+  const [resetSticky, setResetSticky] = useState(false)
+  const [apiKey, setApiKey] = useState("")
+  const [baseUrl, setBaseUrl] = useState(account.credentialSummary?.baseUrl || "")
+  const [projectId, setProjectId] = useState(account.credentialSummary?.projectId || "")
+  const [monthlyBudget, setMonthlyBudget] = useState(b?.monthlyBudgetUsd ? String(b.monthlyBudgetUsd) : "")
+  const [modelsText, setModelsText] = useState((account.models || []).join(", "))
+  const [modelsTouched, setModelsTouched] = useState(false)
+  const [saving, setSaving] = useState(false)
+
+  async function handleSave() {
+    setSaving(true)
+    try {
+      const { proxyMode, proxyId } = parseProxyRouteValue(proxyVal)
+
+      const credentials: Record<string, string> = {}
+      if (apiKey.trim()) credentials.apiKey = apiKey.trim()
+      if (baseUrl.trim() !== (account.credentialSummary?.baseUrl || "")) {
+        credentials.baseUrl = baseUrl.trim()
+      }
+      if (projectId.trim() !== (account.credentialSummary?.projectId || "")) {
+        credentials.projectId = projectId.trim()
+      }
+
+      const payload: Record<string, unknown> = {
+        label: label.trim() || account.label,
+        email: email.trim(),
+        tier,
+        enabled,
+        priority: Math.max(0, Math.min(100, Number(priority) || 0)),
+        weight: Math.max(1, Math.min(1000, Number(weight) || 100)),
+        proxyMode,
+        proxyId,
+        ...(resetSticky ? { resetStickyProxy: true } : {}),
+        ...(isAdmin ? { isShared } : {}),
+        ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
+        ...(isApiKeyAccount(account)
+          ? {
+              monthlyBudgetUsd:
+                monthlyBudget.trim() !== "" && Number(monthlyBudget) > 0
+                  ? Number(monthlyBudget)
+                  : null,
+            }
+          : {}),
+      }
+
+      if (modelsTouched) {
+        payload.models = modelsText
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      }
+
+      await client.patch(`/api/accounts/${account.id}`, payload)
+      toast.success(`Настройки «${payload.label}» сохранены`)
+      await onSaved()
+      onClose()
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить аккаунт")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Settings2 className="w-4 h-4 text-violet-400 shrink-0" />
+            <h2 className="text-sm font-semibold text-white truncate">
+              Настройки: {account.label}
+            </h2>
+            <ProviderBadge provider={account.provider} />
+          </div>
+          <button type="button" onClick={onClose} className="text-zinc-400 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 max-h-[75vh] overflow-y-auto space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Название аккаунта</span>
+              <input
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/60"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Email / заметка</span>
+              <input
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="user@domain.com"
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/60"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Тариф / Tier</span>
+              <select
+                value={tier}
+                onChange={(e) => setTier(e.target.value)}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
+              >
+                <option value="ultra">Ultra</option>
+                <option value="max">Max</option>
+                <option value="pro">Pro</option>
+                <option value="team">Team</option>
+                <option value="plus">Plus</option>
+                <option value="payg">API (PAYG)</option>
+                <option value="free">Free</option>
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Приоритет (0–100)</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={priority}
+                onChange={(e) => setPriority(Number(e.target.value))}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 font-mono focus:outline-none focus:border-violet-500/60"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Вес балансировки</span>
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                value={weight}
+                onChange={(e) => setWeight(Number(e.target.value))}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 font-mono focus:outline-none focus:border-violet-500/60"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0c12] px-3 py-2.5 cursor-pointer">
+              <div>
+                <div className="text-xs font-medium text-zinc-100">Аккаунт активен</div>
+                <div className="text-[10px] text-zinc-500">Участвует в роутинге запросов</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+                className="w-4 h-4 accent-violet-500 cursor-pointer"
+              />
+            </label>
+
+            {isAdmin && (
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0c12] px-3 py-2.5 cursor-pointer">
+                <div>
+                  <div className="text-xs font-medium text-zinc-100">Общий пул сервера</div>
+                  <div className="text-[10px] text-zinc-500">Доступен ключам других пользователей</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={isShared}
+                  onChange={(e) => setIsShared(e.target.checked)}
+                  className="w-4 h-4 accent-violet-500 cursor-pointer"
+                />
+              </label>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-zinc-300 flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5 text-cyan-400" /> Маршрут прокси / VPN
+              </span>
+              {account.stickyProxyName && !resetSticky && (
+                <button
+                  type="button"
+                  onClick={() => setResetSticky(true)}
+                  className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 cursor-pointer"
+                >
+                  Сбросить закреплённый ({account.stickyProxyName})
+                </button>
+              )}
+              {resetSticky && (
+                <span className="text-[10px] text-amber-300">
+                  Закреплённый прокси будет сброшен при сохранении
+                </span>
+              )}
+            </div>
+            <ProxyRouteSelect
+              value={proxyVal}
+              proxies={proxies}
+              subscriptions={subscriptions}
+              onChange={setProxyVal}
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none"
+            />
+            {proxyVal.startsWith("pool:") && (
+              <p className="text-[10px] text-violet-300/80">
+                Аккаунт привязан к этому пулу; если все его ноды недоступны, автоматически выберется другой пул той же страны.
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3 space-y-3">
+            <div className="text-[11px] font-medium text-zinc-300 flex items-center gap-1.5">
+              <KeyRound className="w-3.5 h-3.5 text-violet-400" /> Параметры подключения
+            </div>
+            {account.authType !== "oauth" && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-zinc-400">
+                    Новый API-ключ{" "}
+                    <span className="font-mono text-zinc-500">
+                      ({account.credentialSummary.secretHint})
+                    </span>
+                  </span>
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="Без изменений"
+                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-zinc-400">Месячный лимит ($)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={monthlyBudget}
+                    onChange={(e) => setMonthlyBudget(e.target.value)}
+                    placeholder="Без лимита"
+                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
+                  />
+                </label>
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="text-[11px] text-zinc-400">Base URL</span>
+                <input
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
+                />
+              </label>
+              {(account.provider === "antigravity" || account.provider === "gemini") && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-zinc-400">Project ID</span>
+                  <input
+                    value={projectId}
+                    onChange={(e) => setProjectId(e.target.value)}
+                    placeholder="автоопределение"
+                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
+                  />
+                </label>
+              )}
+            </div>
+          </div>
+
+          <label className="block space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-zinc-400">
+                Доступные модели ({countUniqueBaseModels(account.models)} базовых)
+              </span>
+              <span className="text-[10px] text-zinc-500">через запятую</span>
+            </div>
+            <textarea
+              rows={2}
+              value={modelsText}
+              onChange={(e) => {
+                setModelsText(e.target.value)
+                setModelsTouched(true)
+              }}
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-violet-500/60"
+            />
+          </label>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0d0e17] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => onRefresh(account.id)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs text-zinc-200 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              {isApiKeyAccount(account) ? "Обновить баланс" : "Обновить квоты"}
+            </button>
+            <button
+              type="button"
+              onClick={() => onDelete(account.id)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-xs text-rose-300 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Удалить
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSave}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-45 text-xs font-semibold text-white cursor-pointer"
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Сохранить
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,437 @@
+import type { ReactNode } from "react"
+import { formatTokens, formatUsd, PROVIDER_COLORS } from "../api"
+import type { AccountBillingState, QuotaGroup } from "../types"
+
+export function LessgravityLogo({ size = 28 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="lg-grad" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#8b5cf6" />
+          <stop offset="55%" stopColor="#6366f1" />
+          <stop offset="100%" stopColor="#06b6d4" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="32" height="32" rx="10" fill="url(#lg-grad)" fillOpacity="0.16" stroke="url(#lg-grad)" strokeWidth="1.5" />
+      <path d="M11 23.5C11 16.6 15.8 11.5 23.5 11.5" stroke="url(#lg-grad)" strokeWidth="2.4" strokeLinecap="round" />
+      <path d="M12.5 24.5H24.5" stroke="#e4e4e7" strokeWidth="2.2" strokeLinecap="round" />
+      <circle cx="23.5" cy="11.5" r="3" fill="#22d3ee" />
+      <circle cx="13" cy="14" r="1.5" fill="#a78bfa" />
+    </svg>
+  )
+}
+
+export function ProviderBadge({ provider }: { provider: string }) {
+  const c = PROVIDER_COLORS[provider] || {
+    bg: "bg-zinc-700/30",
+    text: "text-zinc-300",
+    border: "border-zinc-600/30",
+    label: provider,
+  }
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md border ${c.bg} ${c.text} ${c.border}`}
+    >
+      {c.label}
+    </span>
+  )
+}
+
+export function HealthBadge({ status }: { status: string }) {
+  const styles: Record<string, string> = {
+    healthy: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+    rate_limited: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+    forbidden_403: "bg-rose-500/15 text-rose-300 border-rose-500/30",
+    expired_401: "bg-orange-500/15 text-orange-300 border-orange-500/30",
+    degraded: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+    blocked: "bg-rose-500/15 text-rose-300 border-rose-500/30",
+    error: "bg-rose-500/15 text-rose-300 border-rose-500/30",
+    disabled: "bg-zinc-500/15 text-zinc-400 border-zinc-500/30",
+    unchecked: "bg-zinc-500/15 text-zinc-300 border-zinc-500/30",
+  }
+  const labels: Record<string, string> = {
+    healthy: "Healthy",
+    rate_limited: "429 Cooldown",
+    forbidden_403: "403 Forbidden",
+    expired_401: "401 Expired",
+    degraded: "Degraded",
+    blocked: "Geo-Blocked",
+    error: "Error",
+    disabled: "Disabled",
+    unchecked: "Unchecked",
+  }
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium rounded-full border ${styles[status] || styles.unchecked}`}
+    >
+      <span
+        className={`w-1.5 h-1.5 rounded-full ${
+          status === "healthy"
+            ? "bg-emerald-400"
+            : status === "rate_limited" || status === "degraded"
+              ? "bg-amber-400"
+              : status === "unchecked" || status === "disabled"
+                ? "bg-zinc-400"
+                : "bg-rose-400"
+        }`}
+      />
+      {labels[status] || status}
+    </span>
+  )
+}
+
+export function QuotaBar({ pct, label, compact }: { pct: number; label?: string; compact?: boolean }) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)))
+  const barColor =
+    clamped >= 60
+      ? "from-emerald-500 to-cyan-400"
+      : clamped >= 25
+        ? "from-amber-500 to-yellow-400"
+        : "from-rose-600 to-orange-500"
+
+  return (
+    <div className="w-full">
+      {!compact && (
+        <div className="flex items-center justify-between text-[11px] mb-1">
+          <span className="text-zinc-400">{label || "Quota"}</span>
+          <span className="font-mono font-medium text-zinc-200">{clamped}%</span>
+        </div>
+      )}
+      <div className="w-full h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+        <div
+          className={`h-full rounded-full bg-gradient-to-r ${barColor} transition-all duration-500`}
+          style={{ width: `${clamped}%` }}
+        />
+      </div>
+    </div>
+  )
+}
+
+export function SubscriptionBadge({ name, tier }: { name?: string; tier?: string }) {
+  const raw = (name || tier || "").trim()
+  if (!raw) return null
+  const label = raw === "API Key (PAYG)" || raw.toLowerCase() === "payg" ? "API Key" : raw
+  const lower = `${label} ${tier || ""}`.toLowerCase()
+  const style = lower.includes("ultra")
+    ? "bg-amber-500/18 text-amber-200 border-amber-400/40"
+    : lower.includes("max")
+      ? "bg-orange-500/18 text-orange-200 border-orange-400/40"
+      : lower.includes("pro")
+        ? "bg-sky-500/18 text-sky-200 border-sky-400/40"
+        : lower.includes("plus")
+          ? "bg-emerald-500/18 text-emerald-200 border-emerald-400/40"
+          : lower.includes("team") || lower.includes("enterprise") || lower.includes("business")
+            ? "bg-indigo-500/18 text-indigo-200 border-indigo-400/40"
+            : lower.includes("api") || lower.includes("payg")
+              ? "bg-cyan-500/15 text-cyan-200 border-cyan-500/35"
+              : lower.includes("free")
+                ? "bg-zinc-600/20 text-zinc-300 border-zinc-500/35"
+                : "bg-violet-500/15 text-violet-200 border-violet-500/35"
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md border ${style}`}
+    >
+      <span className="text-[10px] opacity-80">✦</span>
+      {label}
+    </span>
+  )
+}
+
+export function formatResetCountdown(resetAt?: string | null): string | null {
+  if (!resetAt) return null
+  const target = Date.parse(resetAt)
+  if (!Number.isFinite(target)) return null
+  const diffMs = target - Date.now()
+  if (diffMs <= 60_000) return "Сброс скоро"
+  const totalMin = Math.floor(diffMs / 60_000)
+  const days = Math.floor(totalMin / (60 * 24))
+  const hours = Math.floor((totalMin % (60 * 24)) / 60)
+  const mins = totalMin % 60
+  if (days > 0) return `Сброс через ${days}д ${hours}ч`
+  if (hours > 0) return `Сброс через ${hours}ч ${mins}м`
+  return `Сброс через ${mins}м`
+}
+
+export function QuotaRing({ pct, size = 20 }: { pct: number; size?: number }) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)))
+  const stroke = 2.6
+  const radius = (size - stroke) / 2
+  const circ = 2 * Math.PI * radius
+  const dashOffset = circ * (1 - clamped / 100)
+  const color = clamped >= 50 ? "#4ade80" : clamped >= 20 ? "#fbbf24" : "#fb7185"
+
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90 shrink-0">
+      <circle
+        cx={size / 2}
+        cy={size / 2}
+        r={radius}
+        fill="none"
+        stroke="rgba(255,255,255,0.12)"
+        strokeWidth={stroke}
+      />
+      <circle
+        cx={size / 2}
+        cy={size / 2}
+        r={radius}
+        fill="none"
+        stroke={color}
+        strokeWidth={stroke}
+        strokeDasharray={circ}
+        strokeDashoffset={dashOffset}
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+export function AccountQuotaGroupsView({
+  groups,
+  fallbackOverall,
+  fallbackFiveHour,
+  fallbackWeekly,
+}: {
+  groups?: QuotaGroup[]
+  fallbackOverall?: number
+  fallbackFiveHour?: number
+  fallbackWeekly?: number
+}) {
+  if (!groups || groups.length === 0) {
+    return (
+      <div className="space-y-2">
+        <QuotaBar label="Общая квота" pct={fallbackOverall ?? 100} />
+        {typeof fallbackFiveHour === "number" && (
+          <QuotaBar label="Лимит 5ч" pct={fallbackFiveHour} />
+        )}
+        {typeof fallbackWeekly === "number" && fallbackWeekly < 100 && (
+          <QuotaBar label="Недельный лимит" pct={fallbackWeekly} />
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {groups.map((group) => (
+        <div
+          key={group.id}
+          className="rounded-xl border border-white/[0.06] bg-[#0b0c13]/90 px-3 py-2.5 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-zinc-100 truncate">
+              {group.displayName}
+            </span>
+            {group.models && group.models.length > 0 && (
+              <span
+                className="text-[10px] text-zinc-500 truncate max-w-[145px]"
+                title={group.models.join(", ")}
+              >
+                {group.models.slice(0, 2).join(", ")}
+              </span>
+            )}
+          </div>
+          <div className="space-y-2">
+            {group.windows.map((win) => {
+              const countdown = formatResetCountdown(win.resetAt)
+              return (
+                <div key={win.id} className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-zinc-300 leading-tight">{win.label}</div>
+                    {countdown && (
+                      <div className="text-[10px] text-zinc-500 leading-tight mt-0.5">{countdown}</div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {win.unlimited ? (
+                      <span className="text-[11px] font-mono font-medium text-zinc-200">∞</span>
+                    ) : typeof win.limit === "number" && win.limit > 0 ? (
+                      <div className="text-right">
+                        <div className="text-[11px] font-mono font-medium text-zinc-100 leading-tight">
+                          {Math.round(win.used ?? Math.max(0, win.limit - (win.remaining ?? win.limit)))} / {Math.round(win.limit)}
+                          {win.unit ? ` ${win.unit === "AI credits" ? "кред." : win.unit}` : ""}
+                        </div>
+                        <div className="text-[9px] font-mono text-zinc-500 leading-tight">
+                          ост. {Math.round(win.remainingPct)}%
+                        </div>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] font-mono font-medium text-zinc-200">
+                        {Math.round(win.remainingPct)}%
+                      </span>
+                    )}
+                    <QuotaRing pct={win.unlimited ? 100 : win.remainingPct} size={18} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function isApiKeyAccount(acc: { authType?: string | null }): boolean {
+  return acc.authType === "api_key" || acc.authType === "relay"
+}
+
+export function formatCurrencyBalance(amount: number, currency?: string): string {
+  const cur = (currency || "USD").toUpperCase()
+  const decimals = amount > 0 && amount < 0.1 ? 3 : 2
+  const num = amount.toFixed(decimals)
+  if (cur === "USD") return `$${num}`
+  if (cur === "CNY" || cur === "RMB") return `¥${num}`
+  if (cur === "EUR") return `€${num}`
+  return `${num} ${cur}`
+}
+
+export function AccountApiBillingView({
+  billing,
+}: {
+  billing?: AccountBillingState | null
+}) {
+  const spentUsd = billing?.spentUsd ?? 0
+  const spent24hUsd = billing?.spent24hUsd ?? 0
+  const req24h = billing?.requests24h ?? 0
+  const hasBalance = typeof billing?.balanceAmount === "number" && Number.isFinite(billing.balanceAmount)
+  const balanceVal = hasBalance ? (billing!.balanceAmount as number) : null
+  const currency = billing?.balanceCurrency || "USD"
+  const budget = billing?.monthlyBudgetUsd ?? null
+  const budgetUsedPct = budget && budget > 0 ? Math.min(100, Math.round((spentUsd / budget) * 100)) : null
+  const rl = billing?.rateLimit
+  const hasRateLimits = Boolean(
+    rl &&
+      (rl.requestsLimit != null ||
+        rl.requestsRemaining != null ||
+        rl.tokensLimit != null ||
+        rl.tokensRemaining != null)
+  )
+
+  const balanceColor =
+    billing?.balanceAvailable === false || (balanceVal !== null && balanceVal <= 0)
+      ? "text-rose-300"
+      : balanceVal !== null && balanceVal < 1
+        ? "text-amber-300"
+        : "text-emerald-300"
+
+  const showBreakdown =
+    hasBalance &&
+    typeof billing?.toppedUpBalance === "number" &&
+    typeof billing?.grantedBalance === "number" &&
+    (billing.toppedUpBalance > 0 || billing.grantedBalance > 0)
+
+  return (
+    <div className="rounded-xl border border-white/[0.06] bg-[#0b0c13]/90 px-3 py-2.5 space-y-2.5">
+      {/* Live API Balance */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-zinc-400">Баланс</span>
+          {hasBalance && balanceVal !== null ? (
+            <span className={`text-sm font-mono font-semibold ${balanceColor}`}>
+              {formatCurrencyBalance(balanceVal, currency)}
+            </span>
+          ) : billing?.balanceAvailable === false ? (
+            <span className="text-[11px] font-medium text-rose-300">Нет средств</span>
+          ) : (
+            <span className="text-[11px] font-medium text-zinc-300">Оплата по токенам</span>
+          )}
+        </div>
+        {showBreakdown && (
+          <div className="flex items-center justify-between text-[10px] text-zinc-500 font-mono">
+            <span>Пополнено: {formatCurrencyBalance(billing!.toppedUpBalance!, currency)}</span>
+            <span>Бонус: {formatCurrencyBalance(billing!.grantedBalance!, currency)}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Real Spend Metrics */}
+      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.05]">
+        <div>
+          <div className="text-[10px] text-zinc-500">За 24ч</div>
+          <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5">
+            {formatUsd(spent24hUsd)}
+            {req24h > 0 && <span className="text-[10px] text-zinc-500 ml-1">· {req24h}</span>}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] text-zinc-500">Всего потрачено</div>
+          <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5">
+            {formatUsd(spentUsd)}
+          </div>
+        </div>
+      </div>
+
+      {/* Optional Monthly Budget Bar */}
+      {budget && budget > 0 && budgetUsedPct !== null && (
+        <div className="pt-2 border-t border-white/[0.05] space-y-1">
+          <div className="flex items-center justify-between text-[10px]">
+            <span className="text-zinc-400">Бюджет / мес</span>
+            <span className="font-mono text-zinc-200">
+              {formatUsd(spentUsd)} / ${budget}
+            </span>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+            <div
+              className={`h-full rounded-full bg-gradient-to-r transition-all duration-500 ${
+                budgetUsedPct >= 90
+                  ? "from-rose-600 to-orange-500"
+                  : budgetUsedPct >= 65
+                    ? "from-amber-500 to-yellow-400"
+                    : "from-cyan-500 to-emerald-400"
+              }`}
+              style={{ width: `${budgetUsedPct}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Live Upstream Rate Limits (RPM / TPM) */}
+      {hasRateLimits && rl && (
+        <div className="pt-2 border-t border-white/[0.05] flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-zinc-400">
+          {(rl.requestsRemaining != null || rl.requestsLimit != null) && (
+            <span className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.06]">
+              RPM: {rl.requestsRemaining ?? "—"}
+              {rl.requestsLimit != null ? `/${rl.requestsLimit}` : ""}
+            </span>
+          )}
+          {(rl.tokensRemaining != null || rl.tokensLimit != null) && (
+            <span className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.06]">
+              TPM: {rl.tokensRemaining != null ? formatTokens(rl.tokensRemaining) : "—"}
+              {rl.tokensLimit != null ? `/${formatTokens(rl.tokensLimit)}` : ""}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function PanelCard({
+  title,
+  subtitle,
+  action,
+  children,
+  className = "",
+}: {
+  title?: string
+  subtitle?: string
+  action?: ReactNode
+  children: ReactNode
+  className?: string
+}) {
+  return (
+    <div className={`rounded-2xl border border-white/[0.08] bg-[#11121b]/90 p-5 shadow-lg shadow-black/20 ${className}`}>
+      {(title || action) && (
+        <div className="flex items-start justify-between gap-3 mb-4">
+          <div>
+            {title && <h3 className="text-sm font-semibold text-zinc-100 tracking-tight">{title}</h3>}
+            {subtitle && <p className="text-xs text-zinc-400 mt-0.5">{subtitle}</p>}
+          </div>
+          {action}
+        </div>
+      )}
+      {children}
+    </div>
+  )
+}

@@ -1,0 +1,1567 @@
+import { useEffect, useRef, useState } from "react"
+import {
+  AlertTriangle,
+  Brain,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  Cpu,
+  FilePenLine,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  Globe,
+  ListTodo,
+  Loader2,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Sparkles,
+  Terminal,
+  Trash2,
+  Undo2,
+  XCircle,
+} from "lucide-react"
+import { formatTokens, formatUsd, splitModelEffort } from "../api"
+import type { SessionMessage } from "../types"
+import { MarkdownContent } from "./MarkdownContent"
+
+export interface LiveToolEvent {
+  toolCallId: string
+  name: string
+  args: Record<string, unknown>
+}
+
+export interface LiveStageEvent {
+  phase: string
+  label: string
+  detail?: string
+  startedAt: number
+}
+
+export type ToolIconKind =
+  | "folder"
+  | "read"
+  | "write"
+  | "edit"
+  | "delete"
+  | "terminal"
+  | "search"
+  | "web"
+  | "plan"
+  | "cpu"
+
+export type TimelineStep =
+  | {
+      kind: "thinking"
+      id: string
+      text: string
+      isLive?: boolean
+    }
+  | {
+      kind: "note"
+      id: string
+      text: string
+    }
+  | {
+      kind: "tool"
+      id: string
+      toolName: string
+      title: string
+      target: string
+      summary: string
+      addedLines?: number
+      removedLines?: number
+      icon: ToolIconKind
+      status: "pending" | "running" | "done" | "error" | "interrupted"
+      argsRaw: string
+      resultRaw: string | null
+      isPc: boolean
+    }
+
+export interface TurnFileChange {
+  path: string
+  openPath: string
+  action: "created" | "modified" | "deleted"
+  addedLines: number
+  removedLines: number
+  isPc: boolean
+}
+
+export interface TurnWorkSummary {
+  files: TurnFileChange[]
+  totalAdded: number
+  totalRemoved: number
+  commandsRun: number
+  commandsFailed: number
+  readsCount: number
+}
+
+export interface TurnExecutionMetrics {
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+  costUsd: number
+  durationMs: number
+  llmSteps: number
+  accountLabel: string
+  orchestratorRoles: string[]
+}
+
+export type ChatTimelineEntry =
+  | {
+      kind: "user"
+      id: string
+      message: SessionMessage
+    }
+  | {
+      kind: "agent_turn"
+      id: string
+      firstMessage: SessionMessage | null
+      finalMessage: SessionMessage | null
+      steps: TimelineStep[]
+      workSummary: TurnWorkSummary | null
+      finalText: string
+      isErrorFinal: boolean
+      isLive: boolean
+      liveText: string
+      liveStatusLabel: string
+      liveStage: LiveStageEvent | null
+      model: string
+      metrics: TurnExecutionMetrics
+    }
+
+function pluralStepsRu(n: number): string {
+  const mod100 = n % 100
+  const mod10 = n % 10
+  if (mod100 >= 11 && mod100 <= 14) return `${n} шагов`
+  if (mod10 === 1) return `${n} шаг`
+  if (mod10 >= 2 && mod10 <= 4) return `${n} шага`
+  return `${n} шагов`
+}
+
+function pluralFilesRu(n: number): string {
+  const mod100 = n % 100
+  const mod10 = n % 10
+  if (mod100 >= 11 && mod100 <= 14) return `${n} файлов`
+  if (mod10 === 1) return `${n} файл`
+  if (mod10 >= 2 && mod10 <= 4) return `${n} файла`
+  return `${n} файлов`
+}
+
+function safeParseJson(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function prettyJson(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw
+  }
+}
+
+function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return ""
+  if (ms < 1000) return `${Math.round(ms)}мс`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}с`
+  const m = Math.floor(ms / 60_000)
+  const s = Math.round((ms % 60_000) / 1000)
+  return `${m}м ${s}с`
+}
+
+function truncateText(s: string, max: number): string {
+  const clean = s.replace(/\s+/g, " ").trim()
+  if (clean.length <= max) return clean
+  return `${clean.slice(0, max - 1)}…`
+}
+
+function computeClientLineDiff(
+  oldText: string,
+  newText: string
+): { addedLines: number; removedLines: number } {
+  if (oldText === newText) return { addedLines: 0, removedLines: 0 }
+  const a = oldText ? oldText.replace(/\r\n/g, "\n").split("\n") : []
+  const b = newText ? newText.replace(/\r\n/g, "\n").split("\n") : []
+  if (a.length === 0) return { addedLines: b.length, removedLines: 0 }
+  if (b.length === 0) return { addedLines: 0, removedLines: a.length }
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start++
+  let endA = a.length - 1
+  let endB = b.length - 1
+  while (endA >= start && endB >= start && a[endA] === b[endB]) {
+    endA--
+    endB--
+  }
+  const midA = a.slice(start, endA + 1)
+  const midB = b.slice(start, endB + 1)
+  if (midA.length === 0) return { addedLines: midB.length, removedLines: 0 }
+  if (midB.length === 0) return { addedLines: 0, removedLines: midA.length }
+
+  const freq = new Map<string, number>()
+  for (const line of midA) freq.set(line, (freq.get(line) || 0) + 1)
+  let shared = 0
+  for (const line of midB) {
+    const c = freq.get(line) || 0
+    if (c > 0) {
+      shared++
+      freq.set(line, c - 1)
+    }
+  }
+  return { addedLines: midB.length - shared, removedLines: midA.length - shared }
+}
+
+function resolveToolDiffStats(
+  toolName: string,
+  args: Record<string, unknown>,
+  res: Record<string, unknown> | null
+): { addedLines: number; removedLines: number; created: boolean } {
+  const resData =
+    res?.data && typeof res.data === "object" ? (res.data as Record<string, unknown>) : null
+  const copiedObj =
+    toolName === "pc_copy_to_sandbox" &&
+    res?.copiedToSandbox &&
+    typeof res.copiedToSandbox === "object"
+      ? (res.copiedToSandbox as Record<string, unknown>)
+      : null
+
+  const src = copiedObj || resData || res
+  let added = Number(src?.addedLines ?? res?.addedLines ?? 0) || 0
+  let removed = Number(src?.removedLines ?? res?.removedLines ?? 0) || 0
+  const created = Boolean(src?.created ?? res?.created)
+
+  if (added === 0 && removed === 0) {
+    if (toolName === "sandbox_edit_file" || toolName === "pc_edit_file") {
+      if (typeof args.old_text === "string" && typeof args.new_text === "string") {
+        const computed = computeClientLineDiff(args.old_text, args.new_text)
+        const mult = Math.max(1, Number(src?.replaced ?? res?.replaced ?? 1) || 1)
+        added = computed.addedLines * mult
+        removed = computed.removedLines * mult
+      }
+    } else if (
+      toolName === "sandbox_write_file" ||
+      toolName === "pc_write_file" ||
+      toolName === "session_temp_write"
+    ) {
+      if (typeof args.content === "string" && args.content.length > 0) {
+        added = args.content.replace(/\r\n/g, "\n").split("\n").length
+      }
+    }
+  }
+  return { addedLines: added, removedLines: removed, created }
+}
+
+function describeToolAction(
+  name: string,
+  argsRaw: string,
+  resultRaw: string | null
+): {
+  title: string
+  target: string
+  summary: string
+  addedLines?: number
+  removedLines?: number
+  icon: ToolIconKind
+  failed: boolean
+} {
+  const args = safeParseJson(argsRaw) || {}
+  const res = safeParseJson(resultRaw)
+  const isPc = name.startsWith("pc_")
+  const prefix = isPc ? "ПК · " : ""
+
+  let title = name
+  let target = ""
+  let icon: ToolIconKind = "cpu"
+
+  switch (name) {
+    case "sandbox_list_files":
+    case "pc_list_files":
+    case "pc_list_dir":
+      title = `${prefix}Просмотр файлов`
+      target = String(args.path || ".")
+      icon = "folder"
+      break
+    case "sandbox_read_file":
+    case "pc_read_file":
+      title = `${prefix}Чтение файла`
+      target = String(args.path || "")
+      icon = "read"
+      break
+    case "sandbox_write_file":
+    case "pc_write_file":
+      title = `${prefix}Запись файла`
+      target = String(args.path || "")
+      icon = "write"
+      break
+    case "pc_copy_to_sandbox":
+      title = "ПК → Песочница"
+      target = String(args.path || "")
+      icon = "write"
+      break
+    case "sandbox_edit_file":
+    case "pc_edit_file":
+      title = `${prefix}Редактирование файла`
+      target = String(args.path || "")
+      icon = "edit"
+      break
+    case "session_temp_write":
+      title = "Врем. файл · Запись"
+      target = String(args.filename || "")
+      icon = "write"
+      break
+    case "session_temp_read":
+      title = "Врем. файл · Чтение"
+      target = String(args.filename || "")
+      icon = "read"
+      break
+    case "session_temp_list":
+      title = "Врем. папка · Список"
+      target = "AppData"
+      icon = "folder"
+      break
+    case "session_temp_delete":
+      title = "Врем. файл · Удаление"
+      target = String(args.filename || "")
+      icon = "delete"
+      break
+    case "session_set_title":
+      title = "Название сессии"
+      target = truncateText(String(args.title || ""), 60)
+      icon = "edit"
+      break
+    case "session_update_plan":
+      title = "План выполнения"
+      target = truncateText(String(args.title || ""), 60)
+      icon = "plan"
+      break
+    case "followg_project_inspect":
+      title = "Структура проекта"
+      target = String(args.path || ".")
+      icon = "folder"
+      break
+    case "followg_sync_paths":
+      title = "Синхронизация файлов"
+      target = Array.isArray(args.paths) ? truncateText(args.paths.map(String).join(", "), 60) : ""
+      icon = "folder"
+      break
+    case "followg_ignore_add":
+      title = "Правила .ignoreg"
+      target = Array.isArray(args.patterns) ? truncateText(args.patterns.map(String).join(", "), 60) : ""
+      icon = "edit"
+      break
+    case "sandbox_delete_file":
+    case "pc_delete_file":
+      title = `${prefix}Удаление файла`
+      target = String(args.path || "")
+      icon = "delete"
+      break
+    case "sandbox_run_command":
+    case "pc_run_command":
+      title = `${prefix}Команда`
+      target = truncateText(String(args.command || ""), 70)
+      icon = "terminal"
+      break
+    case "sandbox_search":
+    case "sandbox_search_files":
+    case "sandbox_grep":
+    case "sandbox_find":
+      title = "Поиск по коду"
+      target = truncateText(String(args.query || args.pattern || ""), 60)
+      icon = "search"
+      break
+    case "pc_fetch_localhost":
+    case "pc_http_probe":
+      title = "ПК · Localhost"
+      target = truncateText(String(args.url || ""), 64)
+      icon = "web"
+      break
+    default: {
+      title = isPc ? `${prefix}${name.slice(3)}` : name
+      const firstStr = Object.values(args).find((v) => typeof v === "string" && v.trim())
+      if (typeof firstStr === "string") target = truncateText(firstStr, 60)
+      icon = "cpu"
+    }
+  }
+
+  let failed = false
+  let summary = ""
+  if (resultRaw !== null) {
+    if (res) {
+      if (res.ok === false || (typeof res.error === "string" && res.error.trim())) {
+        failed = true
+        summary = truncateText(String(res.error || "ошибка"), 48)
+      } else if (typeof res.completed === "number" && typeof res.total === "number") {
+        summary = `${res.completed}/${res.total}`
+      } else if (Array.isArray(res.files)) {
+        summary = res.files.length === 0 ? "пусто" : pluralFilesRu(res.files.length)
+      } else if (typeof res.exitCode === "number") {
+        failed = res.exitCode !== 0
+        summary = `exit ${res.exitCode}`
+      } else if (typeof res.bytes === "number") {
+        summary = `${res.bytes} Б`
+      } else if (typeof res.content === "string") {
+        const lines = res.content.split("\n").length
+        summary = `${lines} стр.`
+      } else if (typeof res.status === "number") {
+        failed = res.status >= 400
+        summary = `HTTP ${res.status}`
+      } else if (res.ok === true) {
+        summary = "готово"
+      }
+    } else if (resultRaw.trim()) {
+      summary = truncateText(resultRaw, 36)
+    }
+  }
+
+  let addedLines: number | undefined
+  let removedLines: number | undefined
+  if (
+    !failed &&
+    resultRaw !== null &&
+    (name === "sandbox_edit_file" ||
+      name === "pc_edit_file" ||
+      name === "sandbox_write_file" ||
+      name === "pc_write_file" ||
+      name === "sandbox_delete_file" ||
+      name === "pc_delete_file" ||
+      name === "session_temp_write")
+  ) {
+    const d = resolveToolDiffStats(name, args, res)
+    if (d.addedLines > 0 || d.removedLines > 0) {
+      addedLines = d.addedLines
+      removedLines = d.removedLines
+    }
+  }
+
+  return { title, target, summary, addedLines, removedLines, icon, failed }
+}
+
+function extractTurnWorkSummary(steps: TimelineStep[]): TurnWorkSummary | null {
+  const fileMap = new Map<string, TurnFileChange>()
+  let commandsRun = 0
+  let commandsFailed = 0
+  let readsCount = 0
+
+  for (const s of steps) {
+    if (s.kind !== "tool" || s.status === "running" || s.status === "pending") continue
+    const args = safeParseJson(s.argsRaw) || {}
+    const res = safeParseJson(s.resultRaw)
+    const isFailed = s.status === "error" || res?.ok === false
+
+    if (s.toolName === "sandbox_run_command" || s.toolName === "pc_run_command") {
+      commandsRun++
+      if (isFailed) commandsFailed++
+      continue
+    }
+
+    if (
+      s.toolName === "sandbox_read_file" ||
+      s.toolName === "pc_read_file" ||
+      s.toolName === "sandbox_search_files" ||
+      s.toolName === "sandbox_list_files" ||
+      s.toolName === "pc_list_dir" ||
+      s.toolName === "followg_project_inspect"
+    ) {
+      if (!isFailed) readsCount++
+      continue
+    }
+
+    if (isFailed) continue
+
+    const isWrite =
+      s.toolName === "sandbox_write_file" ||
+      s.toolName === "pc_write_file" ||
+      s.toolName === "pc_copy_to_sandbox" ||
+      s.toolName === "session_temp_write"
+    const isEdit = s.toolName === "sandbox_edit_file" || s.toolName === "pc_edit_file"
+    const isDelete = s.toolName === "sandbox_delete_file" || s.toolName === "pc_delete_file"
+
+    if (!isWrite && !isEdit && !isDelete) continue
+
+    const copiedObj =
+      s.toolName === "pc_copy_to_sandbox" && res?.copiedToSandbox && typeof res.copiedToSandbox === "object"
+        ? (res.copiedToSandbox as Record<string, unknown>)
+        : null
+
+    let rawPath = ""
+    let openPath = ""
+    if (s.toolName === "session_temp_write") {
+      const fn = String(args.filename || res?.path || "").replace(/^[/\\]+/, "")
+      rawPath = fn ? `temp/${fn}` : ""
+      openPath = rawPath
+    } else if (copiedObj && typeof copiedObj.path === "string") {
+      rawPath = copiedObj.path
+      openPath = copiedObj.path
+    } else {
+      rawPath = String(res?.path || args.path || "").trim()
+      openPath = String(args.path || res?.path || "").trim()
+    }
+    if (!rawPath) continue
+
+    const normKey = rawPath.replace(/\\/g, "/")
+    const diffStats = resolveToolDiffStats(s.toolName, args, res)
+    const fallbackAdded = diffStats.addedLines
+    const removed = diffStats.removedLines
+    const createdFlag = diffStats.created
+
+    const action: TurnFileChange["action"] = isDelete
+      ? "deleted"
+      : createdFlag
+        ? "created"
+        : isWrite && !fileMap.has(normKey) && removed === 0
+          ? "created"
+          : "modified"
+
+    const prev = fileMap.get(normKey)
+    if (prev) {
+      prev.addedLines += fallbackAdded
+      prev.removedLines += removed
+      if (action === "deleted") prev.action = "deleted"
+      else if (prev.action === "deleted" && isWrite) prev.action = "modified"
+    } else {
+      fileMap.set(normKey, {
+        path: normKey,
+        openPath: openPath || normKey,
+        action,
+        addedLines: fallbackAdded,
+        removedLines: removed,
+        isPc: s.toolName.startsWith("pc_"),
+      })
+    }
+  }
+
+  const files = Array.from(fileMap.values())
+  if (files.length === 0 && commandsRun === 0) return null
+
+  let totalAdded = 0
+  let totalRemoved = 0
+  for (const f of files) {
+    totalAdded += f.addedLines
+    totalRemoved += f.removedLines
+  }
+
+  return {
+    files,
+    totalAdded,
+    totalRemoved,
+    commandsRun,
+    commandsFailed,
+    readsCount,
+  }
+}
+
+/**
+ * Groups flat session_messages (user / assistant / tool) into Antigravity & Claude Code style turns:
+ * Each user prompt is followed by AT MOST ONE unified AgentTurn containing:
+ *   1) Collapsible activity timeline (thinking + paired tool calls/results + intermediate notes)
+ *   2) Single final answer (or error)
+ *   3) Single footer action bar
+ */
+export function groupSessionMessages(
+  messages: SessionMessage[],
+  live: {
+    sessionStatus?: string
+    streamingThinking: string
+    streamingText: string
+    activeTool: LiveToolEvent | null
+    activeTools?: Record<string, LiveToolEvent>
+    liveStage?: LiveStageEvent | null
+    sending?: boolean
+  }
+): ChatTimelineEntry[] {
+  const entries: ChatTimelineEntry[] = []
+  const activeToolList: LiveToolEvent[] = live.activeTools
+    ? Object.values(live.activeTools)
+    : live.activeTool
+      ? [live.activeTool]
+      : []
+  const activeToolIds = new Set(activeToolList.map((t) => t.toolCallId))
+  const hasExplicitActiveTools = activeToolIds.size > 0
+  const isSessionActive =
+    live.sessionStatus === "running" ||
+    live.sessionStatus === "awaiting_pc_approval" ||
+    Boolean(live.sending) ||
+    Boolean(live.liveStage) ||
+    Boolean(live.streamingThinking) ||
+    Boolean(live.streamingText) ||
+    hasExplicitActiveTools
+
+  let i = 0
+  while (i < messages.length) {
+    const m = messages[i]
+    if (m.role === "user") {
+      entries.push({ kind: "user", id: m.id, message: m })
+      i++
+      continue
+    }
+
+    // Collect all consecutive non-user messages belonging to this single agent turn
+    const turnMsgs: SessionMessage[] = []
+    while (i < messages.length && messages[i].role !== "user") {
+      turnMsgs.push(messages[i])
+      i++
+    }
+
+    const isLastBlock = i >= messages.length
+    const isLiveTurn = isLastBlock && isSessionActive
+
+    // Map tool result messages by toolCallId (and fallback queue by toolName)
+    const toolResultById = new Map<string, SessionMessage>()
+    const toolResultsByName = new Map<string, SessionMessage[]>()
+    for (const tm of turnMsgs) {
+      if (tm.role === "tool") {
+        if (tm.toolCallId) {
+          toolResultById.set(tm.toolCallId, tm)
+        }
+        const key = tm.toolName || "tool"
+        const q = toolResultsByName.get(key) || []
+        q.push(tm)
+        toolResultsByName.set(key, q)
+      }
+    }
+    const usedToolMsgIds = new Set<string>()
+
+    const assistantMsgs = turnMsgs.filter((tm) => tm.role === "assistant")
+    const firstAssistant = assistantMsgs[0] || turnMsgs[0] || null
+    const lastAssistant = assistantMsgs[assistantMsgs.length - 1] || null
+
+    // The final message is the last assistant message ONLY if it did not emit tool calls
+    const finalMessage =
+      lastAssistant && (!lastAssistant.toolCalls || lastAssistant.toolCalls.length === 0)
+        ? lastAssistant
+        : null
+
+    const steps: TimelineStep[] = []
+    let turnModel = ""
+    let inputTokens = 0
+    let outputTokens = 0
+    let cachedTokens = 0
+    let costUsd = 0
+    let sumLatencyMs = 0
+    let turnDurationMs = 0
+    let accountLabel = ""
+    const orchestratorRoles: string[] = []
+
+    // Look back at the preceding user message timestamp as a fallback duration anchor
+    const prevEntry = entries[entries.length - 1]
+    const prevUserCreatedAt =
+      prevEntry && prevEntry.kind === "user" ? new Date(prevEntry.message.createdAt).getTime() : 0
+
+    for (const am of assistantMsgs) {
+      if (am.model) turnModel = am.model
+      const u = (am.usage || {}) as Record<string, unknown>
+      inputTokens += Number(u.inputTokens || 0)
+      outputTokens += Number(u.outputTokens || 0)
+      cachedTokens += Number(u.cachedTokens || 0)
+      costUsd += Number(u.costUsd || 0)
+      sumLatencyMs += Number(u.latencyMs || 0)
+      if (typeof u.turnDurationMs === "number" && u.turnDurationMs > 0) {
+        turnDurationMs = u.turnDurationMs
+      }
+      if (typeof u.accountLabel === "string" && u.accountLabel) accountLabel = u.accountLabel
+      if (
+        typeof u.orchestratorRoleLabel === "string" &&
+        u.orchestratorRoleLabel &&
+        !orchestratorRoles.includes(u.orchestratorRoleLabel)
+      ) {
+        orchestratorRoles.push(u.orchestratorRoleLabel)
+      }
+
+      const isFinalMsg = finalMessage !== null && am.id === finalMessage.id
+      const hasToolCalls = Boolean(am.toolCalls && am.toolCalls.length > 0)
+
+      if (am.thinking && am.thinking.trim()) {
+        steps.push({
+          kind: "thinking",
+          id: `${am.id}_think`,
+          text: am.thinking.trim(),
+        })
+      }
+
+      // Intermediate narration before tool calls goes INSIDE the timeline, NOT as a separate reply!
+      if (!isFinalMsg && am.content && am.content.trim()) {
+        steps.push({
+          kind: "note",
+          id: `${am.id}_note`,
+          text: am.content.trim(),
+        })
+      }
+
+      if (hasToolCalls && am.toolCalls) {
+        for (const tc of am.toolCalls) {
+          let resultMsg = tc.id ? toolResultById.get(tc.id) : undefined
+          if (!resultMsg) {
+            const q = toolResultsByName.get(tc.name)
+            if (q) {
+              resultMsg = q.find((candidate) => !usedToolMsgIds.has(candidate.id))
+            }
+          }
+          if (resultMsg) usedToolMsgIds.add(resultMsg.id)
+
+          const desc = describeToolAction(tc.name, tc.arguments, resultMsg ? resultMsg.content : null)
+          const status: "pending" | "running" | "done" | "error" | "interrupted" = resultMsg
+            ? desc.failed
+              ? "error"
+              : "done"
+            : isLiveTurn
+              ? !hasExplicitActiveTools || (tc.id && activeToolIds.has(tc.id))
+                ? "running"
+                : "pending"
+              : "interrupted"
+
+          steps.push({
+            kind: "tool",
+            id: tc.id || `${am.id}_${tc.name}_${steps.length}`,
+            toolName: tc.name,
+            title: desc.title,
+            target: desc.target,
+            summary: desc.summary,
+            addedLines: desc.addedLines,
+            removedLines: desc.removedLines,
+            icon: desc.icon,
+            status,
+            argsRaw: tc.arguments,
+            resultRaw: resultMsg ? resultMsg.content : null,
+            isPc: tc.name.startsWith("pc_"),
+          })
+        }
+      }
+    }
+
+    // Attach any orphan tool messages (rare edge case) cleanly inside the timeline
+    for (const tm of turnMsgs) {
+      if (tm.role === "tool" && !usedToolMsgIds.has(tm.id)) {
+        const desc = describeToolAction(tm.toolName || "tool", "{}", tm.content)
+        steps.push({
+          kind: "tool",
+          id: tm.id,
+          toolName: tm.toolName || "tool",
+          title: desc.title,
+          target: desc.target,
+          summary: desc.summary,
+          icon: desc.icon,
+          status: desc.failed ? "error" : "done",
+          argsRaw: "{}",
+          resultRaw: tm.content,
+          isPc: (tm.toolName || "").startsWith("pc_"),
+        })
+      }
+    }
+
+    // Merge live streaming thinking / tool call onto the active last turn
+    if (isLiveTurn) {
+      if (live.streamingThinking.trim()) {
+        steps.push({
+          kind: "thinking",
+          id: "live_thinking",
+          text: live.streamingThinking.trim(),
+          isLive: true,
+        })
+      }
+      for (const liveTool of activeToolList) {
+        if (!steps.some((s) => s.kind === "tool" && s.id === liveTool.toolCallId)) {
+          const argsRaw = JSON.stringify(liveTool.args || {})
+          const desc = describeToolAction(liveTool.name, argsRaw, null)
+          steps.push({
+            kind: "tool",
+            id: liveTool.toolCallId,
+            toolName: liveTool.name,
+            title: desc.title,
+            target: desc.target,
+            summary: "",
+            icon: desc.icon,
+            status: "running",
+            argsRaw,
+            resultRaw: null,
+            isPc: liveTool.name.startsWith("pc_"),
+          })
+        }
+      }
+    }
+
+    const finalText = finalMessage?.content || ""
+    const isErrorFinal = finalText.startsWith("Error during agent execution:")
+    const runningTool = [...steps].reverse().find((s) => s.kind === "tool" && s.status === "running")
+    const liveStatusLabel =
+      live.liveStage?.label ||
+      (live.sessionStatus === "awaiting_pc_approval"
+        ? "Ожидает подтверждения доступа к ПК..."
+        : runningTool && runningTool.kind === "tool"
+          ? `Выполняет: ${runningTool.title}${runningTool.target ? ` (${runningTool.target})` : ""}`
+          : live.streamingThinking
+            ? "Модель размышляет..."
+            : live.streamingText
+              ? "Формирование ответа..."
+              : "Ожидание ответа от API...")
+
+    const finalCreatedAt = finalMessage ? new Date(finalMessage.createdAt).getTime() : 0
+    const fallbackDurationMs =
+      prevUserCreatedAt > 0 && finalCreatedAt > prevUserCreatedAt
+        ? finalCreatedAt - prevUserCreatedAt
+        : 0
+    const resolvedDurationMs = turnDurationMs || sumLatencyMs || fallbackDurationMs
+
+    entries.push({
+      kind: "agent_turn",
+      id: firstAssistant?.id || `turn_${i}`,
+      firstMessage: firstAssistant,
+      finalMessage,
+      steps,
+      workSummary: extractTurnWorkSummary(steps),
+      finalText,
+      isErrorFinal,
+      isLive: isLiveTurn,
+      liveText: isLiveTurn ? live.streamingText : "",
+      liveStatusLabel,
+      liveStage: isLiveTurn ? live.liveStage || null : null,
+      model: turnModel,
+      metrics: {
+        inputTokens,
+        outputTokens,
+        cachedTokens,
+        costUsd,
+        durationMs: resolvedDurationMs,
+        llmSteps: assistantMsgs.length,
+        accountLabel,
+        orchestratorRoles,
+      },
+    })
+  }
+
+  // If the user just sent a prompt and the session is running with no assistant messages yet,
+  // immediately display a live agent turn indicator right below the user message!
+  const lastEntry = entries[entries.length - 1]
+  if (isSessionActive && (!lastEntry || lastEntry.kind === "user")) {
+    const liveSteps: TimelineStep[] = []
+    if (live.streamingThinking.trim()) {
+      liveSteps.push({
+        kind: "thinking",
+        id: "live_thinking",
+        text: live.streamingThinking.trim(),
+        isLive: true,
+      })
+    }
+    for (const liveTool of activeToolList) {
+      const argsRaw = JSON.stringify(liveTool.args || {})
+      const desc = describeToolAction(liveTool.name, argsRaw, null)
+      liveSteps.push({
+        kind: "tool",
+        id: liveTool.toolCallId,
+        toolName: liveTool.name,
+        title: desc.title,
+        target: desc.target,
+        summary: "",
+        icon: desc.icon,
+        status: "running",
+        argsRaw,
+        resultRaw: null,
+        isPc: liveTool.name.startsWith("pc_"),
+      })
+    }
+    const firstLiveTool = activeToolList[0]
+    const liveStatusLabel =
+      live.liveStage?.label ||
+      (live.sessionStatus === "awaiting_pc_approval"
+        ? "Ожидает подтверждения доступа к ПК..."
+        : firstLiveTool
+          ? `Выполняет: ${describeToolAction(firstLiveTool.name, JSON.stringify(firstLiveTool.args || {}), null).title}`
+          : live.streamingThinking
+            ? "Модель размышляет..."
+            : live.streamingText
+              ? "Формирование ответа..."
+              : "Ожидание ответа от API...")
+
+    entries.push({
+      kind: "agent_turn",
+      id: "live_pending_turn",
+      firstMessage: null,
+      finalMessage: null,
+      steps: liveSteps,
+      workSummary: null,
+      finalText: "",
+      isErrorFinal: false,
+      isLive: true,
+      liveText: live.streamingText,
+      liveStatusLabel,
+      liveStage: live.liveStage || null,
+      model: "",
+      metrics: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        costUsd: 0,
+        durationMs: 0,
+        llmSteps: 0,
+        accountLabel: "",
+        orchestratorRoles: [],
+      },
+    })
+  }
+
+  return entries
+}
+
+function ToolActionIcon({ kind }: { kind: ToolIconKind }) {
+  const cls = "w-3.5 h-3.5 shrink-0 text-zinc-400"
+  switch (kind) {
+    case "folder":
+      return <FolderOpen className={cls} />
+    case "read":
+      return <FileText className={cls} />
+    case "write":
+      return <FilePlus2 className={cls} />
+    case "edit":
+      return <FilePenLine className={cls} />
+    case "delete":
+      return <Trash2 className={cls} />
+    case "terminal":
+      return <Terminal className={cls} />
+    case "search":
+      return <Search className={cls} />
+    case "web":
+      return <Globe className={cls} />
+    case "plan":
+      return <ListTodo className="w-3.5 h-3.5 shrink-0 text-violet-400" />
+    default:
+      return <Cpu className={cls} />
+  }
+}
+
+interface AgentTurnCardProps {
+  turn: Extract<ChatTimelineEntry, { kind: "agent_turn" }>
+  copiedId: string | null
+  busyId: string | null
+  onCopy: (id: string, text: string) => void
+  onRegenerate: (msg: SessionMessage) => void
+  onRevert: (msg: SessionMessage) => void
+  onOpenFile?: (path: string, isPc?: boolean) => void
+}
+
+function StageIcon({ phase }: { phase?: string }) {
+  switch (phase) {
+    case "awaiting_approval":
+      return <ShieldAlert className="w-3.5 h-3.5 text-amber-400 animate-pulse shrink-0" />
+    case "thinking":
+      return <Brain className="w-3.5 h-3.5 text-violet-400 animate-pulse shrink-0" />
+    case "writing":
+      return <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-pulse shrink-0" />
+    case "waiting_api":
+    case "retrying":
+      return <Globe className="w-3.5 h-3.5 text-indigo-400 animate-pulse shrink-0" />
+    case "tool_running":
+      return <Terminal className="w-3.5 h-3.5 text-cyan-400 animate-pulse shrink-0" />
+    default:
+      return <Loader2 className="w-3.5 h-3.5 text-violet-400 animate-spin shrink-0" />
+  }
+}
+
+export function AgentTurnCard({
+  turn,
+  copiedId,
+  busyId,
+  onCopy,
+  onRegenerate,
+  onRevert,
+  onOpenFile,
+}: AgentTurnCardProps) {
+  const hasToolSteps = turn.steps.some((s) => s.kind === "tool" || s.kind === "note")
+  const hasThinkingOnly = turn.steps.length > 0 && !hasToolSteps
+  // Expanded while actively running; ALWAYS auto-collapsed once finished (user can click to expand anytime)
+  const [timelineOpen, setTimelineOpen] = useState<boolean>(() => turn.isLive)
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
+  const [stageElapsedMs, setStageElapsedMs] = useState<number>(0)
+  const timelineCardRef = useRef<HTMLDivElement>(null)
+
+  const prevIsLiveRef = useRef(turn.isLive)
+  useEffect(() => {
+    if (prevIsLiveRef.current && !turn.isLive) {
+      setTimelineOpen(false)
+      setExpandedSteps({})
+    } else if (!prevIsLiveRef.current && turn.isLive) {
+      setTimelineOpen(true)
+    }
+    prevIsLiveRef.current = turn.isLive
+  }, [turn.isLive])
+
+  // Live elapsed timer for the current active execution stage
+  useEffect(() => {
+    if (!turn.isLive || !turn.liveStage?.startedAt) {
+      setStageElapsedMs(0)
+      return
+    }
+    const anchor = turn.liveStage.startedAt
+    const tick = () => setStageElapsedMs(Math.max(0, Date.now() - anchor))
+    tick()
+    const id = setInterval(tick, 200)
+    return () => clearInterval(id)
+  }, [turn.isLive, turn.liveStage?.startedAt])
+
+  const toolCount = turn.steps.filter((s) => s.kind === "tool").length
+  const thoughtCount = turn.steps.filter((s) => s.kind === "thinking").length
+  const anyStepError = turn.steps.some((s) => s.kind === "tool" && s.status === "error")
+
+  const showTimeline = turn.steps.length > 0 || turn.isLive
+  const canToggleBody = turn.steps.length > 0
+  const isExpanded = timelineOpen && turn.steps.length > 0
+
+  const summaryHeaderText = (() => {
+    if (turn.isLive) return turn.liveStage?.label || turn.liveStatusLabel
+    if (hasThinkingOnly) {
+      const totalChars = turn.steps.reduce(
+        (acc, s) => (s.kind === "thinking" ? acc + s.text.length : acc),
+        0
+      )
+      return `Размышления (${totalChars} симв.)`
+    }
+    const parts: string[] = []
+    if (toolCount > 0) parts.push(pluralStepsRu(toolCount))
+    if (thoughtCount > 0) {
+      parts.push(thoughtCount === 1 ? "размышления" : `${thoughtCount} размышл.`)
+    }
+    return `Ход действий · ${parts.join(" · ") || pluralStepsRu(turn.steps.length)}`
+  })()
+
+  const actionAnchor = turn.finalMessage || turn.firstMessage
+  const revertAnchor = turn.firstMessage || turn.finalMessage
+  const displayModel = turn.model ? splitModelEffort(turn.model) : null
+  const isBusy =
+    (actionAnchor && busyId === actionAnchor.id) || (revertAnchor && busyId === revertAnchor.id)
+
+  const displayAnswer = turn.liveText || turn.finalText
+  const totalTok = turn.metrics.inputTokens + turn.metrics.outputTokens
+  const durationLabel = formatDurationMs(turn.metrics.durationMs)
+  const stageElapsedLabel = stageElapsedMs >= 300 ? formatDurationMs(stageElapsedMs) : ""
+
+  const metadataItems: Array<{ key: string; node: React.ReactNode }> = []
+  if (displayModel) {
+    metadataItems.push({
+      key: "model",
+      node: (
+        <span className="inline-flex items-center gap-1 text-zinc-400">
+          <span>{displayModel.baseId}</span>
+          {displayModel.effort && (
+            <span className="px-1 py-0.2 rounded bg-violet-500/15 text-violet-300">
+              {displayModel.effort}
+            </span>
+          )}
+        </span>
+      ),
+    })
+  }
+  if (turn.metrics.orchestratorRoles.length > 0) {
+    metadataItems.push({
+      key: "orch_roles",
+      node: (
+        <span
+          className="text-violet-300/85"
+          title={`Задействованные роли оркестратора: ${turn.metrics.orchestratorRoles.join(" → ")}`}
+        >
+          {turn.metrics.orchestratorRoles.join(" → ")}
+        </span>
+      ),
+    })
+  }
+  if (durationLabel) {
+    metadataItems.push({
+      key: "duration",
+      node: (
+        <span className="inline-flex items-center gap-0.5 text-zinc-400" title="Время выполнения ответа">
+          <Clock className="w-2.5 h-2.5 text-zinc-500" />
+          {durationLabel}
+        </span>
+      ),
+    })
+  }
+  if (totalTok > 0) {
+    metadataItems.push({
+      key: "tokens",
+      node: (
+        <span
+          className="text-zinc-400"
+          title={`Вход: ${turn.metrics.inputTokens} · Выход: ${turn.metrics.outputTokens}${
+            turn.metrics.cachedTokens > 0 ? ` · Кэш: ${turn.metrics.cachedTokens}` : ""
+          }`}
+        >
+          {formatTokens(totalTok)} tok
+          <span className="text-zinc-600 ml-1">
+            ({formatTokens(turn.metrics.inputTokens)}↓/{formatTokens(turn.metrics.outputTokens)}↑)
+          </span>
+        </span>
+      ),
+    })
+  }
+  if (turn.metrics.costUsd > 0) {
+    metadataItems.push({
+      key: "cost",
+      node: (
+        <span className="text-emerald-400/90" title="Оценочная стоимость запроса">
+          {formatUsd(turn.metrics.costUsd)}
+        </span>
+      ),
+    })
+  }
+  if (turn.metrics.llmSteps > 1) {
+    metadataItems.push({
+      key: "steps",
+      node: (
+        <span className="text-zinc-500" title="Количество обращений к модели в этом ходе">
+          {turn.metrics.llmSteps} вызов.
+        </span>
+      ),
+    })
+  }
+  if (turn.metrics.accountLabel) {
+    metadataItems.push({
+      key: "account",
+      node: (
+        <span
+          className="text-zinc-500 truncate max-w-[180px]"
+          title={`Аккаунт: ${turn.metrics.accountLabel}`}
+        >
+          {turn.metrics.accountLabel}
+        </span>
+      ),
+    })
+  }
+
+  return (
+    <div className="max-w-[90%] w-full min-w-0 space-y-2.5">
+      {/* Unified Collapsible Agent Activity Timeline + Sticky Status/Collapse Bar (active & past messages) */}
+      {showTimeline && (
+        <div
+          ref={timelineCardRef}
+          className={`rounded-xl border transition ${
+            turn.isLive
+              ? turn.liveStage?.phase === "awaiting_approval"
+                ? "border-amber-500/35 bg-amber-500/[0.06]"
+                : "border-violet-500/30 bg-[#111221]/95"
+              : "border-white/[0.08] bg-[#10111c]/90"
+          }`}
+        >
+          <button
+            type="button"
+            disabled={!canToggleBody}
+            onClick={() => {
+              if (!canToggleBody) return
+              setTimelineOpen((v) => {
+                const next = !v
+                if (!next && timelineCardRef.current) {
+                  requestAnimationFrame(() => {
+                    timelineCardRef.current?.scrollIntoView({
+                      block: "nearest",
+                      behavior: "smooth",
+                    })
+                  })
+                }
+                return next
+              })
+            }}
+            className={`sticky top-0 z-20 w-full px-3 py-2 flex items-center justify-between gap-2 text-xs backdrop-blur-md transition ${
+              isExpanded ? "rounded-t-xl border-b border-white/[0.06] shadow-sm shadow-black/40" : "rounded-xl"
+            } ${
+              turn.isLive
+                ? turn.liveStage?.phase === "awaiting_approval"
+                  ? "bg-[#1e1810]/95"
+                  : "bg-[#131426]/95"
+                : "bg-[#11121f]/95"
+            } ${canToggleBody ? "hover:bg-[#191b2e]/95 cursor-pointer" : "cursor-default"}`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {turn.isLive ? (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Loader2 className="w-3.5 h-3.5 text-violet-400 animate-spin shrink-0" />
+                  {turn.liveStage?.phase && turn.liveStage.phase !== "preparing" && turn.liveStage.phase !== "sending" && (
+                    <StageIcon phase={turn.liveStage.phase} />
+                  )}
+                </div>
+              ) : anyStepError ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : hasThinkingOnly ? (
+                <Brain className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              )}
+              <span
+                className={`truncate font-medium ${
+                  turn.isLive
+                    ? turn.liveStage?.phase === "awaiting_approval"
+                      ? "text-amber-200"
+                      : "text-violet-200"
+                    : "text-zinc-300"
+                }`}
+              >
+                {summaryHeaderText}
+              </span>
+              {turn.isLive && turn.liveStage?.detail && (
+                <span className="font-mono text-[10px] text-zinc-400 truncate max-w-[240px] px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.06]">
+                  {turn.liveStage.detail}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0 text-zinc-500">
+              {turn.isLive && stageElapsedLabel && (
+                <span className="font-mono text-[10px] text-zinc-400">{stageElapsedLabel}</span>
+              )}
+              {!turn.isLive && canToggleBody && (
+                <span className="text-[10px] text-zinc-500">
+                  {isExpanded ? "Скрыть" : "Показать"}
+                </span>
+              )}
+              {canToggleBody &&
+                (isExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                ))}
+            </div>
+          </button>
+
+          {isExpanded && (
+            <div className="px-2.5 py-2 space-y-1 rounded-b-xl">
+              {hasThinkingOnly && turn.steps.length === 1 && turn.steps[0].kind === "thinking" ? (
+                // Single thinking block: expanding the header immediately reveals the full thought text (no second click needed!)
+                <div className="px-2 py-1 text-[11px] font-mono text-violet-100/80 whitespace-pre-wrap max-h-72 overflow-y-auto leading-relaxed">
+                  {turn.steps[0].text}
+                </div>
+              ) : (
+                turn.steps.map((step) => {
+                  const stepOpen = Boolean(expandedSteps[step.id])
+
+                  if (step.kind === "thinking") {
+                    return (
+                      <div
+                        key={step.id}
+                        className="rounded-lg bg-violet-500/[0.04] border border-violet-500/15 overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedSteps((prev) => ({ ...prev, [step.id]: !prev[step.id] }))
+                          }
+                          className="w-full px-2.5 py-1.5 flex items-center gap-2 text-[11px] text-violet-300/90 hover:bg-violet-500/[0.06] cursor-pointer text-left"
+                        >
+                          {step.isLive ? (
+                            <Loader2 className="w-3 h-3 text-violet-400 animate-spin shrink-0" />
+                          ) : (
+                            <Brain className="w-3 h-3 text-violet-400 shrink-0" />
+                          )}
+                          <span className="font-medium shrink-0">Размышление</span>
+                          {!stepOpen && !step.isLive && (
+                            <span className="text-violet-200/50 truncate flex-1">
+                              {truncateText(step.text, 90)}
+                            </span>
+                          )}
+                          <span className="ml-auto text-violet-400/70 shrink-0">
+                            {stepOpen || step.isLive ? (
+                              <ChevronDown className="w-3 h-3" />
+                            ) : (
+                              <ChevronRight className="w-3 h-3" />
+                            )}
+                          </span>
+                        </button>
+                        {(stepOpen || step.isLive) && (
+                          <div className="px-3 pb-2.5 pt-1.5 text-[11px] font-mono text-violet-100/80 whitespace-pre-wrap border-t border-violet-500/10 max-h-60 overflow-y-auto leading-relaxed">
+                            {step.text}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  }
+
+                  if (step.kind === "note") {
+                    return (
+                      <div
+                        key={step.id}
+                        className="flex items-start gap-2 px-2.5 py-1 text-xs text-zinc-400 leading-relaxed"
+                      >
+                        <Sparkles className="w-3 h-3 text-indigo-400/80 shrink-0 mt-1" />
+                        <div className="min-w-0 flex-1">
+                          <MarkdownContent content={step.text} compact />
+                        </div>
+                      </div>
+                    )
+                  }
+
+                  // Tool action step (paired call + result in ONE clean row!)
+                  return (
+                    <div
+                      key={step.id}
+                      className="rounded-lg border border-white/[0.05] bg-[#0b0c14]/75 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSteps((prev) => ({ ...prev, [step.id]: !prev[step.id] }))
+                        }
+                        className="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs hover:bg-white/[0.04] transition cursor-pointer text-left"
+                      >
+                        {step.status === "running" ? (
+                          <Loader2 className="w-3.5 h-3.5 text-violet-400 animate-spin shrink-0" />
+                        ) : step.status === "pending" ? (
+                          <Clock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                        ) : step.status === "error" ? (
+                          <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        ) : step.status === "interrupted" ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        )}
+
+                        <ToolActionIcon kind={step.icon} />
+
+                        <span className="font-medium text-zinc-200 shrink-0">{step.title}</span>
+
+                        {step.target && (
+                          <span className="font-mono text-[11px] text-cyan-300/90 truncate">
+                            {step.target}
+                          </span>
+                        )}
+
+                        {step.isPc && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0">
+                            PC Bridge
+                          </span>
+                        )}
+
+                        <div className="ml-auto flex items-center gap-2 shrink-0">
+                          {((step.addedLines ?? 0) > 0 || (step.removedLines ?? 0) > 0) ? (
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px]">
+                              {(step.addedLines ?? 0) > 0 && (
+                                <span className="text-emerald-400">+{step.addedLines}</span>
+                              )}
+                              {(step.removedLines ?? 0) > 0 && (
+                                <span className="text-rose-400">-{step.removedLines}</span>
+                              )}
+                            </span>
+                          ) : (
+                            step.summary && (
+                              <span
+                                className={`font-mono text-[10px] ${
+                                  step.status === "error" ? "text-rose-300" : "text-zinc-500"
+                                }`}
+                              >
+                                {step.summary}
+                              </span>
+                            )
+                          )}
+                          {stepOpen ? (
+                            <ChevronDown className="w-3 h-3 text-zinc-500" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3 text-zinc-500" />
+                          )}
+                        </div>
+                      </button>
+
+                      {stepOpen && (
+                        <div className="border-t border-white/[0.06] bg-[#080910] px-3 py-2 space-y-2 text-[11px] font-mono">
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
+                              Параметры ({step.toolName})
+                            </div>
+                            <pre className="text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap">
+                              {prettyJson(step.argsRaw || "{}")}
+                            </pre>
+                          </div>
+                          {step.resultRaw !== null && (
+                            <div className="border-t border-white/[0.05] pt-2">
+                              <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
+                                Результат
+                              </div>
+                              <pre className="text-zinc-300 overflow-x-auto max-h-52 whitespace-pre-wrap">
+                                {prettyJson(step.resultRaw)}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Single Final Answer (or Error Card) */}
+      {displayAnswer &&
+        (turn.isErrorFinal && !turn.liveText ? (
+          <div className="rounded-2xl rounded-bl-sm border border-rose-500/35 bg-rose-950/25 px-4 py-3 text-sm text-rose-100 whitespace-pre-wrap leading-relaxed flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 break-words [overflow-wrap:anywhere]">
+              {displayAnswer.replace(/^Error during agent execution:\s*/i, "")}
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-2xl rounded-bl-sm border border-white/[0.08] bg-[#12131e] px-4 py-3 text-sm text-zinc-100 leading-relaxed min-w-0 break-words">
+            <MarkdownContent content={displayAnswer} />
+            {turn.isLive && turn.liveText && (
+              <span className="inline-block w-1.5 h-4 mt-1 bg-cyan-400 animate-pulse align-middle" />
+            )}
+          </div>
+        ))}
+
+      {/* Work Summary Badge (files created/edited/deleted with +added/-removed lines & clickable file links) */}
+      {!turn.isLive && turn.workSummary && (
+        <div className="rounded-xl border border-white/[0.08] bg-[#0e101a]/95 px-3 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2 text-zinc-300 font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Выполнено</span>
+              {turn.workSummary.files.length > 0 && (
+                <span className="text-zinc-400 font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.06]">
+                  {pluralFilesRu(turn.workSummary.files.length)}
+                </span>
+              )}
+              {(turn.workSummary.totalAdded > 0 || turn.workSummary.totalRemoved > 0) && (
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
+                  {turn.workSummary.totalAdded > 0 && (
+                    <span className="text-emerald-400">+{turn.workSummary.totalAdded}</span>
+                  )}
+                  {turn.workSummary.totalRemoved > 0 && (
+                    <span className="text-rose-400">-{turn.workSummary.totalRemoved}</span>
+                  )}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-zinc-500">
+              {turn.workSummary.readsCount > 0 && (
+                <span>чтений: {turn.workSummary.readsCount}</span>
+              )}
+              {turn.workSummary.commandsRun > 0 && (
+                <span className={turn.workSummary.commandsFailed > 0 ? "text-amber-300" : "text-zinc-400"}>
+                  команд: {turn.workSummary.commandsRun}
+                  {turn.workSummary.commandsFailed > 0 ? ` (ошибок: ${turn.workSummary.commandsFailed})` : ""}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {turn.workSummary.files.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {turn.workSummary.files.map((fc) => {
+                const fileName = fc.path.split("/").pop() || fc.path
+                const clickable = fc.action !== "deleted" && Boolean(onOpenFile)
+                const ActionIcon =
+                  fc.action === "created"
+                    ? FilePlus2
+                    : fc.action === "deleted"
+                      ? Trash2
+                      : FilePenLine
+                const iconColor =
+                  fc.action === "created"
+                    ? "text-emerald-400"
+                    : fc.action === "deleted"
+                      ? "text-rose-400"
+                      : "text-cyan-400"
+                return (
+                  <button
+                    key={fc.path}
+                    type="button"
+                    disabled={!clickable}
+                    onClick={() => {
+                      if (clickable) onOpenFile!(fc.openPath, fc.isPc)
+                    }}
+                    title={`${
+                      fc.action === "created"
+                        ? "Создан"
+                        : fc.action === "deleted"
+                          ? "Удалён"
+                          : "Изменён"
+                    }: ${fc.path}${clickable ? " (нажмите, чтобы открыть)" : ""}`}
+                    className={`inline-flex items-center gap-1.5 max-w-full rounded-lg border px-2 py-1 text-[11px] font-mono transition ${
+                      clickable
+                        ? "border-white/[0.09] bg-[#141624] hover:border-violet-400/50 hover:bg-[#1a1d30] text-zinc-200 cursor-pointer"
+                        : "border-white/[0.06] bg-[#11131e] text-zinc-400 cursor-default"
+                    }`}
+                  >
+                    <ActionIcon className={`w-3 h-3 shrink-0 ${iconColor}`} />
+                    <span className="truncate max-w-[210px]" dir="ltr">
+                      {fileName}
+                    </span>
+                    {fc.path !== fileName && (
+                      <span className="text-[9px] text-zinc-500 truncate max-w-[120px] hidden sm:inline">
+                        {fc.path.slice(0, Math.max(0, fc.path.length - fileName.length - 1))}
+                      </span>
+                    )}
+                    {(fc.addedLines > 0 || fc.removedLines > 0) && (
+                      <span className="inline-flex items-center gap-1 text-[10px] shrink-0">
+                        {fc.addedLines > 0 && <span className="text-emerald-400">+{fc.addedLines}</span>}
+                        {fc.removedLines > 0 && <span className="text-rose-400">-{fc.removedLines}</span>}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ONE Single Footer: Final Execution Telemetry (dot-separated, no proxy country) + Icon-Only Action Buttons */}
+      {!turn.isLive && actionAnchor && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pl-1 pr-0.5 text-[10px] text-zinc-500">
+          {/* Execution metadata for the completed response */}
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono min-w-0">
+            {metadataItems.map((item, idx) => (
+              <span key={item.key} className="inline-flex items-center gap-1.5 min-w-0">
+                {idx > 0 && <span className="text-zinc-600 select-none">·</span>}
+                {item.node}
+              </span>
+            ))}
+          </div>
+
+          {/* Icon-only action buttons (no text labels!) */}
+          <div className="flex items-center gap-0.5 opacity-65 group-hover:opacity-100 transition text-zinc-400 shrink-0">
+            {turn.finalText && (
+              <button
+                type="button"
+                onClick={() => onCopy(turn.id, turn.finalText)}
+                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                title={copiedId === turn.id ? "Скопировано" : "Копировать ответ"}
+              >
+                {copiedId === turn.id ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={Boolean(isBusy)}
+              onClick={() => onRegenerate(actionAnchor)}
+              className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+              title="Повторить ответ текущей моделью (с откатом изменений этого шага)"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? "animate-spin" : ""}`} />
+            </button>
+            {revertAnchor && (
+              <button
+                type="button"
+                disabled={Boolean(isBusy)}
+                onClick={() => onRevert(revertAnchor)}
+                className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
+                title="Удалить весь этот ход агента и откатить изменения файлов в песочнице"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

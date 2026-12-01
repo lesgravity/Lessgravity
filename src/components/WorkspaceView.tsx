@@ -1,0 +1,1713 @@
+import { useEffect, useMemo, useRef, useState } from "react"
+import {
+  ArrowDown,
+  Bot,
+  Check,
+  Copy,
+  Download,
+  File,
+  FileText,
+  Folder,
+  FolderOpen,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Pencil,
+  Play,
+  Settings2,
+  ShieldAlert,
+  Undo2,
+  Upload,
+  X,
+} from "lucide-react"
+import { formatTokens, formatUsd, type EngineApiClient } from "../api"
+import { toast } from "../toast"
+import {
+  AgentTurnCard,
+  groupSessionMessages,
+  type LiveStageEvent,
+  type LiveToolEvent,
+} from "./AgentTimeline"
+import { ResizeHandle, useResizableWidth } from "./ResizeHandle"
+import { ProjectModal, SessionSettingsModal } from "./WorkspaceModals"
+import { PlanTrackerWidget } from "./workspace/PlanTrackerWidget"
+import { PromptComposer } from "./workspace/PromptComposer"
+import { SandboxInspector } from "./workspace/SandboxInspector"
+import { SessionsSidebar } from "./workspace/SessionsSidebar"
+import {
+  EFFORT_META,
+  exportSessionToMarkdown,
+  formatAttachmentSize,
+  MAX_CHAT_ATTACHMENTS,
+  readFilesAsAttachments,
+  resolveEffectiveEffort,
+  SAMPLE_PROMPTS,
+  SLASH_COMMANDS,
+  type ComposerPicker,
+  type SandboxFileItem,
+} from "./workspace/workspace-utils"
+import type {
+  AgentProject,
+  AgentSession,
+  ChatAttachment,
+  EffortLevel,
+  PcApproval,
+  PcBridgeState,
+  PcPermissionMode,
+  SessionMessage,
+  SessionPlan,
+  UnifiedModel,
+} from "../types"
+
+interface WorkspaceViewProps {
+  client: EngineApiClient
+  pcBridgeState: PcBridgeState | null
+  serverPcOnline: boolean
+  onTogglePcBridge: (enabled: boolean) => void
+  onGoToAccounts?: () => void
+}
+
+export function WorkspaceView({
+  client,
+  pcBridgeState,
+  serverPcOnline,
+  onTogglePcBridge,
+  onGoToAccounts,
+}: WorkspaceViewProps) {
+  const [projects, setProjects] = useState<AgentProject[]>([])
+  const [sessions, setSessions] = useState<AgentSession[]>([])
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({})
+  const [projectModalState, setProjectModalState] = useState<{
+    open: boolean
+    project: AgentProject | null
+  }>({ open: false, project: null })
+  const [settingsSession, setSettingsSession] = useState<AgentSession | null>(null)
+  const [activeTempDir, setActiveTempDir] = useState<{
+    path: string
+    location: "pc_appdata" | "server_appdata"
+  } | null>(null)
+  const [messages, setMessages] = useState<SessionMessage[]>([])
+  const [streamingText, setStreamingText] = useState("")
+  const [streamingThinking, setStreamingThinking] = useState("")
+  const [activeTools, setActiveTools] = useState<Record<string, LiveToolEvent>>({})
+  const [liveStage, setLiveStage] = useState<LiveStageEvent | null>(null)
+  const textDeltaBufRef = useRef("")
+  const thinkingDeltaBufRef = useRef("")
+  const streamRafRef = useRef<number | null>(null)
+  const sessionsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const sandboxRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [models, setModels] = useState<UnifiedModel[]>([])
+  const [selectedModel, setSelectedModel] = useState("auto")
+  const [selectedEffort, setSelectedEffort] = useState<EffortLevel>(() => {
+    const saved = localStorage.getItem("lg:reasoningEffort") as EffortLevel | null
+    return saved && saved in EFFORT_META ? saved : "medium"
+  })
+  const [selectedRuntime, setSelectedRuntime] = useState<"auto" | "opencode" | "native">("auto")
+  const [permissionMode, setPermissionMode] = useState<PcPermissionMode>(() => {
+    const saved = localStorage.getItem("lg:permissionMode")
+    return saved === "ask_always" || saved === "ask_smart" || saved === "full_access"
+      ? saved
+      : "ask_always"
+  })
+  const [openPicker, setOpenPicker] = useState<ComposerPicker>(null)
+  const [prompt, setPrompt] = useState("")
+  const [sending, setSending] = useState(false)
+  const [enhancing, setEnhancing] = useState(false)
+  const [undoEnhancePrompt, setUndoEnhancePrompt] = useState<string | null>(null)
+  const [activePlan, setActivePlan] = useState<SessionPlan | null>(null)
+  const [approvals, setApprovals] = useState<PcApproval[]>([])
+
+  const [sessionSearch, setSessionSearch] = useState("")
+  const [sessionSort, setSessionSort] = useState<"updated" | "name" | "active">("updated")
+  const [historyCursor, setHistoryCursor] = useState<number>(-1)
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const draftsRef = useRef<Record<string, string>>({})
+  const prevSessionIdRef = useRef<string | null>(null)
+  const isNearBottomRef = useRef(true)
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  const [showSessionsPane, setShowSessionsPane] = useState(true)
+  const [showSandboxPane, setShowSandboxPane] = useState<boolean>(
+    () => localStorage.getItem("lg:panel:showSandbox") === "true"
+  )
+  const sessionsPanel = useResizableWidth("lg:panel:sessionsWidth", 256, 190, 440)
+  const sandboxPanel = useResizableWidth("lg:panel:sandboxWidth", 320, 230, 580)
+
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
+  const [editingText, setEditingText] = useState("")
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null)
+
+  const [sandboxFiles, setSandboxFiles] = useState<SandboxFileItem[]>([])
+  const [syncingFollowg, setSyncingFollowg] = useState(false)
+  const [editableDraft, setEditableDraft] = useState<string | null>(null)
+  const [savingDraft, setSavingDraft] = useState(false)
+  const [previewFile, setPreviewFile] = useState<{ path: string; content: string } | null>(null)
+
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([])
+  const [dragActive, setDragActive] = useState(false)
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null)
+  const dragDepthRef = useRef(0)
+
+  function toggleSandboxPane(next: boolean) {
+    setShowSandboxPane(next)
+    localStorage.setItem("lg:panel:showSandbox", String(next))
+  }
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) || null,
+    [sessions, activeSessionId]
+  )
+  const activeProject = useMemo(
+    () =>
+      activeSession?.projectId
+        ? projects.find((p) => p.id === activeSession.projectId) || null
+        : null,
+    [projects, activeSession?.projectId]
+  )
+
+  const sessionTotals = useMemo(() => {
+    let tokens = 0
+    let costUsd = 0
+    for (const m of messages) {
+      if (m.role !== "assistant" || !m.usage) continue
+      const u = m.usage as Record<string, unknown>
+      tokens += Number(u.inputTokens || 0) + Number(u.outputTokens || 0)
+      costUsd += Number(u.costUsd || 0)
+    }
+    return { tokens, costUsd }
+  }, [messages])
+
+  const filteredSortedSessions = useMemo(() => {
+    const q = sessionSearch.trim().toLowerCase()
+    const filtered = q
+      ? sessions.filter((s) => {
+          const proj = s.projectId ? projects.find((p) => p.id === s.projectId) : null
+          return (
+            s.title.toLowerCase().includes(q) ||
+            s.model.toLowerCase().includes(q) ||
+            (proj?.name || "").toLowerCase().includes(q)
+          )
+        })
+      : sessions
+    return [...filtered].sort((a, b) => {
+      if (sessionSort === "name") return a.title.localeCompare(b.title)
+      if (sessionSort === "active") {
+        const rank = (st: string) =>
+          st === "running" ? 0 : st === "awaiting_pc_approval" ? 1 : st === "error" ? 2 : 3
+        const diff = rank(a.status) - rank(b.status)
+        if (diff !== 0) return diff
+      }
+      return Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt)
+    })
+  }, [sessions, projects, sessionSearch, sessionSort])
+
+  const userPromptHistory = useMemo(
+    () => messages.filter((m) => m.role === "user" && m.content.trim()).map((m) => m.content),
+    [messages]
+  )
+
+  // Preserve per-session drafts when switching sessions
+  useEffect(() => {
+    const prevId = prevSessionIdRef.current
+    if (prevId && prevId !== activeSessionId) {
+      draftsRef.current[prevId] = prompt
+    }
+    if (activeSessionId && prevId !== activeSessionId) {
+      setPrompt(draftsRef.current[activeSessionId] || "")
+      setUndoEnhancePrompt(null)
+      setHistoryCursor(-1)
+    }
+    prevSessionIdRef.current = activeSessionId
+  }, [activeSessionId])
+
+  const timelineEntries = useMemo(
+    () =>
+      groupSessionMessages(messages, {
+        sessionStatus: activeSession?.status,
+        streamingThinking,
+        streamingText,
+        activeTool: Object.values(activeTools)[0] || null,
+        activeTools,
+        liveStage,
+        sending,
+      }),
+    [messages, activeSession?.status, streamingThinking, streamingText, activeTools, liveStage, sending]
+  )
+
+  async function loadSessionsAndModels() {
+    const [sessRes, modelsRes, appRes] = await Promise.all([
+      client.get<{ sessions: AgentSession[]; projects?: AgentProject[] }>("/api/sessions"),
+      client.get<{ data: UnifiedModel[] }>("/v1/models"),
+      client.get<{ approvals: PcApproval[] }>("/api/pc-approvals?status=pending"),
+    ])
+    setSessions(sessRes.sessions)
+    if (Array.isArray(sessRes.projects)) setProjects(sessRes.projects)
+    setModels(modelsRes.data || [])
+    setApprovals(appRes.approvals || [])
+    if (!activeSessionId && sessRes.sessions.length > 0) {
+      setActiveSessionId(sessRes.sessions[0].id)
+      setSelectedModel(sessRes.sessions[0].model || "auto")
+      setSelectedRuntime(sessRes.sessions[0].runtime || "auto")
+    }
+  }
+
+  async function loadSessionDetails(sessionId: string) {
+    const [detail, filesRes] = await Promise.all([
+      client.get<{
+        session: AgentSession
+        messages: SessionMessage[]
+        pendingApprovals: PcApproval[]
+        tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
+      }>(`/api/sessions/${sessionId}`),
+      client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`),
+    ])
+    setMessages(detail.messages || [])
+    setActiveTempDir(detail.tempDir || null)
+    const loadedPlan = detail.session.metadata?.plan
+    setActivePlan(
+      loadedPlan && Array.isArray(loadedPlan.steps) && loadedPlan.steps.length > 0
+        ? loadedPlan
+        : null
+    )
+    setSessions((prev) => prev.map((s) => (s.id === detail.session.id ? detail.session : s)))
+    if (detail.session.status === "idle" || detail.session.status === "error") {
+      setLiveStage(null)
+    }
+    setSelectedModel(detail.session.model || "auto")
+    setSelectedRuntime(detail.session.runtime || "auto")
+    if (detail.session.metadata?.permissionMode) {
+      setPermissionMode(detail.session.metadata.permissionMode)
+    }
+    if (detail.session.metadata?.reasoningEffort) {
+      setSelectedEffort(detail.session.metadata.reasoningEffort)
+    }
+    setSandboxFiles(filesRes.files || [])
+  }
+
+  async function refreshSandboxFiles(sessionId: string) {
+    const r = await client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`)
+    setSandboxFiles(r.files || [])
+  }
+
+  function resetStreamingBuffers() {
+    textDeltaBufRef.current = ""
+    thinkingDeltaBufRef.current = ""
+    if (streamRafRef.current !== null) {
+      cancelAnimationFrame(streamRafRef.current)
+      streamRafRef.current = null
+    }
+    setStreamingText("")
+    setStreamingThinking("")
+  }
+
+  function scheduleStreamFlush() {
+    if (streamRafRef.current !== null) return
+    streamRafRef.current = requestAnimationFrame(() => {
+      streamRafRef.current = null
+      const textChunk = textDeltaBufRef.current
+      const thinkChunk = thinkingDeltaBufRef.current
+      textDeltaBufRef.current = ""
+      thinkingDeltaBufRef.current = ""
+      if (textChunk) setStreamingText((prev) => prev + textChunk)
+      if (thinkChunk) setStreamingThinking((prev) => prev + thinkChunk)
+    })
+  }
+
+  function scheduleSessionsRefresh(delayMs = 350) {
+    if (sessionsRefreshTimerRef.current) clearTimeout(sessionsRefreshTimerRef.current)
+    sessionsRefreshTimerRef.current = setTimeout(() => {
+      sessionsRefreshTimerRef.current = null
+      loadSessionsAndModels().catch(() => {})
+    }, delayMs)
+  }
+
+  function scheduleSandboxRefresh(sessionId: string, delayMs = 350) {
+    if (sandboxRefreshTimerRef.current) clearTimeout(sandboxRefreshTimerRef.current)
+    sandboxRefreshTimerRef.current = setTimeout(() => {
+      sandboxRefreshTimerRef.current = null
+      refreshSandboxFiles(sessionId).catch(() => {})
+    }, delayMs)
+  }
+
+  useEffect(() => {
+    loadSessionsAndModels().catch(() => {})
+    return () => {
+      if (streamRafRef.current !== null) cancelAnimationFrame(streamRafRef.current)
+      if (sessionsRefreshTimerRef.current) clearTimeout(sessionsRefreshTimerRef.current)
+      if (sandboxRefreshTimerRef.current) clearTimeout(sandboxRefreshTimerRef.current)
+    }
+  }, [client])
+
+  useEffect(() => {
+    if (activeSessionId) {
+      resetStreamingBuffers()
+      setActiveTools({})
+      setLiveStage(null)
+      setActivePlan(null)
+      setPreviewFile(null)
+      loadSessionDetails(activeSessionId).catch(() => {})
+    } else {
+      setActivePlan(null)
+    }
+  }, [activeSessionId])
+
+  // Subscribe to the shared multiplexed Engine WebSocket hub
+  useEffect(() => {
+    return client.subscribeEvents((event) => {
+      if (event.type === "__reconnected__") {
+        scheduleSessionsRefresh(50)
+        if (activeSessionId) loadSessionDetails(activeSessionId).catch(() => {})
+        return
+      }
+      if (event.type === "session.stage" && event.sessionId === activeSessionId) {
+        const phase = String(event.payload?.phase || "working")
+        if (phase === "retrying") {
+          resetStreamingBuffers()
+        }
+        const label = String(event.payload?.label || "Выполняется...")
+        const detail =
+          typeof event.payload?.detail === "string" && event.payload.detail.trim()
+            ? event.payload.detail.trim()
+            : undefined
+        setLiveStage((prev) =>
+          prev && prev.phase === phase && prev.label === label && prev.detail === detail
+            ? prev
+            : { phase, label, detail, startedAt: Date.now() }
+        )
+      } else if (event.type === "session.delta" && event.sessionId === activeSessionId) {
+        const delta = String(event.payload?.delta || "")
+        if (delta) {
+          textDeltaBufRef.current += delta
+          scheduleStreamFlush()
+        }
+      } else if (event.type === "session.thinking" && event.sessionId === activeSessionId) {
+        const delta = String(event.payload?.delta || "")
+        if (delta) {
+          thinkingDeltaBufRef.current += delta
+          scheduleStreamFlush()
+        }
+      } else if (event.type === "session.tool_call" && event.sessionId === activeSessionId) {
+        const tcId = String(event.payload?.toolCallId || `live_${Date.now()}`)
+        setActiveTools((prev) => ({
+          ...prev,
+          [tcId]: {
+            toolCallId: tcId,
+            name: String(event.payload?.name || "tool"),
+            args: (event.payload?.args as Record<string, unknown>) || {},
+          },
+        }))
+      } else if (event.type === "session.tool_result" && event.sessionId === activeSessionId) {
+        const tcId = String(event.payload?.toolCallId || "")
+        setActiveTools((prev) => {
+          if (!tcId || !(tcId in prev)) return prev
+          const next = { ...prev }
+          delete next[tcId]
+          return next
+        })
+      } else if (event.type === "session.plan" && event.sessionId === activeSessionId) {
+        const nextPlan = event.payload?.plan as SessionPlan | undefined
+        if (nextPlan && Array.isArray(nextPlan.steps) && nextPlan.steps.length > 0) {
+          setActivePlan(nextPlan)
+        }
+      } else if (event.type === "session.message" && event.sessionId === activeSessionId) {
+        const msg = event.payload?.message as SessionMessage | undefined
+        if (msg) {
+          if (msg.role === "assistant") {
+            resetStreamingBuffers()
+          }
+          if (msg.role === "tool" && msg.toolCallId) {
+            setActiveTools((prev) => {
+              if (!(msg.toolCallId! in prev)) return prev
+              const next = { ...prev }
+              delete next[msg.toolCallId!]
+              return next
+            })
+          }
+          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
+        }
+      } else if (event.type === "session.status" || event.type === "session.updated") {
+        const st = String(event.payload?.status || "")
+        const nextTitle = typeof event.payload?.sessionTitle === "string" ? event.payload.sessionTitle : ""
+        if (event.sessionId && (st || nextTitle)) {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === event.sessionId
+                ? {
+                    ...s,
+                    ...(st ? { status: st as AgentSession["status"] } : {}),
+                    ...(nextTitle ? { title: nextTitle } : {}),
+                  }
+                : s
+            )
+          )
+        }
+        if (event.sessionId === activeSessionId && (st === "idle" || st === "error")) {
+          resetStreamingBuffers()
+          setActiveTools({})
+          setLiveStage(null)
+        }
+        const action = String(event.payload?.action || "")
+        if (activeSessionId && event.sessionId === activeSessionId) {
+          if (action === "edited" || action === "reverted") {
+            loadSessionDetails(activeSessionId).catch(() => {})
+          } else if (st === "idle" || st === "error" || event.type === "session.updated") {
+            scheduleSandboxRefresh(activeSessionId, 300)
+          }
+        }
+        // Only reload session/model lists when a run finishes or session metadata/list changed (not on every running tick!)
+        if (st === "idle" || st === "error" || event.type === "session.updated") {
+          scheduleSessionsRefresh(400)
+        }
+      } else if (event.type === "account.updated" || event.type === "routes.updated") {
+        scheduleSessionsRefresh(350)
+      } else if (event.type === "pc_approval.requested" || event.type === "pc_approval.resolved") {
+        client
+          .get<{ approvals: PcApproval[] }>("/api/pc-approvals?status=pending")
+          .then((r) => setApprovals(r.approvals || []))
+          .catch(() => {})
+      }
+    })
+  }, [client, activeSessionId])
+
+  // Smart auto-scroll: instant during live streaming (avoids smooth-scroll stuttering), smooth on new completed messages
+  const isActivelyStreaming = Boolean(streamingText || streamingThinking)
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!isNearBottomRef.current || !el) return
+    if (isActivelyStreaming) {
+      el.scrollTop = el.scrollHeight
+    } else {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
+    }
+  }, [messages, streamingText, streamingThinking, activeTools, liveStage, approvals, isActivelyStreaming])
+
+  // Global actions from Command Palette & keyboard shortcuts (⌘N, ⌘B, ⌘\, Esc)
+  useEffect(() => {
+    const onAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ type?: string }>).detail
+      if (!detail?.type) return
+      if (detail.type === "new_session") {
+        handleCreateSession(null).catch(() => {})
+      } else if (detail.type === "new_project") {
+        setProjectModalState({ open: true, project: null })
+      } else if (detail.type === "toggle_sessions") {
+        setShowSessionsPane((v) => !v)
+      } else if (detail.type === "toggle_sandbox") {
+        toggleSandboxPane(!showSandboxPane)
+      } else if (detail.type === "export_markdown" && activeSession) {
+        exportSessionToMarkdown(activeSession, activeProject, messages)
+      }
+    }
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return
+      if (openPicker) {
+        setOpenPicker(null)
+        return
+      }
+      if (projectModalState.open || settingsSession || lightboxImage) return
+      if (activeSession?.status === "running") {
+        handleStop().catch(() => {})
+      }
+    }
+    window.addEventListener("lg:action", onAction)
+    window.addEventListener("keydown", onEsc)
+    return () => {
+      window.removeEventListener("lg:action", onAction)
+      window.removeEventListener("keydown", onEsc)
+    }
+  }, [
+    activeSession,
+    activeProject,
+    showSandboxPane,
+    openPicker,
+    projectModalState.open,
+    settingsSession,
+    lightboxImage,
+    messages,
+  ])
+
+  async function handleCreateSession(projectId?: string | null) {
+    try {
+      const proj = projectId ? projects.find((p) => p.id === projectId) : null
+      const res = await client.post<{ session: AgentSession }>("/api/sessions", {
+        projectId: projectId ?? null,
+        model: proj?.defaultModel || selectedModel,
+        runtime: selectedRuntime,
+        permissionMode: proj?.defaultPermissionMode || permissionMode,
+        workingDir: proj?.rootPath || undefined,
+      })
+      setSessions((prev) => [res.session, ...prev])
+      if (projectId) {
+        setCollapsedProjects((prev) => ({ ...prev, [projectId]: false }))
+      }
+      setActiveSessionId(res.session.id)
+      setMessages([])
+    } catch (err) {
+      toast.error(err, "Не удалось создать сессию")
+    }
+  }
+
+  async function handleSaveProject(payload: {
+    id?: string
+    name: string
+    rootPath: string
+    description: string
+    defaultModel: string
+    defaultSystemPrompt: string
+    defaultPermissionMode: PcPermissionMode | ""
+  }) {
+    if (payload.id) {
+      await client.patch(`/api/projects/${payload.id}`, payload)
+      toast.success(`Проект «${payload.name}» обновлён`)
+    } else {
+      await client.post("/api/projects", payload)
+      toast.success(`Проект «${payload.name}» создан`)
+    }
+    await loadSessionsAndModels()
+  }
+
+  async function handleDeleteProject(id: string) {
+    try {
+      await client.del(`/api/projects/${id}`)
+      toast.success("Проект удалён")
+      await loadSessionsAndModels()
+    } catch (err) {
+      toast.error(err, "Не удалось удалить проект")
+    }
+  }
+
+  async function handleSaveSessionSettings(
+    sessionId: string,
+    payload: {
+      title: string
+      projectId: string | null
+      workingDir: string
+      model: string
+      runtime: "auto" | "opencode" | "native"
+      permissionMode: PcPermissionMode
+      reasoningEffort: EffortLevel | ""
+      systemPrompt: string
+    }
+  ) {
+    await client.patch(`/api/sessions/${sessionId}`, payload)
+    toast.success("Настройки сессии сохранены")
+    await loadSessionsAndModels()
+    if (sessionId === activeSessionId) {
+      await loadSessionDetails(sessionId)
+    }
+  }
+
+  async function handleDeleteSession(id: string) {
+    try {
+      await client.del(`/api/sessions/${id}`)
+      setSessions((prev) => prev.filter((s) => s.id !== id))
+      if (activeSessionId === id) {
+        setActiveSessionId(null)
+        setMessages([])
+        setActiveTempDir(null)
+      }
+      toast.success("Сессия удалена")
+    } catch (err) {
+      toast.error(err, "Не удалось удалить сессию")
+    }
+  }
+
+  async function handleAddFiles(files: FileList | File[]) {
+    const created = await readFilesAsAttachments(files, pendingAttachments.length)
+    if (created.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...created].slice(0, MAX_CHAT_ATTACHMENTS))
+    }
+  }
+
+  async function runSlashCommand(cmd: string) {
+    setPrompt("")
+    if (cmd === "/new") {
+      await handleCreateSession(null)
+    } else if (cmd === "/clear") {
+      await handleCreateSession(activeSession?.projectId ?? null)
+    } else if (cmd === "/model") {
+      setOpenPicker("model")
+    } else if (cmd === "/settings") {
+      if (activeSession) setSettingsSession(activeSession)
+    } else if (cmd === "/export") {
+      if (activeSession) exportSessionToMarkdown(activeSession, activeProject, messages)
+    } else if (cmd === "/stop") {
+      await handleStop()
+    } else if (cmd === "/compact") {
+      await sendPromptText(
+        "Сделай краткое структурированное резюме текущего состояния задачи: что уже сделано, какие файлы изменены и что осталось выполнить."
+      )
+    }
+  }
+
+  async function sendPromptText(rawText: string, overrideAttachments?: ChatAttachment[]) {
+    const text = rawText.trim()
+    const attachmentsToSend = overrideAttachments ?? pendingAttachments
+    if (!text && attachmentsToSend.length === 0) return
+    setSending(true)
+    setLiveStage({ phase: "sending", label: "Отправка запроса на сервер...", startedAt: Date.now() })
+    try {
+      let sid = activeSessionId
+      if (!sid) {
+        const created = await client.post<{ session: AgentSession }>("/api/sessions", {
+          model: selectedModel,
+          runtime: selectedRuntime,
+        })
+        sid = created.session.id
+        setSessions((prev) => [created.session, ...prev])
+        setActiveSessionId(sid)
+      }
+      setPrompt("")
+      setUndoEnhancePrompt(null)
+      if (!overrideAttachments) setPendingAttachments([])
+      if (sid) delete draftsRef.current[sid]
+      setHistoryCursor(-1)
+      isNearBottomRef.current = true
+      const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
+      await client.post(`/api/sessions/${sid}/messages`, {
+        content: text,
+        ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
+        model: selectedModel,
+        runtime: selectedRuntime,
+        permissionMode,
+        ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+      })
+      await loadSessionDetails(sid)
+    } catch (err) {
+      setLiveStage(null)
+      if (!overrideAttachments && attachmentsToSend.length > 0) {
+        setPendingAttachments(attachmentsToSend)
+      }
+      toast.error(err, "Не удалось отправить сообщение")
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function handleSend() {
+    const trimmed = prompt.trim()
+    if (!trimmed && pendingAttachments.length === 0) return
+    if (trimmed && pendingAttachments.length === 0) {
+      const exactSlash = SLASH_COMMANDS.find((c) => c.cmd === trimmed.toLowerCase())
+      if (exactSlash) {
+        await runSlashCommand(exactSlash.cmd)
+        return
+      }
+    }
+    await sendPromptText(trimmed)
+  }
+
+  async function handleEnhancePrompt() {
+    const raw = prompt.trim()
+    if (!raw || enhancing || sending) return
+    setEnhancing(true)
+    try {
+      // Always use the lowest available effort for prompt enhancement so it completes fast
+      const activeModelObj = models.find((m) => m.id === selectedModel)
+      const lowestEffort: EffortLevel = activeModelObj?.availableEfforts?.[0] || "minimal"
+      const res = await client.post<{ enhancedPrompt: string; model?: string }>(
+        "/api/prompt/enhance",
+        {
+          prompt: raw,
+          model: selectedModel,
+          reasoningEffort: lowestEffort,
+          ...(activeSessionId ? { sessionId: activeSessionId } : {}),
+        }
+      )
+      if (res?.enhancedPrompt && res.enhancedPrompt.trim()) {
+        setUndoEnhancePrompt(prompt)
+        setPrompt(res.enhancedPrompt.trim())
+        toast.success("Промпт улучшен", {
+          description: res.model ? `Модель: ${res.model}` : undefined,
+        })
+      }
+    } catch (err) {
+      toast.error(err, "Не удалось улучшить промпт")
+    } finally {
+      setEnhancing(false)
+    }
+  }
+
+  function handleUndoEnhance() {
+    if (undoEnhancePrompt === null) return
+    setPrompt(undoEnhancePrompt)
+    setUndoEnhancePrompt(null)
+  }
+
+  async function handleStop() {
+    if (!activeSessionId) return
+    try {
+      await client.post(`/api/sessions/${activeSessionId}/stop`)
+      toast.info("Выполнение агента остановлено")
+      await loadSessionsAndModels()
+    } catch (err) {
+      toast.error(err, "Не удалось остановить агента")
+    }
+  }
+
+  async function handleContinue() {
+    if (!activeSessionId || sending) return
+    setSending(true)
+    resetStreamingBuffers()
+    setActiveTools({})
+    setLiveStage({ phase: "sending", label: "Возобновление задачи...", startedAt: Date.now() })
+    try {
+      isNearBottomRef.current = true
+      const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
+      await client.post(`/api/sessions/${activeSessionId}/continue`, {
+        model: selectedModel,
+        runtime: selectedRuntime,
+        permissionMode,
+        ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+      })
+      await loadSessionDetails(activeSessionId)
+    } catch (err) {
+      setLiveStage(null)
+      toast.error(err, "Не удалось продолжить выполнение")
+    } finally {
+      setSending(false)
+    }
+  }
+
+  function handleCopyText(id: string, text: string) {
+    navigator.clipboard.writeText(text || "").catch(() => {})
+    setCopiedMsgId(id)
+    setTimeout(() => setCopiedMsgId((prev) => (prev === id ? null : prev)), 1500)
+  }
+
+  async function handleSaveEditedMessage(msgId: string) {
+    if (!activeSessionId || !editingText.trim()) return
+    setActionBusyId(msgId)
+    try {
+      const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
+      setStreamingText("")
+      setStreamingThinking("")
+      setLiveStage({ phase: "sending", label: "Перезапуск запроса...", startedAt: Date.now() })
+      await client.post(`/api/sessions/${activeSessionId}/messages/${msgId}/edit`, {
+        content: editingText.trim(),
+        model: selectedModel,
+        runtime: selectedRuntime,
+        permissionMode,
+        ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+        revertFiles: true,
+      })
+      setEditingMsgId(null)
+      setEditingText("")
+      await loadSessionDetails(activeSessionId)
+    } catch (err) {
+      setLiveStage(null)
+      toast.error(err, "Не удалось перезапустить запрос")
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  async function handleRevertMessage(msg: SessionMessage, removeTarget: boolean) {
+    if (!activeSessionId) return
+    setActionBusyId(msg.id)
+    try {
+      setStreamingText("")
+      setStreamingThinking("")
+      const res = await client.post<{ ok: boolean; restoredPrompt?: string | null }>(
+        `/api/sessions/${activeSessionId}/messages/${msg.id}/revert`,
+        { removeTarget, revertFiles: true }
+      )
+      if (res.restoredPrompt) setPrompt(res.restoredPrompt)
+      setEditingMsgId(null)
+      toast.info("Откат выполнен")
+      await loadSessionDetails(activeSessionId)
+    } catch (err) {
+      toast.error(err, "Не удалось выполнить откат")
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  async function handleRegenerateMessage(msg: SessionMessage) {
+    if (!activeSessionId) return
+    setActionBusyId(msg.id)
+    try {
+      const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
+      setStreamingText("")
+      setStreamingThinking("")
+      setLiveStage({ phase: "sending", label: "Повторная генерация ответа...", startedAt: Date.now() })
+      await client.post(`/api/sessions/${activeSessionId}/messages/${msg.id}/regenerate`, {
+        model: selectedModel,
+        runtime: selectedRuntime,
+        permissionMode,
+        ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+        revertFiles: true,
+      })
+      await loadSessionDetails(activeSessionId)
+    } catch (err) {
+      setLiveStage(null)
+      toast.error(err, "Не удалось перегенерировать ответ")
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  async function handlePcDecision(approvalId: string, approved: boolean) {
+    try {
+      await client.post(`/api/pc-approvals/${approvalId}/decision`, { approved })
+      setApprovals((prev) => prev.filter((a) => a.id !== approvalId))
+    } catch (err) {
+      toast.error(err, "Ошибка отправки решения")
+    }
+  }
+
+  async function openSandboxFile(path: string) {
+    if (!activeSessionId) return
+    try {
+      const res = await client.get<{ path: string; content: string }>(
+        `/api/sessions/${activeSessionId}/files?path=${encodeURIComponent(path)}`
+      )
+      setPreviewFile(res)
+      const isEditable = res.path === "temp/.followg" || res.path === "temp/.ignoreg"
+      setEditableDraft(isEditable ? res.content : null)
+    } catch (err) {
+      toast.error(err, `Не удалось открыть файл ${path}`)
+    }
+  }
+
+  async function handleOpenFileFromTimeline(rawPath: string) {
+    if (!activeSessionId) return
+    let relPath = rawPath.replace(/\\/g, "/").replace(/^\/+/, "")
+    if (rawPath.startsWith("/") && activeProject?.rootPath) {
+      const rootNorm = activeProject.rootPath.replace(/\\/g, "/").replace(/\/+$/, "")
+      const rawNorm = rawPath.replace(/\\/g, "/")
+      if (rawNorm.startsWith(`${rootNorm}/`)) {
+        relPath = rawNorm.slice(rootNorm.length + 1)
+      }
+    }
+    toggleSandboxPane(true)
+    try {
+      const res = await client.get<{ path: string; content: string }>(
+        `/api/sessions/${activeSessionId}/files?path=${encodeURIComponent(relPath)}`
+      )
+      setPreviewFile(res)
+      const isEditable = res.path === "temp/.followg" || res.path === "temp/.ignoreg"
+      setEditableDraft(isEditable ? res.content : null)
+    } catch {
+      const baseName = relPath.split("/").pop() || ""
+      const candidate = sandboxFiles.find(
+        (f) => f.type === "file" && (f.path === relPath || (baseName && f.path.endsWith(`/${baseName}`)))
+      )
+      if (candidate) {
+        await openSandboxFile(candidate.path)
+      } else if (window.lessgravityDesktop && rawPath.startsWith("/")) {
+        window.lessgravityDesktop.openPath(rawPath).catch(() => {})
+      } else {
+        toast.error(`Файл не найден в песочнице: ${relPath}`)
+      }
+    }
+  }
+
+  async function handleOpenOrCreateFollowg() {
+    if (!activeSessionId) return
+    if (sandboxFiles.some((f) => f.path === "temp/.followg")) {
+      await openSandboxFile("temp/.followg")
+      return
+    }
+    const starter = "# Пути к файлам для синхронизации с ПК (по одному на строку, папки игнорируются)\n"
+    setPreviewFile({ path: "temp/.followg", content: starter })
+    setEditableDraft(starter)
+  }
+
+  async function handleOpenOrCreateIgnoreg() {
+    if (!activeSessionId) return
+    if (sandboxFiles.some((f) => f.path === "temp/.ignoreg")) {
+      await openSandboxFile("temp/.ignoreg")
+      return
+    }
+    const starter =
+      "# Шаблоны игнорируемых папок и файлов (как .gitignore)\nnode_modules/\n.git/\ndist/\nbuild/\nrelease/\n*.log\n"
+    setPreviewFile({ path: "temp/.ignoreg", content: starter })
+    setEditableDraft(starter)
+  }
+
+  async function handleSaveEditableDraft() {
+    if (!activeSessionId || !previewFile || editableDraft === null) return
+    const targetPath = previewFile.path
+    if (targetPath !== "temp/.followg" && targetPath !== "temp/.ignoreg") return
+    setSavingDraft(true)
+    try {
+      await client.put(`/api/sessions/${activeSessionId}/files`, {
+        path: targetPath,
+        content: editableDraft,
+      })
+      toast.success(`${targetPath} сохранён`)
+      await refreshSandboxFiles(activeSessionId)
+      try {
+        await openSandboxFile(targetPath)
+      } catch {
+        setPreviewFile({ path: targetPath, content: editableDraft })
+      }
+    } catch (err) {
+      toast.error(err, `Не удалось сохранить ${targetPath}`)
+    } finally {
+      setSavingDraft(false)
+    }
+  }
+
+  async function handleSyncFollowg() {
+    if (!activeSessionId || syncingFollowg) return
+    setSyncingFollowg(true)
+    const tid = `followg:${activeSessionId}`
+    toast.loading("Синхронизация файлов...", { id: tid })
+    try {
+      const summary = await client.post<{
+        ok?: boolean
+        pcOnline?: boolean
+        syncedToPc?: string[]
+        syncedToSandbox?: string[]
+        deletedEverywhere?: string[]
+        pendingDeletes?: string[]
+      }>(`/api/sessions/${activeSessionId}/followg/sync`)
+      await refreshSandboxFiles(activeSessionId)
+      const toPc = summary?.syncedToPc || []
+      const toSb = summary?.syncedToSandbox || []
+      const del = summary?.deletedEverywhere || []
+      const pending = summary?.pendingDeletes || []
+      const changed = toPc.length + toSb.length + del.length
+      if (summary && summary.pcOnline === false) {
+        toast.warning("ПК не подключён", {
+          id: tid,
+          description:
+            pending.length > 0
+              ? `Ожидают удаления на ПК: ${pending.length}`
+              : "Синхронизация выполнится после подключения ПК",
+        })
+      } else if (changed > 0) {
+        const parts: string[] = []
+        if (toPc.length > 0) parts.push(`на ПК: ${toPc.length === 1 ? toPc[0] : toPc.length}`)
+        if (toSb.length > 0) parts.push(`с ПК: ${toSb.length === 1 ? toSb[0] : toSb.length}`)
+        if (del.length > 0) parts.push(`удалено: ${del.length === 1 ? del[0] : del.length}`)
+        toast.success("Файлы синхронизированы", { id: tid, description: parts.join(" · ") })
+      } else {
+        toast.info("Файлы уже синхронизированы", {
+          id: tid,
+          description: "Изменений не обнаружено",
+        })
+      }
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setSyncingFollowg(false)
+    }
+  }
+
+  async function handleDeleteSandboxFile(path: string) {
+    if (!activeSessionId) return
+    try {
+      await client.del(`/api/sessions/${activeSessionId}/files?path=${encodeURIComponent(path)}`)
+      if (previewFile?.path === path) {
+        setPreviewFile(null)
+        setEditableDraft(null)
+      }
+      toast.success(`Файл удалён: ${path}`)
+      await refreshSandboxFiles(activeSessionId)
+    } catch (err) {
+      toast.error(err, `Не удалось удалить ${path}`)
+    }
+  }
+
+  function handleSelectModel(m: UnifiedModel) {
+    setSelectedModel(m.id)
+    let nextEff: EffortLevel | undefined
+    if (m.availableEfforts && m.availableEfforts.length > 0) {
+      nextEff = m.availableEfforts.includes(selectedEffort)
+        ? selectedEffort
+        : m.defaultEffort || m.availableEfforts[0]
+      setSelectedEffort(nextEff)
+      localStorage.setItem("lg:reasoningEffort", nextEff)
+    }
+    if (activeSessionId) {
+      client
+        .patch(`/api/sessions/${activeSessionId}`, {
+          model: m.id,
+          ...(nextEff ? { reasoningEffort: nextEff } : {}),
+        })
+        .catch(() => {})
+    }
+  }
+
+  function handleSelectEffort(eff: EffortLevel) {
+    setSelectedEffort(eff)
+    localStorage.setItem("lg:reasoningEffort", eff)
+    if (activeSessionId) {
+      client.patch(`/api/sessions/${activeSessionId}`, { reasoningEffort: eff }).catch(() => {})
+    }
+  }
+
+  function handleSelectPermissionMode(mode: PcPermissionMode) {
+    setPermissionMode(mode)
+    localStorage.setItem("lg:permissionMode", mode)
+    if (activeSessionId) {
+      client.patch(`/api/sessions/${activeSessionId}`, { permissionMode: mode }).catch(() => {})
+    }
+  }
+
+  const effectivePcOnline = pcBridgeState ? pcBridgeState.connected : serverPcOnline
+  const sandboxFileCount = sandboxFiles.filter((f) => f.type === "file").length
+
+  const continueInfo = useMemo(() => {
+    if (!activeSession || messages.length === 0) return null
+    if (activeSession.status === "running" || activeSession.status === "awaiting_pc_approval") {
+      return null
+    }
+    const metaInt = activeSession.metadata?.interrupted
+    const lastMsg = messages[messages.length - 1]
+    const lastIsError =
+      lastMsg.role === "assistant" && lastMsg.content.startsWith("Error during agent execution:")
+    const lastIsIncomplete =
+      lastMsg.role === "tool" ||
+      lastMsg.role === "user" ||
+      (lastMsg.role === "assistant" && Boolean(lastMsg.toolCalls && lastMsg.toolCalls.length > 0))
+
+    if (activeSession.status === "error" || metaInt?.reason === "error" || lastIsError) {
+      return {
+        reason: "error" as const,
+        label: "Выполнение прервалось из-за ошибки",
+        detail: metaInt?.error || (lastIsError ? lastMsg.content.replace(/^Error during agent execution:\s*/i, "") : ""),
+      }
+    }
+    if (metaInt?.reason === "stopped") {
+      return {
+        reason: "stopped" as const,
+        label: "Задача остановлена пользователем",
+        detail: "Весь прогресс и результаты шагов сохранены — можно продолжить с места остановки",
+      }
+    }
+    if (lastIsIncomplete) {
+      return {
+        reason: "stopped" as const,
+        label: "Задача не была завершена",
+        detail: "Нажмите «Продолжить», чтобы модель продолжила работу",
+      }
+    }
+    return null
+  }, [activeSession, messages])
+
+  return (
+    <div className="h-full flex overflow-hidden relative">
+      {showSessionsPane && (
+        <>
+          <SessionsSidebar
+            width={sessionsPanel.width}
+            projects={projects}
+            sessions={sessions}
+            filteredSessions={filteredSortedSessions}
+            activeSessionId={activeSessionId}
+            collapsedProjects={collapsedProjects}
+            sessionSearch={sessionSearch}
+            sessionSort={sessionSort}
+            onSessionSearchChange={setSessionSearch}
+            onSessionSortChange={setSessionSort}
+            onToggleProjectCollapse={(id) =>
+              setCollapsedProjects((prev) => ({ ...prev, [id]: !prev[id] }))
+            }
+            onOpenProjectModal={(project) => setProjectModalState({ open: true, project })}
+            onCreateSession={(projectId) => {
+              handleCreateSession(projectId).catch(() => {})
+            }}
+            onSelectSession={setActiveSessionId}
+            onOpenSessionSettings={setSettingsSession}
+            onDeleteSession={(id) => {
+              handleDeleteSession(id).catch(() => {})
+            }}
+            onClose={() => setShowSessionsPane(false)}
+          />
+          <ResizeHandle
+            side="right"
+            onDelta={(dx) => sessionsPanel.setWidth((w) => Math.max(190, Math.min(440, w + dx)))}
+            onReset={sessionsPanel.reset}
+          />
+        </>
+      )}
+
+      {/* Main Agent Chat Center (with Drag & Drop support for images and files) */}
+      <div
+        className="flex-1 flex flex-col min-w-0 bg-[#09090d] relative"
+        onDragEnter={(e) => {
+          if (e.dataTransfer?.types?.includes("Files")) {
+            e.preventDefault()
+            dragDepthRef.current += 1
+            setDragActive(true)
+          }
+        }}
+        onDragOver={(e) => {
+          if (e.dataTransfer?.types?.includes("Files")) {
+            e.preventDefault()
+            e.dataTransfer.dropEffect = "copy"
+          }
+        }}
+        onDragLeave={(e) => {
+          if (e.dataTransfer?.types?.includes("Files")) {
+            e.preventDefault()
+            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+            if (dragDepthRef.current === 0) setDragActive(false)
+          }
+        }}
+        onDrop={(e) => {
+          if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+            e.preventDefault()
+            dragDepthRef.current = 0
+            setDragActive(false)
+            handleAddFiles(e.dataTransfer.files).catch(() => {})
+          }
+        }}
+      >
+        {dragActive && (
+          <div className="pointer-events-none absolute inset-3 z-50 rounded-2xl border-2 border-dashed border-violet-400/75 bg-[#0e0f1c]/90 backdrop-blur-md flex flex-col items-center justify-center gap-3 text-center shadow-2xl">
+            <div className="w-12 h-12 rounded-2xl bg-violet-500/20 border border-violet-400/40 flex items-center justify-center">
+              <Upload className="w-6 h-6 text-violet-300" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-white">
+                Перетащите файлы или изображения сюда
+              </div>
+              <div className="text-xs text-zinc-400 mt-1">
+                Изображения, PDF, код, JSON, CSV, Markdown и текстовые файлы (до 15 МБ)
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Compact Top Session Bar */}
+        <div className="h-11 px-3.5 border-b border-white/[0.06] bg-[#0b0c12]/80 backdrop-blur-md flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {!showSessionsPane && (
+              <button
+                type="button"
+                onClick={() => setShowSessionsPane(true)}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer shrink-0"
+                title="Открыть панель сессий"
+              >
+                <PanelLeftOpen className="w-3.5 h-3.5 text-violet-400" />
+                <span>Сессии</span>
+                {sessions.length > 0 && (
+                  <span className="px-1 rounded bg-violet-500/20 text-violet-300 font-mono text-[10px]">
+                    {sessions.length}
+                  </span>
+                )}
+              </button>
+            )}
+            {activeSession ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-semibold text-zinc-100 truncate">
+                  {activeSession.title}
+                </span>
+                {activeProject && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/12 border border-cyan-500/25 text-[10px] text-cyan-300 shrink-0">
+                    <Folder className="w-2.5 h-2.5" />
+                    {activeProject.name}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <span className="text-xs text-zinc-500">Новая сессия</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {sessionTotals.tokens > 0 && (
+              <span
+                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-white/[0.04] border border-white/[0.07] font-mono text-[10px] text-zinc-400"
+                title="Суммарные токены и оценочная стоимость этой сессии"
+              >
+                <span>{formatTokens(sessionTotals.tokens)} tok</span>
+                {sessionTotals.costUsd > 0 && (
+                  <span className="text-emerald-300">{formatUsd(sessionTotals.costUsd)}</span>
+                )}
+              </span>
+            )}
+            {activeSession && messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => exportSessionToMarkdown(activeSession, activeProject, messages)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition cursor-pointer"
+                title="Экспорт диалога в Markdown (.md)"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {activeSession && (
+              <button
+                type="button"
+                onClick={() => setSettingsSession(activeSession)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition cursor-pointer"
+                title="Настройки сессии"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {!showSandboxPane && (
+              <button
+                type="button"
+                onClick={() => toggleSandboxPane(true)}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer"
+                title="Открыть песочницу"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Песочница</span>
+                {sandboxFileCount > 0 && (
+                  <span className="px-1 rounded bg-cyan-500/20 text-cyan-300 font-mono text-[10px]">
+                    {sandboxFileCount}
+                  </span>
+                )}
+                <PanelRightOpen className="w-3.5 h-3.5 text-zinc-400" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Manual PC Approval Banner(s) */}
+        {approvals.length > 0 && (
+          <div className="px-4 py-3 bg-amber-500/10 border-b border-amber-500/30 space-y-2.5">
+            {approvals.map((ap) => (
+              <div
+                key={ap.id}
+                className="rounded-xl border border-amber-400/40 bg-[#171310] p-3.5 flex flex-wrap items-start justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span className="text-xs font-semibold text-amber-200">
+                      Запрос доступа к вашему ПК: <code className="text-white">{ap.toolName}</code>
+                    </span>
+                    <span
+                      className={`text-[10px] uppercase px-1.5 py-0.5 rounded font-semibold ${
+                        ap.riskLevel === "high"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : ap.riskLevel === "medium"
+                            ? "bg-amber-500/20 text-amber-300"
+                            : "bg-emerald-500/20 text-emerald-300"
+                      }`}
+                    >
+                      risk: {ap.riskLevel}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-300">{ap.reason}</p>
+                  <pre className="text-[11px] font-mono bg-black/50 rounded-lg p-2 text-amber-100 overflow-x-auto">
+                    {JSON.stringify(ap.args, null, 2)}
+                  </pre>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handlePcDecision(ap.id, true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" /> Разрешить 1 раз
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePcDecision(ap.id, false)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-xs font-semibold text-rose-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" /> Отклонить
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Messages Feed + Floating Top-Right Plan Tracker */}
+        <div className="flex-1 min-h-0 relative z-0 isolate flex flex-col">
+          {activePlan && (
+            <div className="pointer-events-none absolute top-3 right-4 z-30 flex flex-col items-end">
+              <PlanTrackerWidget
+                plan={activePlan}
+                isRunning={activeSession?.status === "running"}
+              />
+            </div>
+          )}
+
+          <div
+            ref={scrollRef}
+            onScroll={() => {
+              const el = scrollRef.current
+              if (!el) return
+              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+              isNearBottomRef.current = near
+              setShowScrollBottom(!near && messages.length > 2)
+            }}
+            className="flex-1 overflow-y-auto px-6 py-5 space-y-4 relative min-w-0"
+          >
+          {timelineEntries.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-600/25 to-cyan-500/20 border border-violet-500/30 flex items-center justify-center">
+                <Bot className="w-7 h-7 text-violet-300" />
+              </div>
+              <h2 className="text-lg font-semibold text-white">Агент готов к работе</h2>
+              <div className="grid grid-cols-2 gap-2 w-full text-left pt-2">
+                {SAMPLE_PROMPTS.map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => setPrompt(sample)}
+                    className="p-3 rounded-xl border border-white/[0.07] bg-[#11121b] hover:border-violet-500/40 text-[11px] text-zinc-300 transition cursor-pointer"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            timelineEntries.map((entry) => {
+              if (entry.kind === "user") {
+                const m = entry.message
+                return (
+                  <div key={entry.id} className="group flex flex-col items-end w-full min-w-0">
+                    <div className="max-w-[82%] min-w-0 flex flex-col items-end gap-1">
+                      {editingMsgId === m.id ? (
+                        <div className="w-[460px] max-w-full rounded-2xl border border-violet-500/50 bg-[#151629] p-3 space-y-2.5 shadow-lg shadow-black/40">
+                          <textarea
+                            autoFocus
+                            rows={3}
+                            value={editingText}
+                            onChange={(e) => setEditingText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === "Enter" &&
+                                !e.shiftKey &&
+                                !e.metaKey &&
+                                !e.ctrlKey &&
+                                !e.altKey &&
+                                !e.nativeEvent.isComposing
+                              ) {
+                                e.preventDefault()
+                                handleSaveEditedMessage(m.id)
+                              } else if (e.key === "Escape") {
+                                setEditingMsgId(null)
+                              }
+                            }}
+                            className="w-full resize-none rounded-xl bg-[#0b0c14] border border-white/[0.1] p-2.5 text-sm text-zinc-100 focus:outline-none focus:border-violet-500/60"
+                          />
+                          <div className="flex items-center justify-end gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => setEditingMsgId(null)}
+                              className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 cursor-pointer whitespace-nowrap"
+                            >
+                              Отмена
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusyId === m.id || !editingText.trim()}
+                              onClick={() => handleSaveEditedMessage(m.id)}
+                              className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white font-semibold cursor-pointer whitespace-nowrap"
+                            >
+                              Сохранить и перезапустить
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border border-violet-500/35 px-4 py-3 text-sm text-zinc-100 space-y-2">
+                            {m.attachments && m.attachments.length > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {m.attachments.map((att) =>
+                                  att.kind === "image" && att.dataUrl ? (
+                                    <button
+                                      key={att.id}
+                                      type="button"
+                                      onClick={() =>
+                                        setLightboxImage({ src: att.dataUrl!, name: att.name })
+                                      }
+                                      className="group/img relative overflow-hidden rounded-xl border border-white/[0.15] bg-black/30 cursor-zoom-in"
+                                      title={`${att.name} (${formatAttachmentSize(att.size)})`}
+                                    >
+                                      <img
+                                        src={att.dataUrl}
+                                        alt={att.name}
+                                        className="max-w-[220px] max-h-[160px] object-cover block group-hover/img:scale-[1.02] transition"
+                                      />
+                                    </button>
+                                  ) : (
+                                    <div
+                                      key={att.id}
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-black/30 border border-white/[0.12] px-2.5 py-1.5 text-xs text-zinc-200 max-w-[240px]"
+                                      title={att.savedPath || att.name}
+                                    >
+                                      {att.kind === "text" ? (
+                                        <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                                      ) : (
+                                        <File className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                                      )}
+                                      <span className="truncate font-mono text-[11px]">{att.name}</span>
+                                      <span className="text-[10px] text-zinc-400 shrink-0">
+                                        {formatAttachmentSize(att.size)}
+                                      </span>
+                                    </div>
+                                  )
+                                )}
+                              </div>
+                            )}
+                            {m.content && (
+                              <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] min-w-0">
+                                {m.content}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition text-zinc-400 pr-1">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText(m.id, m.content)}
+                              className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                              title={copiedMsgId === m.id ? "Скопировано" : "Копировать сообщение"}
+                            >
+                              {copiedMsgId === m.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusyId === m.id}
+                              onClick={() => {
+                                setEditingMsgId(m.id)
+                                setEditingText(m.content)
+                              }}
+                              className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                              title="Изменить запрос и перезапустить отсюда"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusyId === m.id}
+                              onClick={() => handleRevertMessage(m, true)}
+                              className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
+                              title="Отменить этот шаг и откатить изменения файлов в песочнице"
+                            >
+                              <Undo2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
+              }
+
+              return (
+                <div key={entry.id} className="group flex flex-col items-start w-full min-w-0">
+                  <AgentTurnCard
+                    turn={entry}
+                    copiedId={copiedMsgId}
+                    busyId={actionBusyId}
+                    onCopy={handleCopyText}
+                    onRegenerate={handleRegenerateMessage}
+                    onRevert={(msg) => handleRevertMessage(msg, true)}
+                    onOpenFile={(p) => {
+                      handleOpenFileFromTimeline(p).catch(() => {})
+                    }}
+                  />
+                </div>
+              )
+            })
+          )}
+          </div>
+        </div>
+
+        {/* Scroll to bottom floating pill */}
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={() => {
+              isNearBottomRef.current = true
+              setShowScrollBottom(false)
+              scrollRef.current?.scrollTo({
+                top: scrollRef.current.scrollHeight,
+                behavior: "smooth",
+              })
+            }}
+            className="absolute right-6 bottom-44 z-20 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-white/[0.14] bg-[#151727]/95 hover:bg-[#1e2138] shadow-lg shadow-black/60 text-xs text-zinc-200 cursor-pointer transition"
+            title="К последнему сообщению"
+          >
+            <ArrowDown className="w-3.5 h-3.5 text-violet-400" />
+            Вниз
+          </button>
+        )}
+
+        {continueInfo && (
+          <div className="mx-4 mb-2 px-3.5 py-2.5 rounded-xl border border-white/[0.09] bg-[#10121e]/95 backdrop-blur-md shadow-lg flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0 flex-1">
+              <div
+                className={`text-xs font-medium ${
+                  continueInfo.reason === "error" ? "text-rose-200" : "text-amber-200"
+                }`}
+              >
+                {continueInfo.label}
+              </div>
+              {continueInfo.detail && (
+                <div className="text-[11px] text-zinc-400 truncate mt-0.5">{continueInfo.detail}</div>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => {
+                handleContinue().catch(() => {})
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer shadow-md shadow-emerald-950/40 shrink-0 transition"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" /> Продолжить работу
+            </button>
+          </div>
+        )}
+
+        <PromptComposer
+          prompt={prompt}
+          sending={sending}
+          enhancing={enhancing}
+          canUndoEnhance={undoEnhancePrompt !== null}
+          activeSessionStatus={activeSession?.status}
+          pendingAttachments={pendingAttachments}
+          userPromptHistory={userPromptHistory}
+          historyCursor={historyCursor}
+          models={models}
+          selectedModel={selectedModel}
+          selectedEffort={selectedEffort}
+          permissionMode={permissionMode}
+          effectivePcOnline={effectivePcOnline}
+          pcBridgeState={pcBridgeState}
+          openPicker={openPicker}
+          onOpenPickerChange={setOpenPicker}
+          onPromptChange={(v) => {
+            setPrompt(v)
+            if (undoEnhancePrompt !== null) setUndoEnhancePrompt(null)
+          }}
+          onHistoryCursorChange={setHistoryCursor}
+          onAddFiles={(files) => {
+            handleAddFiles(files).catch(() => {})
+          }}
+          onRemoveAttachment={(id) =>
+            setPendingAttachments((prev) => prev.filter((x) => x.id !== id))
+          }
+          onOpenLightbox={setLightboxImage}
+          onRunSlashCommand={(cmd) => {
+            runSlashCommand(cmd).catch(() => {})
+          }}
+          onSelectModel={handleSelectModel}
+          onSelectEffort={handleSelectEffort}
+          onSelectPermissionMode={handleSelectPermissionMode}
+          onTogglePcBridge={onTogglePcBridge}
+          onEnhancePrompt={() => {
+            handleEnhancePrompt().catch(() => {})
+          }}
+          onUndoEnhance={handleUndoEnhance}
+          onGoToAccounts={onGoToAccounts}
+          canContinue={Boolean(continueInfo)}
+          onContinue={() => {
+            handleContinue().catch(() => {})
+          }}
+          onStop={() => {
+            handleStop().catch(() => {})
+          }}
+          onSend={() => {
+            handleSend().catch(() => {})
+          }}
+        />
+      </div>
+
+      {showSandboxPane && (
+        <>
+          <ResizeHandle
+            side="left"
+            onDelta={(dx) => sandboxPanel.setWidth((w) => Math.max(230, Math.min(580, w + dx)))}
+            onReset={sandboxPanel.reset}
+          />
+          <SandboxInspector
+            width={sandboxPanel.width}
+            activeSessionId={activeSessionId}
+            sandboxFiles={sandboxFiles}
+            previewFile={previewFile}
+            editableDraft={editableDraft}
+            savingDraft={savingDraft}
+            syncingFollowg={syncingFollowg}
+            onClose={() => toggleSandboxPane(false)}
+            onOpenFile={(path) => {
+              openSandboxFile(path).catch(() => {})
+            }}
+            onDeleteFile={(path) => {
+              handleDeleteSandboxFile(path).catch(() => {})
+            }}
+            onOpenOrCreateFollowg={() => {
+              handleOpenOrCreateFollowg().catch(() => {})
+            }}
+            onOpenOrCreateIgnoreg={() => {
+              handleOpenOrCreateIgnoreg().catch(() => {})
+            }}
+            onSyncFollowg={() => {
+              handleSyncFollowg().catch(() => {})
+            }}
+            onEditableDraftChange={setEditableDraft}
+            onSaveEditableDraft={() => {
+              handleSaveEditableDraft().catch(() => {})
+            }}
+            onClosePreview={() => {
+              setPreviewFile(null)
+              setEditableDraft(null)
+            }}
+          />
+        </>
+      )}
+
+      {projectModalState.open && (
+        <ProjectModal
+          project={projectModalState.project}
+          models={models}
+          onClose={() => setProjectModalState({ open: false, project: null })}
+          onSave={handleSaveProject}
+          onDelete={handleDeleteProject}
+        />
+      )}
+
+      {settingsSession && (
+        <SessionSettingsModal
+          session={settingsSession}
+          projects={projects}
+          models={models}
+          tempDirInfo={settingsSession.id === activeSessionId ? activeTempDir : null}
+          onClose={() => setSettingsSession(null)}
+          onSave={handleSaveSessionSettings}
+          onDelete={handleDeleteSession}
+        />
+      )}
+
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-[180] bg-black/85 backdrop-blur-sm flex items-center justify-center p-6"
+          onClick={() => setLightboxImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImage(null)}
+            className="fixed top-5 right-5 p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <div
+            className="flex flex-col items-center gap-2 max-w-[92vw] max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={lightboxImage.src}
+              alt={lightboxImage.name}
+              className="max-w-[92vw] max-h-[82vh] rounded-2xl border border-white/15 shadow-2xl object-contain"
+            />
+            <div className="text-xs font-mono text-zinc-300 bg-black/60 px-3 py-1 rounded-full border border-white/10">
+              {lightboxImage.name}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

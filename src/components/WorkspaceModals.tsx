@@ -1,0 +1,522 @@
+import { useState } from "react"
+import {
+  Check,
+  Copy,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  HardDrive,
+  Loader2,
+  Settings2,
+  Trash2,
+  X,
+} from "lucide-react"
+import type {
+  AgentProject,
+  AgentSession,
+  EffortLevel,
+  PcPermissionMode,
+  UnifiedModel,
+} from "../types"
+import { toast } from "../toast"
+
+export interface ProjectModalProps {
+  project: AgentProject | null // null = create mode
+  models: UnifiedModel[]
+  onClose: () => void
+  onSave: (payload: {
+    id?: string
+    name: string
+    rootPath: string
+    description: string
+    defaultModel: string
+    defaultSystemPrompt: string
+    defaultPermissionMode: PcPermissionMode | ""
+  }) => Promise<void>
+  onDelete?: (id: string) => Promise<void>
+}
+
+export function ProjectModal({ project, models, onClose, onSave, onDelete }: ProjectModalProps) {
+  const [name, setName] = useState(project?.name || "")
+  const [rootPath, setRootPath] = useState(project?.rootPath || "")
+  const [description, setDescription] = useState(project?.description || "")
+  const [defaultModel, setDefaultModel] = useState(project?.defaultModel || "")
+  const [defaultPermissionMode, setDefaultPermissionMode] = useState<PcPermissionMode | "">(
+    project?.defaultPermissionMode || ""
+  )
+  const [defaultSystemPrompt, setDefaultSystemPrompt] = useState(project?.defaultSystemPrompt || "")
+  const [saving, setSaving] = useState(false)
+
+  async function handlePickFolder() {
+    if (!window.lessgravityDesktop) return
+    const picked = await window.lessgravityDesktop.pickFolder(rootPath || undefined)
+    if (picked) {
+      setRootPath(picked)
+      if (!name.trim()) {
+        const base = picked.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
+        if (base) setName(base)
+      }
+    }
+  }
+
+  async function handleSubmit() {
+    if (!name.trim()) {
+      toast.error("Укажите название проекта")
+      return
+    }
+    setSaving(true)
+    try {
+      await onSave({
+        id: project?.id,
+        name: name.trim(),
+        rootPath: rootPath.trim(),
+        description: description.trim(),
+        defaultModel,
+        defaultSystemPrompt,
+        defaultPermissionMode,
+      })
+      onClose()
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить проект")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <FolderPlus className="w-4 h-4 text-violet-400 shrink-0" />
+            <h2 className="text-sm font-semibold text-white truncate">
+              {project ? `Настройки проекта: ${project.name}` : "Новый проект"}
+            </h2>
+          </div>
+          <button type="button" onClick={onClose} className="text-zinc-400 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 max-h-[75vh] overflow-y-auto space-y-4 text-xs">
+          <label className="block space-y-1">
+            <span className="text-[11px] text-zinc-400">Название проекта</span>
+            <input
+              autoFocus
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Название проекта"
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/60"
+            />
+          </label>
+
+          <div className="space-y-1">
+            <span className="text-[11px] text-zinc-400">Папка проекта</span>
+            <div className="flex items-center gap-2">
+              <input
+                value={rootPath}
+                onChange={(e) => setRootPath(e.target.value)}
+                placeholder="/path/to/project"
+                className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
+              />
+              {window.lessgravityDesktop && (
+                <button
+                  type="button"
+                  onClick={handlePickFolder}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer whitespace-nowrap"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
+                  Выбрать...
+                </button>
+              )}
+            </div>
+          </div>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] text-zinc-400">Описание</span>
+            <input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Стек или заметки"
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/60"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Модель по умолчанию</span>
+              <select
+                value={defaultModel}
+                onChange={(e) => setDefaultModel(e.target.value)}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
+              >
+                <option value="">По умолчанию (auto)</option>
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Разрешения ПК по умолчанию</span>
+              <select
+                value={defaultPermissionMode}
+                onChange={(e) => setDefaultPermissionMode(e.target.value as PcPermissionMode | "")}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
+              >
+                <option value="">Не переопределять</option>
+                <option value="ask_always">Спрашивать всегда</option>
+                <option value="ask_smart">Спрашивать</option>
+                <option value="full_access">Полный доступ</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] text-zinc-400">Системные инструкции</span>
+            <textarea
+              rows={3}
+              value={defaultSystemPrompt}
+              onChange={(e) => setDefaultSystemPrompt(e.target.value)}
+              placeholder="Например: пиши код на TypeScript, запускай тесты после изменений..."
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/60 resize-none"
+            />
+          </label>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0d0e17] flex items-center justify-between gap-2">
+          <div>
+            {project && onDelete && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await onDelete(project.id)
+                    onClose()
+                  } catch (err) {
+                    toast.error(err, "Не удалось удалить проект")
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-xs text-rose-300 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Удалить проект
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSubmit}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-45 text-xs font-semibold text-white cursor-pointer"
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {project ? "Сохранить" : "Создать проект"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export interface SessionSettingsModalProps {
+  session: AgentSession
+  projects: AgentProject[]
+  models: UnifiedModel[]
+  tempDirInfo: { path: string; location: "pc_appdata" | "server_appdata" } | null
+  onClose: () => void
+  onSave: (
+    sessionId: string,
+    payload: {
+      title: string
+      projectId: string | null
+      workingDir: string
+      model: string
+      runtime: "auto" | "opencode" | "native"
+      permissionMode: PcPermissionMode
+      reasoningEffort: EffortLevel | ""
+      systemPrompt: string
+    }
+  ) => Promise<void>
+  onDelete: (sessionId: string) => Promise<void>
+}
+
+export function SessionSettingsModal({
+  session,
+  projects,
+  models,
+  tempDirInfo,
+  onClose,
+  onSave,
+  onDelete,
+}: SessionSettingsModalProps) {
+  const linkedProject = projects.find((p) => p.id === session.projectId) || null
+  const [title, setTitle] = useState(session.title || "")
+  const [projectId, setProjectId] = useState<string>(session.projectId || "")
+  const [workingDir, setWorkingDir] = useState<string>(
+    (typeof session.metadata?.workingDir === "string" && session.metadata.workingDir) ||
+      linkedProject?.rootPath ||
+      ""
+  )
+  const [model, setModel] = useState(session.model || "auto")
+  const [reasoningEffort, setReasoningEffort] = useState<EffortLevel | "">(
+    (session.metadata?.reasoningEffort as EffortLevel | undefined) || ""
+  )
+  const runtime: "auto" | "opencode" | "native" = session.runtime || "auto"
+  const [permissionMode, setPermissionMode] = useState<PcPermissionMode>(
+    (session.metadata?.permissionMode as PcPermissionMode | undefined) || "ask_always"
+  )
+  const [systemPrompt, setSystemPrompt] = useState(session.systemPrompt || "")
+  const [saving, setSaving] = useState(false)
+  const [copiedTemp, setCopiedTemp] = useState(false)
+
+  const selectedModelObj = models.find((m) => m.id === model)
+  const efforts = selectedModelObj?.availableEfforts || []
+
+  async function handlePickFolder() {
+    if (!window.lessgravityDesktop) return
+    const picked = await window.lessgravityDesktop.pickFolder(workingDir || undefined)
+    if (picked) setWorkingDir(picked)
+  }
+
+  async function handleSubmit() {
+    setSaving(true)
+    try {
+      await onSave(session.id, {
+        title: title.trim() || session.title,
+        projectId: projectId || null,
+        workingDir: workingDir.trim(),
+        model,
+        runtime,
+        permissionMode,
+        reasoningEffort,
+        systemPrompt,
+      })
+      onClose()
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить настройки сессии")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Settings2 className="w-4 h-4 text-violet-400 shrink-0" />
+            <h2 className="text-sm font-semibold text-white truncate">Настройки сессии</h2>
+          </div>
+          <button type="button" onClick={onClose} className="text-zinc-400 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 max-h-[75vh] overflow-y-auto space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Название сессии</span>
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/60"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Проект</span>
+              <select
+                value={projectId}
+                onChange={(e) => {
+                  const nextId = e.target.value
+                  setProjectId(nextId)
+                  const targetProj = projects.find((p) => p.id === nextId)
+                  if (targetProj?.rootPath) {
+                    setWorkingDir(targetProj.rootPath)
+                  }
+                }}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
+              >
+                <option value="">Без проекта</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="space-y-1">
+            <span className="text-[11px] text-zinc-400">Рабочая папка сессии на ПК</span>
+            <div className="flex items-center gap-2">
+              <input
+                value={workingDir}
+                onChange={(e) => setWorkingDir(e.target.value)}
+                placeholder="По умолчанию берётся из проекта"
+                className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
+              />
+              {window.lessgravityDesktop && (
+                <button
+                  type="button"
+                  onClick={handlePickFolder}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer whitespace-nowrap"
+                >
+                  <Folder className="w-3.5 h-3.5 text-cyan-400" />
+                  Выбрать...
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Модель</span>
+              <select
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
+              >
+                <option value="auto">auto</option>
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] text-zinc-400">Уровень размышлений (Effort)</span>
+              <select
+                value={reasoningEffort}
+                onChange={(e) => setReasoningEffort(e.target.value as EffortLevel | "")}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
+              >
+                <option value="">По умолчанию</option>
+                {(efforts.length > 0 ? efforts : (["minimal", "low", "medium", "high", "xhigh", "max"] as EffortLevel[])).map(
+                  (e) => (
+                    <option key={e} value={e}>
+                      {e}
+                    </option>
+                  )
+                )}
+              </select>
+            </label>
+          </div>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] text-zinc-400">Уровень разрешений ПК</span>
+            <select
+              value={permissionMode}
+              onChange={(e) => setPermissionMode(e.target.value as PcPermissionMode)}
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
+            >
+              <option value="ask_always">Спрашивать всегда</option>
+              <option value="ask_smart">Спрашивать (чтение авто)</option>
+              <option value="full_access">Полный доступ</option>
+            </select>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] text-zinc-400">Системный промпт сессии</span>
+            <textarea
+              rows={3}
+              value={systemPrompt}
+              onChange={(e) => setSystemPrompt(e.target.value)}
+              placeholder="Дополнительные правила и контекст именно для этой сессии..."
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/60 resize-none"
+            />
+          </label>
+
+          {/* Per-session AppData temp folder */}
+          {tempDirInfo && (
+            <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-zinc-300 flex items-center gap-1.5">
+                  <HardDrive className="w-3.5 h-3.5 text-violet-400" />
+                  Временная папка сессии
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(tempDirInfo.path).catch(() => {})
+                    setCopiedTemp(true)
+                    setTimeout(() => setCopiedTemp(false), 1500)
+                  }}
+                  className="p-1 rounded-md hover:bg-white/[0.08] text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                  title="Скопировать путь"
+                >
+                  {copiedTemp ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+              <div className="font-mono text-[10px] text-zinc-400 break-all">{tempDirInfo.path}</div>
+            </div>
+          )}
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0d0e17] flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await onDelete(session.id)
+                onClose()
+              } catch (err) {
+                toast.error(err, "Не удалось удалить сессию")
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-xs text-rose-300 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Удалить сессию
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSubmit}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-45 text-xs font-semibold text-white cursor-pointer"
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Сохранить
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

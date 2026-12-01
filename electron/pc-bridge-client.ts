@@ -1,0 +1,837 @@
+import { exec } from "node:child_process"
+import { createHash } from "node:crypto"
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
+import os from "node:os"
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
+import { promisify } from "node:util"
+import WebSocket from "ws"
+
+const execAsync = promisify(exec)
+
+function computePcLineDiff(
+  before: string | null,
+  after: string | null
+): { addedLines: number; removedLines: number } {
+  if (before === null && after === null) return { addedLines: 0, removedLines: 0 }
+  if (before === null) {
+    return { addedLines: after ? after.split(/\r?\n/).length : 0, removedLines: 0 }
+  }
+  if (after === null) {
+    return { addedLines: 0, removedLines: before ? before.split(/\r?\n/).length : 0 }
+  }
+  if (before === after) return { addedLines: 0, removedLines: 0 }
+  const a = before.split(/\r?\n/)
+  const b = after.split(/\r?\n/)
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start++
+  let endA = a.length - 1
+  let endB = b.length - 1
+  while (endA >= start && endB >= start && a[endA] === b[endB]) {
+    endA--
+    endB--
+  }
+  const midA = a.slice(start, endA + 1)
+  const midB = b.slice(start, endB + 1)
+  if (midA.length === 0) return { addedLines: midB.length, removedLines: 0 }
+  if (midB.length === 0) return { addedLines: 0, removedLines: midA.length }
+  if (midA.length * midB.length <= 120_000) {
+    const m = midA.length
+    const n = midB.length
+    let prev = new Uint32Array(n + 1)
+    let curr = new Uint32Array(n + 1)
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        if (midA[i - 1] === midB[j - 1]) curr[j] = prev[j - 1] + 1
+        else curr[j] = prev[j] >= curr[j - 1] ? prev[j] : curr[j - 1]
+      }
+      const tmp = prev
+      prev = curr
+      curr = tmp
+      curr.fill(0)
+    }
+    const common = prev[n]
+    return { addedLines: n - common, removedLines: m - common }
+  }
+  const freq = new Map<string, number>()
+  for (const line of midA) freq.set(line, (freq.get(line) || 0) + 1)
+  let common = 0
+  for (const line of midB) {
+    const c = freq.get(line) || 0
+    if (c > 0) {
+      common++
+      freq.set(line, c - 1)
+    }
+  }
+  return { addedLines: midB.length - common, removedLines: midA.length - common }
+}
+
+interface PcIgnoreRule {
+  negated: boolean
+  dirOnly: boolean
+  regex: RegExp
+}
+
+function compilePcIgnorePatterns(patterns: string[]): PcIgnoreRule[] {
+  const out: PcIgnoreRule[] = []
+  for (const raw of patterns) {
+    let line = raw.trim()
+    if (!line || line.startsWith("#")) continue
+    let negated = false
+    if (line.startsWith("!")) {
+      negated = true
+      line = line.slice(1).trim()
+      if (!line) continue
+    }
+    let dirOnly = false
+    if (line.endsWith("/")) {
+      dirOnly = true
+      line = line.replace(/\/+$/, "")
+      if (!line) continue
+    }
+    let anchored = false
+    if (line.startsWith("/")) {
+      anchored = true
+      line = line.replace(/^\/+/, "")
+      if (!line) continue
+    }
+    const norm = line.replace(/\\/g, "/")
+    let src = ""
+    for (let i = 0; i < norm.length; i++) {
+      const ch = norm[i]
+      if (ch === "*") {
+        if (norm[i + 1] === "*") {
+          if (norm[i + 2] === "/") {
+            src += "(?:.*/)?"
+            i += 2
+          } else {
+            src += ".*"
+            i += 1
+          }
+        } else {
+          src += "[^/]*"
+        }
+      } else if (ch === "?") {
+        src += "[^/]"
+      } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+        src += `\\${ch}`
+      } else {
+        src += ch
+      }
+    }
+    const regex = anchored || norm.includes("/") ? new RegExp(`^${src}(?:$|/)`) : new RegExp(`(?:^|/)${src}(?:$|/)`)
+    out.push({ negated, dirOnly, regex })
+  }
+  return out
+}
+
+function isPcPathIgnored(rules: PcIgnoreRule[], relPath: string, isDir: boolean): boolean {
+  const clean = relPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")
+  if (!clean) return false
+  const segs = clean.split("/")
+  let ignored = false
+  for (const r of rules) {
+    let matched = false
+    if (r.dirOnly) {
+      if (isDir) matched = r.regex.test(clean)
+      else {
+        for (let i = 1; i < segs.length; i++) {
+          if (r.regex.test(segs.slice(0, i).join("/"))) {
+            matched = true
+            break
+          }
+        }
+      }
+    } else {
+      matched = r.regex.test(clean)
+    }
+    if (matched) ignored = !r.negated
+  }
+  return ignored
+}
+
+function looksBinaryFile(absPath: string): boolean {
+  let fd: number | null = null
+  try {
+    fd = openSync(absPath, "r")
+    const buf = Buffer.alloc(512)
+    const n = readSync(fd, buf, 0, 512, 0)
+    for (let i = 0; i < n; i++) {
+      if (buf[i] === 0) return true
+    }
+    return false
+  } catch {
+    return false
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd)
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export interface PcBridgeState {
+  enabled: boolean
+  connected: boolean
+  serverUrl: string | null
+  clientId: string
+  hostname: string
+  platform: string
+  arch: string
+  lastConnectedAt: string | null
+  lastError: string | null
+}
+
+/**
+ * Local PC Bridge Client (Reverse WebSocket Tunnel)
+ * Connects the user's PC to lessgravity-engine so server-side agents know in real-time
+ * whether the PC is ONLINE or OFFLINE.
+ * Every single PC tool invocation is strictly gated behind manual user approval on the server
+ * (and carries the server-verified approvalId before execution here).
+ */
+export class PcBridgeClient {
+  private ws: WebSocket | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private pingTimer: ReturnType<typeof setInterval> | null = null
+  private enabled = true
+  private serverUrl: string | null = null
+  private apiKey: string | null = null
+  private readonly clientId: string
+  private connected = false
+  private lastConnectedAt: string | null = null
+  private lastError: string | null = null
+
+  constructor(
+    private readonly appDataDir: string,
+    private readonly onStateChange: (state: PcBridgeState) => void
+  ) {
+    this.clientId = `pc_${os.hostname().replace(/[^a-zA-Z0-9_-]/g, "_")}_${process.platform}`
+  }
+
+  getState(): PcBridgeState {
+    return {
+      enabled: this.enabled,
+      connected: this.connected,
+      serverUrl: this.serverUrl,
+      clientId: this.clientId,
+      hostname: os.hostname(),
+      platform: process.platform,
+      arch: process.arch,
+      lastConnectedAt: this.lastConnectedAt,
+      lastError: this.lastError,
+    }
+  }
+
+  private emit(): void {
+    this.onStateChange(this.getState())
+  }
+
+  configure(serverUrl: string | null, apiKey: string | null): void {
+    this.serverUrl = serverUrl ? serverUrl.replace(/\/+$/, "") : null
+    this.apiKey = apiKey
+    this.disconnectSocket()
+    if (this.enabled && this.serverUrl && this.apiKey) {
+      this.connect()
+    } else {
+      this.emit()
+    }
+  }
+
+  setEnabled(enabled: boolean): PcBridgeState {
+    this.enabled = enabled
+    if (!enabled) {
+      this.disconnectSocket()
+    } else if (this.serverUrl && this.apiKey) {
+      this.connect()
+    }
+    this.emit()
+    return this.getState()
+  }
+
+  private disconnectSocket(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer)
+      this.pingTimer = null
+    }
+    if (this.ws) {
+      try {
+        this.ws.close()
+      } catch {
+        // ignore
+      }
+      this.ws = null
+    }
+    this.connected = false
+  }
+
+  private connect(): void {
+    if (!this.enabled || !this.serverUrl || !this.apiKey) return
+    this.disconnectSocket()
+
+    const wsBase = this.serverUrl.replace(/^http/, "ws")
+    const wsUrl = `${wsBase}/ws/pc-bridge?token=${encodeURIComponent(this.apiKey)}`
+
+    try {
+      const ws = new WebSocket(wsUrl)
+      this.ws = ws
+
+      ws.on("open", () => {
+        this.connected = true
+        this.lastConnectedAt = new Date().toISOString()
+        this.lastError = null
+        ws.send(
+          JSON.stringify({
+            type: "register",
+            clientId: this.clientId,
+            hostname: os.hostname(),
+            platform: process.platform,
+            arch: process.arch,
+            homeDir: os.homedir(),
+            appDataDir: this.appDataDir,
+            capabilities: [
+              "pc_list_dir",
+              "pc_read_file",
+              "pc_write_file",
+              "pc_edit_file",
+              "pc_delete_file",
+              "pc_run_command",
+              "pc_http_probe",
+              "pc_copy_to_sandbox",
+              "session_temp_list",
+              "session_temp_read",
+              "session_temp_write",
+              "session_temp_delete",
+              "followg_stat_read",
+              "followg_write_file",
+              "followg_delete_file",
+              "followg_scan_tree",
+            ],
+          })
+        )
+        this.pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "heartbeat", timestamp: Date.now() }))
+          }
+        }, 15_000)
+        this.emit()
+      })
+
+      ws.on("message", (raw) => {
+        this.handleMessage(raw.toString("utf8")).catch((err) => {
+          console.error("[PcBridge] Message handler error:", err)
+        })
+      })
+
+      ws.on("close", () => {
+        this.connected = false
+        if (this.pingTimer) {
+          clearInterval(this.pingTimer)
+          this.pingTimer = null
+        }
+        this.emit()
+        if (this.enabled && this.serverUrl && this.apiKey) {
+          this.reconnectTimer = setTimeout(() => this.connect(), 5000)
+        }
+      })
+
+      ws.on("error", (err) => {
+        this.lastError = err.message
+        this.emit()
+      })
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err)
+      this.emit()
+    }
+  }
+
+  private async handleMessage(raw: string): Promise<void> {
+    const msg = JSON.parse(raw) as {
+      type: string
+      requestId?: string
+      approvalId?: string
+      toolName?: string
+      args?: Record<string, unknown>
+    }
+
+    if (msg.type !== "execute_tool" || !msg.requestId || !msg.toolName) return
+    // Safety invariant: refuse any execution request without a verified approvalId from the server
+    if (!msg.approvalId) {
+      this.sendResult(msg.requestId, false, null, "Rejected: missing manual user approvalId")
+      return
+    }
+
+    try {
+      const output = await this.executeApprovedTool(msg.toolName, msg.args || {})
+      this.sendResult(msg.requestId, true, output)
+    } catch (err) {
+      this.sendResult(msg.requestId, false, null, err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  private sendResult(requestId: string, ok: boolean, data: unknown, error?: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    this.ws.send(
+      JSON.stringify({
+        type: "tool_result",
+        requestId,
+        ok,
+        data,
+        error,
+      })
+    )
+  }
+
+  private async executeApprovedTool(
+    toolName: string,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    switch (toolName) {
+      case "pc_list_dir": {
+        const target = resolve(String(args.path || os.homedir()))
+        const entries = readdirSync(target, { withFileTypes: true }).slice(0, 200)
+        return {
+          path: target,
+          entries: entries.map((e) => ({
+            name: e.name,
+            type: e.isDirectory() ? "dir" : "file",
+          })),
+        }
+      }
+
+      case "pc_read_file":
+      case "pc_copy_to_sandbox": {
+        const target = resolve(String(args.path || ""))
+        const st = statSync(target)
+        if (st.size > 512 * 1024) {
+          throw new Error(`File too large (${st.size} bytes, limit 512KB)`)
+        }
+        const content = readFileSync(target, "utf8")
+        return { path: target, size: st.size, content }
+      }
+
+      case "pc_run_command": {
+        const command = String(args.command || "")
+        const cwd = args.cwd ? resolve(String(args.cwd)) : os.homedir()
+        const timeoutMs = Math.min(120_000, Number(args.timeoutMs || 30_000))
+        const { stdout, stderr } = await execAsync(command, {
+          cwd,
+          timeout: timeoutMs,
+          maxBuffer: 1024 * 1024,
+        })
+        return {
+          cwd,
+          command,
+          exitCode: 0,
+          stdout: stdout.slice(0, 64_000),
+          stderr: stderr.slice(0, 32_000),
+        }
+      }
+
+      case "pc_http_probe": {
+        const url = String(args.url || "")
+        const method = String(args.method || "GET")
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 15_000)
+        try {
+          const res = await fetch(url, { method, signal: controller.signal })
+          const body = (await res.text()).slice(0, 32_000)
+          return {
+            url,
+            status: res.status,
+            headers: Object.fromEntries(res.headers.entries()),
+            body,
+          }
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+
+      case "pc_write_file": {
+        const target = resolve(String(args.path || ""))
+        const content = String(args.content ?? "")
+        const existed = existsSync(target)
+        let before: string | null = null
+        if (existed) {
+          try {
+            before = readFileSync(target, "utf8")
+          } catch {
+            before = null
+          }
+        }
+        mkdirSync(dirname(target), { recursive: true })
+        writeFileSync(target, content, "utf8")
+        const diff = computePcLineDiff(before, content)
+        return { path: target, bytes: Buffer.byteLength(content, "utf8"), created: !existed, ...diff }
+      }
+
+      case "pc_edit_file": {
+        const target = resolve(String(args.path || ""))
+        const oldText = String(args.old_text || "")
+        const newText = String(args.new_text ?? "")
+        const original = readFileSync(target, "utf8")
+        if (!original.includes(oldText)) {
+          throw new Error(`Target snippet not found in ${target}`)
+        }
+        const updated = original.split(oldText).join(newText)
+        const replaced = original.split(oldText).length - 1
+        writeFileSync(target, updated, "utf8")
+        const diff = computePcLineDiff(original, updated)
+        return { path: target, replaced, ...diff }
+      }
+
+      case "pc_delete_file": {
+        const target = resolve(String(args.path || ""))
+        if (!existsSync(target)) {
+          return { deleted: false, path: target, removedLines: 0 }
+        }
+        const st = statSync(target)
+        if (st.isDirectory()) {
+          throw new Error(`Cannot delete directory '${target}': only files are supported`)
+        }
+        let removedLines = 0
+        try {
+          if (st.size <= 512 * 1024) {
+            removedLines = readFileSync(target, "utf8").split(/\r?\n/).length
+          }
+        } catch {
+          // ignore
+        }
+        rmSync(target, { force: true })
+        return { deleted: true, path: target, removedLines }
+      }
+
+      case "followg_stat_read": {
+        const target = resolve(String(args.path || ""))
+        if (!existsSync(target)) {
+          return { exists: false, isDir: false, path: target }
+        }
+        const st = statSync(target)
+        if (st.isDirectory()) {
+          return { exists: true, isDir: true, path: target }
+        }
+        if (st.size > 512 * 1024) {
+          return {
+            exists: true,
+            isDir: false,
+            path: target,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            tooLarge: true,
+          }
+        }
+        const buf = readFileSync(target)
+        const sha256 = createHash("sha256").update(buf).digest("hex")
+        return {
+          exists: true,
+          isDir: false,
+          path: target,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          sha256,
+          content: buf.toString("utf8"),
+        }
+      }
+
+      case "followg_write_file": {
+        const target = resolve(String(args.path || ""))
+        if (existsSync(target) && statSync(target).isDirectory()) {
+          throw new Error(`Skipped directory '${target}': .followg only syncs files`)
+        }
+        const content = String(args.content ?? "")
+        mkdirSync(dirname(target), { recursive: true })
+        writeFileSync(target, content, "utf8")
+        const st = statSync(target)
+        const sha256 = createHash("sha256").update(content, "utf8").digest("hex")
+        return { ok: true, path: target, size: st.size, mtimeMs: st.mtimeMs, sha256 }
+      }
+
+      case "followg_delete_file": {
+        const target = resolve(String(args.path || ""))
+        if (!existsSync(target)) {
+          return { ok: true, deleted: false, path: target }
+        }
+        if (statSync(target).isDirectory()) {
+          return { ok: false, skipped: "directory", deleted: false, path: target }
+        }
+        rmSync(target, { force: true })
+        return { ok: true, deleted: true, path: target }
+      }
+
+      case "followg_scan_tree": {
+        const rootPath = resolve(String(args.rootPath || ""))
+        if (!rootPath || !existsSync(rootPath)) {
+          return { ok: false, error: `Root path not found: ${rootPath}`, files: [], dirs: [], ignoredCount: 0 }
+        }
+        const rawPatterns = Array.isArray(args.ignorePatterns)
+          ? args.ignorePatterns.map(String)
+          : []
+        // Also honor project-root `.ignoreg` if present
+        let projectIgnoreg = ""
+        const rootIgnorePath = resolve(rootPath, ".ignoreg")
+        if (existsSync(rootIgnorePath)) {
+          try {
+            if (!statSync(rootIgnorePath).isDirectory()) {
+              projectIgnoreg = readFileSync(rootIgnorePath, "utf8")
+            }
+          } catch {
+            // ignore
+          }
+        }
+        const combinedPatterns = [
+          ...rawPatterns,
+          ...projectIgnoreg
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => Boolean(l) && !l.startsWith("#")),
+        ]
+        const ignoreRules = compilePcIgnorePatterns(combinedPatterns)
+
+        const maxDepth = Math.min(12, Math.max(1, Number(args.maxDepth || 8)))
+        const maxFiles = Math.min(600, Math.max(1, Number(args.maxFiles || 400)))
+        const maxFileBytes = Math.min(2 * 1024 * 1024, Math.max(1024, Number(args.maxFileBytes || 512 * 1024)))
+        const skipBinary = args.skipBinary !== false
+
+        const targetPaths = Array.isArray(args.targetPaths) && args.targetPaths.length > 0
+          ? args.targetPaths.map(String)
+          : ["."]
+
+        const files: Array<{ relPath: string; pcPath: string; size: number; mtimeMs: number }> = []
+        const dirStats = new Map<string, { fileCount: number; totalBytes: number }>()
+        const seenFiles = new Set<string>()
+        let ignoredCount = 0
+        let truncated = false
+
+        const recordDirStat = (relFile: string, size: number) => {
+          const parts = relFile.split("/")
+          const top = parts.length > 1 ? parts[0] : "."
+          const prev = dirStats.get(top) || { fileCount: 0, totalBytes: 0 }
+          prev.fileCount++
+          prev.totalBytes += size
+          dirStats.set(top, prev)
+          if (parts.length > 2) {
+            const sub = `${parts[0]}/${parts[1]}`
+            const sp = dirStats.get(sub) || { fileCount: 0, totalBytes: 0 }
+            sp.fileCount++
+            sp.totalBytes += size
+            dirStats.set(sub, sp)
+          }
+        }
+
+        const visitFile = (absPath: string, relPath: string) => {
+          if (files.length >= maxFiles) {
+            truncated = true
+            return
+          }
+          const normRel = relPath.replace(/\\/g, "/").replace(/^\/+/, "")
+          if (seenFiles.has(absPath)) return
+          if (isPcPathIgnored(ignoreRules, normRel, false)) {
+            ignoredCount++
+            return
+          }
+          let st
+          try {
+            st = statSync(absPath)
+          } catch {
+            return
+          }
+          if (st.size > maxFileBytes) {
+            ignoredCount++
+            return
+          }
+          if (skipBinary && st.size > 0 && looksBinaryFile(absPath)) {
+            ignoredCount++
+            return
+          }
+          seenFiles.add(absPath)
+          files.push({ relPath: normRel, pcPath: absPath, size: st.size, mtimeMs: st.mtimeMs })
+          recordDirStat(normRel, st.size)
+        }
+
+        const walkDir = (absDir: string, depth: number) => {
+          if (depth > maxDepth || files.length >= maxFiles) {
+            if (files.length >= maxFiles) truncated = true
+            return
+          }
+          let entries
+          try {
+            entries = readdirSync(absDir, { withFileTypes: true })
+          } catch {
+            return
+          }
+          for (const entry of entries) {
+            if (files.length >= maxFiles) {
+              truncated = true
+              break
+            }
+            if (entry.isSymbolicLink()) continue
+            const absChild = resolve(absDir, entry.name)
+            const relChild = relative(rootPath, absChild).replace(/\\/g, "/")
+            if (entry.isDirectory()) {
+              if (
+                entry.name === ".git" ||
+                entry.name === "node_modules" ||
+                isPcPathIgnored(ignoreRules, relChild, true)
+              ) {
+                ignoredCount++
+                continue
+              }
+              walkDir(absChild, depth + 1)
+            } else if (entry.isFile()) {
+              visitFile(absChild, relChild)
+            }
+          }
+        }
+
+        for (const rawTarget of targetPaths) {
+          const cleanT = rawTarget.trim()
+          if (!cleanT) continue
+          const absTarget = isAbsolute(cleanT) ? resolve(cleanT) : resolve(rootPath, cleanT)
+          if (!existsSync(absTarget)) continue
+          let st
+          try {
+            st = statSync(absTarget)
+          } catch {
+            continue
+          }
+          if (st.isFile()) {
+            const rel = relative(rootPath, absTarget).replace(/\\/g, "/")
+            const safeRel = !rel.startsWith("../") && rel !== ".." ? rel : cleanT
+            visitFile(absTarget, safeRel)
+          } else if (st.isDirectory()) {
+            walkDir(absTarget, 0)
+          }
+        }
+
+        const dirs = Array.from(dirStats.entries())
+          .map(([relPath, s]) => ({ relPath, fileCount: s.fileCount, totalBytes: s.totalBytes }))
+          .sort((a, b) => a.relPath.localeCompare(b.relPath))
+
+        return {
+          ok: true,
+          rootPath,
+          files,
+          dirs,
+          ignoredCount,
+          truncated,
+          projectIgnoreg,
+        }
+      }
+
+      case "session_temp_list":
+      case "session_temp_read":
+      case "session_temp_write":
+      case "session_temp_delete": {
+        const sessionId = String(args.sessionId || "").replace(/[^a-zA-Z0-9_-]/g, "_")
+        if (!sessionId) throw new Error("sessionId is required for session_temp tools")
+        const tempRoot = resolve(this.appDataDir, "session-temp")
+        const sessDir = resolve(tempRoot, sessionId)
+        if (!sessDir.startsWith(tempRoot + sep)) {
+          throw new Error("Invalid session temp directory")
+        }
+
+        const safeFilePath = (rawName: string) => {
+          const cleaned = (rawName || "").replace(/^[/\\]+/, "")
+          const full = resolve(sessDir, cleaned)
+          if (full !== sessDir && !full.startsWith(sessDir + sep)) {
+            throw new Error(`Path traversal blocked outside session temp dir: ${rawName}`)
+          }
+          return full
+        }
+
+        if (toolName === "session_temp_list") {
+          if (!existsSync(sessDir)) {
+            return { ok: true, location: "pc_appdata", dir: sessDir, exists: false, files: [] }
+          }
+          const files: Array<{ path: string; type: "file" | "dir"; size: number }> = []
+          const walk = (dir: string, depth: number) => {
+            if (depth > 4 || files.length >= 200) return
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+              const full = resolve(dir, entry.name)
+              const rel = relative(sessDir, full)
+              if (entry.isDirectory()) {
+                files.push({ path: rel, type: "dir", size: 0 })
+                walk(full, depth + 1)
+              } else {
+                let size = 0
+                try {
+                  size = statSync(full).size
+                } catch {
+                  // ignore
+                }
+                files.push({ path: rel, type: "file", size })
+              }
+            }
+          }
+          walk(sessDir, 0)
+          return { ok: true, location: "pc_appdata", dir: sessDir, exists: true, files }
+        }
+
+        if (toolName === "session_temp_write") {
+          const filename = String(args.filename || "")
+          if (!filename.trim()) throw new Error("filename is required")
+          const full = safeFilePath(filename)
+          // Lazily create session temp folder ONLY when the model writes a temporary file!
+          mkdirSync(dirname(full), { recursive: true })
+          const content = String(args.content ?? "")
+          writeFileSync(full, content, "utf8")
+          return {
+            ok: true,
+            location: "pc_appdata",
+            path: relative(sessDir, full),
+            fullPath: full,
+            bytes: Buffer.byteLength(content, "utf8"),
+          }
+        }
+
+        if (toolName === "session_temp_read") {
+          const filename = String(args.filename || "")
+          const full = safeFilePath(filename)
+          if (!existsSync(full)) throw new Error(`Session temp file not found: ${filename}`)
+          const st = statSync(full)
+          if (st.size > 512 * 1024) throw new Error(`File too large (${st.size} bytes)`)
+          return {
+            ok: true,
+            location: "pc_appdata",
+            path: relative(sessDir, full),
+            fullPath: full,
+            size: st.size,
+            content: readFileSync(full, "utf8"),
+          }
+        }
+
+        // session_temp_delete
+        const filename = String(args.filename || "")
+        const full = safeFilePath(filename)
+        if (!existsSync(full)) {
+          return { ok: true, location: "pc_appdata", deleted: false, path: filename }
+        }
+        rmSync(full, { recursive: true, force: true })
+        return { ok: true, location: "pc_appdata", deleted: true, path: relative(sessDir, full) }
+      }
+
+      default:
+        throw new Error(`Unsupported PC tool: ${toolName}`)
+    }
+  }
+
+  shutdown(): void {
+    this.disconnectSocket()
+  }
+}

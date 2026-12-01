@@ -1,0 +1,540 @@
+import { execFile, spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
+
+export interface DockerStatus {
+  installed: boolean
+  daemonRunning: boolean
+  composeAvailable: boolean
+  version: string | null
+  containerName: string
+  containerRunning: boolean
+  containerStatus: string
+  localUrl: string
+  hasLocalAdminKey: boolean
+  deployDir: string
+  detectedLocalDir?: string | null
+  error?: string
+}
+
+export interface LocalDockerImageInfo {
+  id: string
+  repository: string
+  tag: string
+  fullName: string
+  size: string
+  createdSince: string
+}
+
+export interface LocalDeployOptions {
+  image?: string
+  port?: number
+  preferLocalBuild?: boolean
+  localSourceMode?: "folder" | "image" | "tar"
+  localBuildDir?: string
+  localImage?: string
+  localImageTar?: string
+}
+
+export interface LocalDeployResult {
+  ok: boolean
+  url: string
+  adminApiKey: string
+  isLocalDeploy: boolean
+  logs: string
+  error?: string
+}
+
+const DEFAULT_IMAGE = "ghcr.io/lesgravity/lessgravity-engine:latest"
+const CONTAINER_NAME = "lessgravity-engine-local"
+const KNOWN_CONTAINER_NAMES = ["lessgravity-engine-local", "lessgravity-engine"]
+
+export class DockerDeployManager {
+  private readonly deployDir: string
+  private readonly envPath: string
+  private readonly composePath: string
+  private readonly logs: string[] = []
+  private activeContainerName: string = CONTAINER_NAME
+
+  constructor(
+    userDataDir: string,
+    private readonly localRepoHint?: string
+  ) {
+    this.deployDir = join(userDataDir, "lessgravity-engine-local")
+    this.envPath = join(this.deployDir, ".env")
+    this.composePath = join(this.deployDir, "docker-compose.yml")
+    mkdirSync(this.deployDir, { recursive: true })
+  }
+
+  private pushLog(line: string): void {
+    const entry = `[${new Date().toISOString()}] ${line}`
+    this.logs.push(entry)
+    if (this.logs.length > 300) this.logs.splice(0, this.logs.length - 300)
+  }
+
+  getDeployLogs(): string[] {
+    return [...this.logs]
+  }
+
+  private readLocalAdminKey(): string | null {
+    if (!existsSync(this.envPath)) return null
+    const raw = readFileSync(this.envPath, "utf8")
+    const match = raw.match(/^LESSGRAVITY_ADMIN_KEY=(.+)$/m)
+    return match?.[1]?.trim() || null
+  }
+
+  private readLocalPort(): number {
+    if (!existsSync(this.envPath)) return 8787
+    const raw = readFileSync(this.envPath, "utf8")
+    const match = raw.match(/^PORT=(\d+)$/m)
+    return match ? Number(match[1]) : 8787
+  }
+
+  private ensureEnvFile(port = 8787): { adminApiKey: string; port: number } {
+    const existing = this.readLocalAdminKey()
+    if (existing) {
+      return { adminApiKey: existing, port: this.readLocalPort() }
+    }
+
+    const adminApiKey = `lg_admin_${randomBytes(24).toString("hex")}`
+    const encryptionSecret = randomBytes(32).toString("hex")
+    const envContent = [
+      "# Generated automatically by Lessgravity Desktop (Local Docker Deployment)",
+      `LESSGRAVITY_ADMIN_KEY=${adminApiKey}`,
+      `LESSGRAVITY_ENCRYPTION_SECRET=${encryptionSecret}`,
+      `PORT=${port}`,
+      "HOST=0.0.0.0",
+      `PUBLIC_URL=http://127.0.0.1:${port}`,
+      "LESSGRAVITY_LOCAL_DEPLOY=true",
+      "FORCE_IPV4=true",
+      "MAX_BODY_MB=100",
+      "",
+    ].join("\n")
+
+    writeFileSync(this.envPath, envContent, { mode: 0o600 })
+    return { adminApiKey, port }
+  }
+
+  private writeComposeFile(options: {
+    image: string
+    port: number
+    buildContext?: string
+  }): void {
+    const serviceBlock = options.buildContext
+      ? `    build:\n      context: ${JSON.stringify(options.buildContext)}\n      dockerfile: Dockerfile\n    image: ${options.image}`
+      : `    image: ${options.image}`
+
+    const yaml = `services:
+  lessgravity-engine:
+${serviceBlock}
+    container_name: ${CONTAINER_NAME}
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:${options.port}:${options.port}"
+    volumes:
+      - lessgravity_data:/data
+      - lessgravity_workspaces:/data/workspaces
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${options.port}/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  lessgravity_data:
+  lessgravity_workspaces:
+`
+    writeFileSync(this.composePath, yaml, "utf8")
+  }
+
+  private async detectActiveContainer(): Promise<{ name: string; status: string; running: boolean }> {
+    let fallbackFound: { name: string; status: string; running: boolean } | null = null
+    for (const candidate of KNOWN_CONTAINER_NAMES) {
+      try {
+        const { stdout } = await execFileAsync(
+          "docker",
+          ["inspect", "--format", "{{.State.Status}}", candidate],
+          { timeout: 5000 }
+        )
+        const st = stdout.trim()
+        if (st === "running") {
+          this.activeContainerName = candidate
+          return { name: candidate, status: st, running: true }
+        }
+        if (st && !fallbackFound) {
+          fallbackFound = { name: candidate, status: st, running: false }
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+    if (fallbackFound) {
+      this.activeContainerName = fallbackFound.name
+      return fallbackFound
+    }
+    return { name: this.activeContainerName, status: "not_created", running: false }
+  }
+
+  async getStatus(): Promise<DockerStatus> {
+    const port = this.readLocalPort()
+    const detectedLocalDir =
+      this.localRepoHint && existsSync(join(this.localRepoHint, "Dockerfile"))
+        ? resolve(this.localRepoHint)
+        : null
+    const base: DockerStatus = {
+      installed: false,
+      daemonRunning: false,
+      composeAvailable: false,
+      version: null,
+      containerName: this.activeContainerName,
+      containerRunning: false,
+      containerStatus: "not_created",
+      localUrl: `http://127.0.0.1:${port}`,
+      hasLocalAdminKey: Boolean(this.readLocalAdminKey()),
+      deployDir: this.deployDir,
+      detectedLocalDir,
+    }
+
+    try {
+      const { stdout } = await execFileAsync("docker", ["--version"], { timeout: 5000 })
+      base.installed = true
+      base.version = stdout.trim()
+    } catch {
+      base.error = "Docker CLI not found. Install Docker Desktop or Colima/OrbStack."
+      return base
+    }
+
+    try {
+      await execFileAsync("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 5000 })
+      base.daemonRunning = true
+    } catch {
+      base.error = "Docker is installed, but the Docker daemon is not running."
+      return base
+    }
+
+    try {
+      await execFileAsync("docker", ["compose", "version"], { timeout: 5000 })
+      base.composeAvailable = true
+    } catch {
+      base.composeAvailable = false
+    }
+
+    const detected = await this.detectActiveContainer()
+    base.containerName = detected.name
+    base.containerStatus = detected.status
+    base.containerRunning = detected.running
+
+    return base
+  }
+
+  async listLocalImages(): Promise<LocalDockerImageInfo[]> {
+    try {
+      const { stdout } = await execFileAsync(
+        "docker",
+        ["images", "--format", "{{.ID}}\t{{.Repository}}\t{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}"],
+        { timeout: 6000 }
+      )
+      const list: LocalDockerImageInfo[] = []
+      const seen = new Set<string>()
+      for (const line of stdout.split(/\r?\n/)) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        const [id, repository, tag, size, createdSince] = trimmed.split("\t")
+        if (!repository || repository === "<none>") continue
+        const cleanTag = tag && tag !== "<none>" ? tag : "latest"
+        const fullName = `${repository}:${cleanTag}`
+        if (seen.has(fullName)) continue
+        seen.add(fullName)
+        list.push({
+          id: id || "",
+          repository,
+          tag: cleanTag,
+          fullName,
+          size: size || "",
+          createdSince: createdSince || "",
+        })
+      }
+      // Prioritize lessgravity images at the top for convenience
+      list.sort((a, b) => {
+        const aHit = /lessgravity/i.test(a.fullName) ? 1 : 0
+        const bHit = /lessgravity/i.test(b.fullName) ? 1 : 0
+        if (aHit !== bHit) return bHit - aHit
+        return a.fullName.localeCompare(b.fullName)
+      })
+      return list
+    } catch {
+      return []
+    }
+  }
+
+  getLocalCredentials(): { url: string; adminApiKey: string } | null {
+    const key = this.readLocalAdminKey()
+    if (!key) return null
+    return {
+      url: `http://127.0.0.1:${this.readLocalPort()}`,
+      adminApiKey: key,
+    }
+  }
+
+  private runStreaming(cmd: string, args: string[], cwd: string): Promise<{ code: number; output: string }> {
+    return new Promise((resolvePromise) => {
+      const chunks: string[] = []
+      const child = spawn(cmd, args, { cwd, env: process.env })
+      child.stdout.on("data", (d: Buffer) => {
+        const text = d.toString("utf8")
+        chunks.push(text)
+        for (const l of text.split(/\r?\n/)) if (l.trim()) this.pushLog(l)
+      })
+      child.stderr.on("data", (d: Buffer) => {
+        const text = d.toString("utf8")
+        chunks.push(text)
+        for (const l of text.split(/\r?\n/)) if (l.trim()) this.pushLog(l)
+      })
+      child.on("close", (code) => {
+        resolvePromise({ code: code ?? 1, output: chunks.join("") })
+      })
+      child.on("error", (err) => {
+        this.pushLog(`Command error: ${err.message}`)
+        resolvePromise({ code: 1, output: err.message })
+      })
+    })
+  }
+
+  private async waitForHealth(url: string, timeoutMs = 45_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      try {
+        const res = await fetch(`${url}/health`)
+        if (res.ok) return true
+      } catch {
+        // retry
+      }
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    return false
+  }
+
+  async deployLocal(options?: LocalDeployOptions): Promise<LocalDeployResult> {
+    const status = await this.getStatus()
+    const port = options?.port || 8787
+    const image = options?.image?.trim() || DEFAULT_IMAGE
+    const { adminApiKey } = this.ensureEnvFile(port)
+    const url = `http://127.0.0.1:${port}`
+
+    if (!status.installed || !status.daemonRunning) {
+      return {
+        ok: false,
+        url,
+        adminApiKey,
+        isLocalDeploy: true,
+        logs: this.logs.join("\n"),
+        error: status.error || "Docker daemon недоступен",
+      }
+    }
+
+    const detectedLocalEngine =
+      this.localRepoHint && existsSync(join(this.localRepoHint, "Dockerfile"))
+        ? resolve(this.localRepoHint)
+        : undefined
+
+    const useLocalSource = Boolean(options?.preferLocalBuild)
+    const localMode = options?.localSourceMode || "folder"
+
+    if (useLocalSource) {
+      if (localMode === "image") {
+        const chosenImage = options?.localImage?.trim()
+        if (!chosenImage) {
+          return {
+            ok: false,
+            url,
+            adminApiKey,
+            isLocalDeploy: true,
+            logs: this.logs.join("\n"),
+            error: "Выберите локальный Docker-образ или укажите его имя",
+          }
+        }
+        this.pushLog(`Starting container from local Docker image: ${chosenImage}...`)
+        this.writeComposeFile({ image: chosenImage, port })
+        const upRes = await this.runStreaming("docker", ["compose", "up", "-d", "--no-build"], this.deployDir)
+        if (upRes.code !== 0) {
+          return {
+            ok: false,
+            url,
+            adminApiKey,
+            isLocalDeploy: true,
+            logs: this.logs.join("\n"),
+            error: `Не удалось запустить локальный образ «${chosenImage}»`,
+          }
+        }
+      } else if (localMode === "tar") {
+        const tarPath = options?.localImageTar?.trim()
+        if (!tarPath || !existsSync(tarPath)) {
+          return {
+            ok: false,
+            url,
+            adminApiKey,
+            isLocalDeploy: true,
+            logs: this.logs.join("\n"),
+            error: "Выберите существующий .tar файл образа Docker",
+          }
+        }
+        this.pushLog(`Loading Docker image archive: ${tarPath}...`)
+        const loadRes = await this.runStreaming("docker", ["load", "-i", tarPath], this.deployDir)
+        if (loadRes.code !== 0) {
+          return {
+            ok: false,
+            url,
+            adminApiKey,
+            isLocalDeploy: true,
+            logs: this.logs.join("\n"),
+            error: "Не удалось загрузить Docker-образ из .tar архива",
+          }
+        }
+        const loadedMatch =
+          loadRes.output.match(/Loaded image:\s*(.+)/i) ||
+          loadRes.output.match(/Loaded image ID:\s*(.+)/i)
+        const targetImage = loadedMatch?.[1]?.trim() || image
+        this.pushLog(`Loaded image: ${targetImage}. Starting container...`)
+        this.writeComposeFile({ image: targetImage, port })
+        const upRes = await this.runStreaming("docker", ["compose", "up", "-d", "--no-build"], this.deployDir)
+        if (upRes.code !== 0) {
+          return {
+            ok: false,
+            url,
+            adminApiKey,
+            isLocalDeploy: true,
+            logs: this.logs.join("\n"),
+            error: `Не удалось запустить загруженный образ «${targetImage}»`,
+          }
+        }
+      } else {
+        // Build from local folder containing Dockerfile
+        const rawDir = options?.localBuildDir?.trim()
+        const buildDir = rawDir ? resolve(rawDir) : detectedLocalEngine
+        if (!buildDir || !existsSync(join(buildDir, "Dockerfile"))) {
+          return {
+            ok: false,
+            url,
+            adminApiKey,
+            isLocalDeploy: true,
+            logs: this.logs.join("\n"),
+            error: buildDir
+              ? `В папке ${buildDir} не найден Dockerfile`
+              : "Укажите локальную папку с Dockerfile (например, lessgravity-engine)",
+          }
+        }
+        this.pushLog(`Building lessgravity-engine locally from ${buildDir}...`)
+        this.writeComposeFile({ image, port, buildContext: buildDir })
+        const upRes = await this.runStreaming(
+          "docker",
+          ["compose", "up", "-d", "--build"],
+          this.deployDir
+        )
+        if (upRes.code !== 0) {
+          return {
+            ok: false,
+            url,
+            adminApiKey,
+            isLocalDeploy: true,
+            logs: this.logs.join("\n"),
+            error: "Ошибка сборки контейнера (docker compose up --build)",
+          }
+        }
+      }
+    } else {
+      this.pushLog(`Pulling ${image} from GitHub Container Registry...`)
+      this.writeComposeFile({ image, port })
+      const pullRes = await this.runStreaming("docker", ["pull", image], this.deployDir)
+      if (pullRes.code !== 0 && detectedLocalEngine) {
+        this.pushLog(
+          `Image pull failed (${image}); falling back to local Dockerfile build at ${detectedLocalEngine}`
+        )
+        this.writeComposeFile({ image, port, buildContext: detectedLocalEngine })
+        const buildRes = await this.runStreaming(
+          "docker",
+          ["compose", "up", "-d", "--build"],
+          this.deployDir
+        )
+        if (buildRes.code !== 0) {
+          return {
+            ok: false,
+            url,
+            adminApiKey,
+            isLocalDeploy: true,
+            logs: this.logs.join("\n"),
+            error: "Не удалось собрать и запустить локальный контейнер lessgravity-engine",
+          }
+        }
+      } else if (pullRes.code !== 0) {
+        return {
+          ok: false,
+          url,
+          adminApiKey,
+          isLocalDeploy: true,
+          logs: this.logs.join("\n"),
+          error: `Не удалось скачать образ ${image}. Выберите локальный образ или папку с исходниками.`,
+        }
+      } else {
+        const upRes = await this.runStreaming("docker", ["compose", "up", "-d"], this.deployDir)
+        if (upRes.code !== 0) {
+          return {
+            ok: false,
+            url,
+            adminApiKey,
+            isLocalDeploy: true,
+            logs: this.logs.join("\n"),
+            error: "Ошибка запуска контейнера (docker compose up)",
+          }
+        }
+      }
+    }
+
+    this.pushLog(`Waiting for Lessgravity Engine health check at ${url}/health...`)
+    const healthy = await this.waitForHealth(url, 60_000)
+    if (!healthy) {
+      return {
+        ok: false,
+        url,
+        adminApiKey,
+        isLocalDeploy: true,
+        logs: this.logs.join("\n"),
+        error: "Container started, but /health did not respond within 60 seconds.",
+      }
+    }
+
+    this.pushLog("Lessgravity Engine is LIVE locally! Admin panel unlocked automatically.")
+    return {
+      ok: true,
+      url,
+      adminApiKey,
+      isLocalDeploy: true,
+      logs: this.logs.join("\n"),
+    }
+  }
+
+  async controlContainer(action: "start" | "stop" | "restart"): Promise<{ ok: boolean; output: string }> {
+    const detected = await this.detectActiveContainer()
+    const res = await this.runStreaming("docker", [action, detected.name], this.deployDir)
+    return { ok: res.code === 0, output: res.output }
+  }
+
+  async getContainerLogs(tail = 150): Promise<string> {
+    try {
+      const detected = await this.detectActiveContainer()
+      const { stdout, stderr } = await execFileAsync(
+        "docker",
+        ["logs", "--tail", String(tail), detected.name],
+        { timeout: 5000 }
+      )
+      return `${stdout}\n${stderr}`.trim()
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err)
+    }
+  }
+}

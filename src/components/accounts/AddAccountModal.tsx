@@ -1,0 +1,894 @@
+import { useEffect, useRef, useState } from "react"
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  Loader2,
+  X,
+} from "lucide-react"
+import type { EngineApiClient } from "../../api"
+import { toast } from "../../toast"
+import type { SanitizedAccount, SanitizedProxy } from "../../types"
+import { PROVIDER_CARDS, type ProviderCardDef } from "./provider-cards"
+
+interface AddAccountModalProps {
+  client: EngineApiClient
+  isAdmin: boolean
+  proxies: SanitizedProxy[]
+  initialTab: "quick" | "import"
+  initialProvider?: ProviderCardDef | null
+  autoStartOAuth?: boolean
+  onClose: () => void
+  onAdded: () => Promise<void>
+}
+
+export function AddAccountModal({
+  client,
+  isAdmin,
+  proxies,
+  initialTab,
+  initialProvider = null,
+  autoStartOAuth = false,
+  onClose,
+  onAdded,
+}: AddAccountModalProps) {
+  const [modalTab, setModalTab] = useState<"quick" | "import">(initialTab)
+  const [selectedProvider, setSelectedProvider] = useState<ProviderCardDef | null>(initialProvider)
+  const [oauthWaiting, setOauthWaiting] = useState<{
+    provider: ProviderCardDef
+    state: string
+    authUrl: string
+    callbackPort: number
+    callbackPath: string
+    statusText: string
+  } | null>(null)
+  const [manualCallbackInput, setManualCallbackInput] = useState("")
+  const [copiedUrl, setCopiedUrl] = useState(false)
+  const [deviceFlow, setDeviceFlow] = useState<{
+    deviceCode: string
+    userCode: string
+    verificationUri: string
+  } | null>(null)
+  const [zcodeFlow, setZcodeFlow] = useState<{
+    flowId: string
+    authorizeUrl: string
+  } | null>(null)
+  const devicePollRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const deviceFlowActiveRef = useRef(false)
+
+  const [apiKeyInput, setApiKeyInput] = useState("")
+  const [labelInput, setLabelInput] = useState("")
+  const [baseUrlInput, setBaseUrlInput] = useState(initialProvider?.defaultBaseUrl || "")
+  // Default country/route choice before login: "auto" (preconfigured Auto Canary), "direct" ("Нет"), "country:XX", or specific proxy ID
+  const [loginRouteChoice, setLoginRouteChoice] = useState<string>(() => {
+    const saved = localStorage.getItem("lg:accountLoginRoute")
+    return saved || "auto"
+  })
+  const [localOAuthProxy, setLocalOAuthProxy] = useState("")
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [importJson, setImportJson] = useState("")
+
+  const countryOptions = (() => {
+    const map = new Map<string, number>()
+    for (const p of proxies) {
+      if (!p.enabled) continue
+      const c = (p.country || "").trim().toUpperCase()
+      if (!c) continue
+      map.set(c, (map.get(c) || 0) + 1)
+    }
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  })()
+
+  function resolveSelectedLoginRoute(): {
+    proxyMode: "auto" | "direct" | "specific"
+    proxyId: string | null
+    proxyCountry: string | null
+  } {
+    if (loginRouteChoice === "direct") {
+      return { proxyMode: "direct", proxyId: null, proxyCountry: null }
+    }
+    if (loginRouteChoice.startsWith("country:")) {
+      return {
+        proxyMode: "auto",
+        proxyId: null,
+        proxyCountry: loginRouteChoice.slice(8).trim().toUpperCase() || null,
+      }
+    }
+    if (loginRouteChoice !== "auto" && proxies.some((p) => p.id === loginRouteChoice)) {
+      return { proxyMode: "specific", proxyId: loginRouteChoice, proxyCountry: null }
+    }
+    return { proxyMode: "auto", proxyId: null, proxyCountry: null }
+  }
+
+  function handleChangeLoginRoute(nextVal: string) {
+    setLoginRouteChoice(nextVal)
+    localStorage.setItem("lg:accountLoginRoute", nextVal)
+  }
+
+  useEffect(() => {
+    if (autoStartOAuth && initialProvider && initialProvider.authKind !== "api_key") {
+      startBrowserSignIn(initialProvider, "system_browser").catch(() => {})
+    }
+    return () => {
+      deviceFlowActiveRef.current = false
+      window.lessgravityDesktop?.cancelOAuthHelper().catch(() => {})
+      if (devicePollRef.current) {
+        clearTimeout(devicePollRef.current)
+        devicePollRef.current = null
+      }
+    }
+  }, [])
+
+  function handleClose() {
+    deviceFlowActiveRef.current = false
+    window.lessgravityDesktop?.cancelOAuthHelper().catch(() => {})
+    if (devicePollRef.current) {
+      clearTimeout(devicePollRef.current)
+      devicePollRef.current = null
+    }
+    onClose()
+  }
+
+  async function startBrowserSignIn(
+    card: ProviderCardDef,
+    mode: "system_browser" | "isolated_proxy" = "system_browser"
+  ) {
+    if (card.authKind === "device_oauth") {
+      try {
+        const routeCfg = resolveSelectedLoginRoute()
+        const res = await client.post<{
+          deviceCode: string
+          userCode: string
+          verificationUri: string
+          interval: number
+        }>("/api/accounts/oauth/device/start", {
+          isShared: isAdmin,
+          proxyMode: routeCfg.proxyMode,
+          proxyId: routeCfg.proxyId,
+          proxyCountry: routeCfg.proxyCountry,
+        })
+        setDeviceFlow({
+          deviceCode: res.deviceCode,
+          userCode: res.userCode,
+          verificationUri: res.verificationUri,
+        })
+        navigator.clipboard.writeText(res.userCode).catch(() => {})
+        if (window.lessgravityDesktop) {
+          window.lessgravityDesktop.openExternal(res.verificationUri).catch(() => {})
+        } else {
+          window.open(res.verificationUri, "_blank")
+        }
+
+        if (devicePollRef.current) clearTimeout(devicePollRef.current)
+        deviceFlowActiveRef.current = true
+        let pollDelaySec = Math.max(6, (res.interval || 5) + 1)
+
+        const scheduleNextPoll = (delaySec: number) => {
+          if (!deviceFlowActiveRef.current) return
+          devicePollRef.current = setTimeout(async () => {
+            if (!deviceFlowActiveRef.current) return
+            try {
+              const poll = await client.post<{
+                status: string
+                interval?: number
+                error?: string
+                discoveredModels?: string[]
+              }>("/api/accounts/oauth/device/poll", { deviceCode: res.deviceCode })
+
+              if (!deviceFlowActiveRef.current) return
+              if (poll.status === "completed") {
+                deviceFlowActiveRef.current = false
+                toast.success(
+                  `GitHub Copilot подключён! Найдено моделей: ${poll.discoveredModels?.length ?? 0}`
+                )
+                await onAdded()
+                handleClose()
+                return
+              }
+              if (poll.status === "expired") {
+                deviceFlowActiveRef.current = false
+                toast.error("Код GitHub истёк, попробуйте ещё раз.")
+                setDeviceFlow(null)
+                return
+              }
+              if (poll.status === "error") {
+                deviceFlowActiveRef.current = false
+                toast.error(poll.error || "Ошибка авторизации GitHub Copilot")
+                setDeviceFlow(null)
+                return
+              }
+              if (poll.status === "slow_down") {
+                pollDelaySec = Math.max(pollDelaySec + 5, (poll.interval || pollDelaySec + 5) + 1)
+              }
+            } catch {
+              // network hiccup — retry after current interval
+            }
+            scheduleNextPoll(pollDelaySec)
+          }, delaySec * 1000)
+        }
+
+        scheduleNextPoll(pollDelaySec)
+      } catch (err) {
+        toast.error(err, "Ошибка входа через GitHub")
+      }
+      return
+    }
+
+    if (card.authKind === "zcode_oauth") {
+      try {
+        const routeCfg = resolveSelectedLoginRoute()
+        const res = await client.post<{
+          flowId: string
+          authorizeUrl: string
+          interval: number
+        }>("/api/accounts/oauth/zcode/start", {
+          isShared: isAdmin,
+          proxyMode: routeCfg.proxyMode,
+          proxyId: routeCfg.proxyId,
+          proxyCountry: routeCfg.proxyCountry,
+        })
+        setZcodeFlow({
+          flowId: res.flowId,
+          authorizeUrl: res.authorizeUrl,
+        })
+        if (window.lessgravityDesktop) {
+          window.lessgravityDesktop.openExternal(res.authorizeUrl).catch(() => {})
+        } else {
+          window.open(res.authorizeUrl, "_blank")
+        }
+
+        if (devicePollRef.current) clearTimeout(devicePollRef.current)
+        deviceFlowActiveRef.current = true
+        const pollDelaySec = Math.max(3, res.interval || 3)
+
+        const scheduleZcodePoll = () => {
+          if (!deviceFlowActiveRef.current) return
+          devicePollRef.current = setTimeout(async () => {
+            if (!deviceFlowActiveRef.current) return
+            try {
+              const poll = await client.post<{
+                status: string
+                error?: string
+                discoveredModels?: string[]
+              }>("/api/accounts/oauth/zcode/poll", { flowId: res.flowId })
+
+              if (!deviceFlowActiveRef.current) return
+              if (poll.status === "completed") {
+                deviceFlowActiveRef.current = false
+                toast.success(
+                  `ZCode (Z.ai) подключён! Найдено моделей: ${poll.discoveredModels?.length ?? 0}`
+                )
+                await onAdded()
+                handleClose()
+                return
+              }
+              if (poll.status === "expired") {
+                deviceFlowActiveRef.current = false
+                toast.error("Сессия входа ZCode истекла, попробуйте ещё раз.")
+                setZcodeFlow(null)
+                return
+              }
+              if (poll.status === "error") {
+                deviceFlowActiveRef.current = false
+                toast.error(poll.error || "Ошибка авторизации ZCode")
+                setZcodeFlow(null)
+                return
+              }
+            } catch {
+              // retry on next tick
+            }
+            scheduleZcodePoll()
+          }, pollDelaySec * 1000)
+        }
+
+        scheduleZcodePoll()
+      } catch (err) {
+        toast.error(err, "Ошибка входа в ZCode (Z.ai)")
+      }
+      return
+    }
+
+    try {
+      const routeCfg = resolveSelectedLoginRoute()
+      const startRes = await client.post<{
+        state: string
+        authUrl: string
+        callbackPort: number
+        callbackPath: string
+      }>("/api/accounts/oauth/start", {
+        provider: card.id,
+        isShared: isAdmin,
+        proxyMode: routeCfg.proxyMode,
+        proxyId: routeCfg.proxyId,
+        proxyCountry: routeCfg.proxyCountry,
+      })
+
+      setOauthWaiting({
+        provider: card,
+        state: startRes.state,
+        authUrl: startRes.authUrl,
+        callbackPort: startRes.callbackPort,
+        callbackPath: startRes.callbackPath,
+        statusText:
+          mode === "system_browser"
+            ? "Открыли ваш браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически."
+            : "Открыто прокси-окно входа. Завершите авторизацию.",
+      })
+
+      if (window.lessgravityDesktop) {
+        const helperRes = await window.lessgravityDesktop.launchOAuthHelper({
+          authUrl: startRes.authUrl,
+          callbackPort: startRes.callbackPort,
+          callbackPath: startRes.callbackPath,
+          mode,
+          proxyRules: mode === "isolated_proxy" ? localOAuthProxy.trim() || undefined : undefined,
+        })
+
+        if (helperRes.ok && helperRes.code) {
+          setOauthWaiting((prev) =>
+            prev
+              ? { ...prev, statusText: "Обмениваем токен и загружаем реальные модели и квоты..." }
+              : null
+          )
+          const done = await client.post<{ discoveredModels: string[] }>(
+            "/api/accounts/oauth/complete",
+            { state: startRes.state, code: helperRes.code }
+          )
+          toast.success(
+            `${card.name} успешно подключён! Загружено реальных моделей: ${done.discoveredModels?.length ?? 0}`
+          )
+          await onAdded()
+          handleClose()
+        } else if (helperRes.error && helperRes.error !== "Авторизация отменена") {
+          toast.error(helperRes.error, `Ошибка входа (${card.name})`)
+        }
+      } else {
+        window.open(startRes.authUrl, "_blank")
+      }
+    } catch (err) {
+      toast.error(err, `Ошибка авторизации (${card.name})`)
+    }
+  }
+
+  async function handleManualComplete() {
+    if (!oauthWaiting || !manualCallbackInput.trim()) return
+    setSubmitting(true)
+    try {
+      const input = manualCallbackInput.trim()
+      const done = await client.post<{ discoveredModels: string[] }>(
+        "/api/accounts/oauth/complete",
+        {
+          state: oauthWaiting.state,
+          ...(input.startsWith("http") ? { callbackUrl: input } : { code: input }),
+        }
+      )
+      toast.success(
+        `${oauthWaiting.provider.name} подключён! Найдено моделей: ${done.discoveredModels?.length ?? 0}`
+      )
+      await onAdded()
+      handleClose()
+    } catch (err) {
+      toast.error(err, "Ошибка завершения авторизации")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function handleSimpleApiKeyConnect() {
+    if (!selectedProvider || !apiKeyInput.trim()) return
+    setSubmitting(true)
+    try {
+      const routeCfg = resolveSelectedLoginRoute()
+      const res = await client.post<{ account: SanitizedAccount }>("/api/accounts", {
+        provider: selectedProvider.id,
+        label: labelInput.trim() || selectedProvider.name,
+        tier: "payg",
+        isShared: isAdmin,
+        proxyMode: routeCfg.proxyMode,
+        proxyId: routeCfg.proxyId,
+        proxyCountry: routeCfg.proxyCountry,
+        credentials: {
+          apiKey: apiKeyInput.trim(),
+          ...(baseUrlInput.trim() ? { baseUrl: baseUrlInput.trim() } : {}),
+        },
+      })
+      toast.success(
+        `${selectedProvider.name} подключён! Подтянуто моделей: ${res.account?.models?.length ?? 0}`
+      )
+      await onAdded()
+      handleClose()
+    } catch (err) {
+      toast.error(err, `Не удалось подключить ${selectedProvider.name}`)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function handleBatchImport() {
+    try {
+      const parsed = JSON.parse(importJson)
+      const res = await client.post<{ imported: number; errors: string[] }>("/api/accounts/import", {
+        payload: parsed,
+        isShared: isAdmin,
+      })
+      toast.success(
+        `Импортировано аккаунтов: ${res.imported}${res.errors.length ? ` (ошибок: ${res.errors.length})` : ""}`
+      )
+      await onAdded()
+      handleClose()
+    } catch (err) {
+      toast.error(err instanceof SyntaxError ? "Неверный формат JSON" : err, "Ошибка импорта")
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-2xl rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <h2 className="text-sm font-semibold text-white">Подключить аккаунт</h2>
+            <div className="flex gap-1 bg-[#090a10] p-0.5 rounded-xl border border-white/[0.07]">
+              <button
+                type="button"
+                onClick={() => setModalTab("quick")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+                  modalTab === "quick" ? "bg-violet-600/35 text-white" : "text-zinc-400"
+                }`}
+              >
+                Вход в 1 клик
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab("import")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+                  modalTab === "import" ? "bg-violet-600/35 text-white" : "text-zinc-400"
+                }`}
+              >
+                Импорт JSON
+              </button>
+            </div>
+          </div>
+          <button type="button" onClick={handleClose} className="text-zinc-400 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 max-h-[76vh] overflow-y-auto space-y-4">
+          {modalTab === "import" ? (
+            <div className="space-y-3">
+              <p className="text-xs text-zinc-400">
+                Вставьте JSON из <strong>Antigravity-Manager</strong>,{" "}
+                <code>~/.claude/.credentials.json</code>, <code>codex auth.json</code> или экспорт Lessgravity.
+              </p>
+              <textarea
+                rows={8}
+                value={importJson}
+                onChange={(e) => setImportJson(e.target.value)}
+                placeholder="Вставьте JSON сюда..."
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] p-3 text-xs font-mono text-zinc-100"
+              />
+              <button
+                type="button"
+                disabled={!importJson.trim()}
+                onClick={handleBatchImport}
+                className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+              >
+                Импортировать
+              </button>
+            </div>
+          ) : oauthWaiting ? (
+            <div className="space-y-4 py-2">
+              <div className="rounded-2xl border border-violet-500/30 bg-violet-500/[0.07] p-5 text-center space-y-3">
+                <Loader2 className="w-8 h-8 text-violet-400 animate-spin mx-auto" />
+                <div className="text-sm font-semibold text-white">
+                  Вход в {oauthWaiting.provider.name}
+                </div>
+                <p className="text-xs text-zinc-300 max-w-md mx-auto">{oauthWaiting.statusText}</p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.lessgravityDesktop) {
+                        window.lessgravityDesktop.openExternal(oauthWaiting.authUrl)
+                      } else {
+                        window.open(oauthWaiting.authUrl, "_blank")
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Открыть в браузере снова
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(oauthWaiting.authUrl)
+                      setCopiedUrl(true)
+                      setTimeout(() => setCopiedUrl(false), 1800)
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs text-zinc-200 cursor-pointer"
+                  >
+                    {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    Скопировать ссылку (для Инкогнито / другого профиля)
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3.5 space-y-2">
+                <div className="text-[11px] text-zinc-400">
+                  Если браузер на другом устройстве или порт занят — вставьте итоговый URL (или code) после входа:
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    value={manualCallbackInput}
+                    onChange={(e) => setManualCallbackInput(e.target.value)}
+                    placeholder={`http://localhost:${oauthWaiting.callbackPort}${oauthWaiting.callbackPath}?code=...`}
+                    className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    disabled={submitting || !manualCallbackInput.trim()}
+                    onClick={handleManualComplete}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Продолжить
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  window.lessgravityDesktop?.cancelOAuthHelper().catch(() => {})
+                  setOauthWaiting(null)
+                }}
+                className="text-xs text-zinc-400 hover:text-white cursor-pointer"
+              >
+                ← Выбрать другой сервис
+              </button>
+            </div>
+          ) : zcodeFlow ? (
+            <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.06] p-6 text-center space-y-4">
+              <Loader2 className="w-8 h-8 text-indigo-400 animate-spin mx-auto" />
+              <div className="text-sm font-semibold text-white">Вход в ZCode (Z.ai)</div>
+              <p className="text-xs text-zinc-300 max-w-md mx-auto">
+                Открыли страницу входа Z.ai в вашем браузере. Подтвердите вход — Lessgravity
+                автоматически получит токен, активный тариф и модели ZCode.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.lessgravityDesktop) {
+                      window.lessgravityDesktop.openExternal(zcodeFlow.authorizeUrl)
+                    } else {
+                      window.open(zcodeFlow.authorizeUrl, "_blank")
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Открыть Z.ai снова
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(zcodeFlow.authorizeUrl)
+                    setCopiedUrl(true)
+                    setTimeout(() => setCopiedUrl(false), 1800)
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs text-zinc-200 cursor-pointer"
+                >
+                  {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  Скопировать ссылку
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  deviceFlowActiveRef.current = false
+                  if (devicePollRef.current) {
+                    clearTimeout(devicePollRef.current)
+                    devicePollRef.current = null
+                  }
+                  setZcodeFlow(null)
+                }}
+                className="text-xs text-zinc-400 hover:text-white cursor-pointer"
+              >
+                ← Отменить
+              </button>
+            </div>
+          ) : deviceFlow ? (
+            <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/[0.06] p-6 text-center space-y-4">
+              <div className="text-sm font-semibold text-white">Вход в GitHub Copilot</div>
+              <p className="text-xs text-zinc-300">
+                Код уже скопирован в буфер обмена — вставьте его на открывшейся странице GitHub:
+              </p>
+              <div className="inline-flex items-center gap-3 px-5 py-3 rounded-2xl bg-black/50 border border-white/[0.12]">
+                <span className="text-2xl font-mono font-bold tracking-[0.2em] text-cyan-300">
+                  {deviceFlow.userCode}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard.writeText(deviceFlow.userCode)}
+                  className="p-1.5 rounded-lg bg-white/[0.08] text-zinc-200 cursor-pointer"
+                >
+                  <Copy className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex items-center justify-center gap-2 text-xs text-zinc-400">
+                <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+                Ждём подтверждения в браузере...
+              </div>
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.lessgravityDesktop) {
+                      window.lessgravityDesktop.openExternal(deviceFlow.verificationUri)
+                    } else {
+                      window.open(deviceFlow.verificationUri, "_blank")
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs text-zinc-200 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Открыть GitHub снова
+                </button>
+              </div>
+            </div>
+          ) : selectedProvider && selectedProvider.authKind === "api_key" ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-sm font-semibold text-white">{selectedProvider.name}</div>
+                  <div className="text-xs text-zinc-400">{selectedProvider.subtitle}</div>
+                </div>
+                {selectedProvider.keyPortalUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.lessgravityDesktop) {
+                        window.lessgravityDesktop.openExternal(selectedProvider.keyPortalUrl!)
+                      } else {
+                        window.open(selectedProvider.keyPortalUrl!, "_blank")
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-cyan-300 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Получить ключ в браузере
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs text-zinc-300 mb-1.5">Вставьте API ключ</label>
+                <input
+                  autoFocus
+                  type="password"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && apiKeyInput.trim()) handleSimpleApiKeyConnect()
+                  }}
+                  placeholder="Вставьте ключ — реальный список моделей подгрузится автоматически"
+                  className="w-full rounded-xl bg-[#090a10] border border-white/[0.12] px-3.5 py-2.5 text-sm font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                >
+                  {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  Дополнительно (свой Base URL, название, прокси)
+                </button>
+                {showAdvanced && (
+                  <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-[#0b0c12] border border-white/[0.07]">
+                    <input
+                      value={labelInput}
+                      onChange={(e) => setLabelInput(e.target.value)}
+                      placeholder={`Название (по умолч. ${selectedProvider.name})`}
+                      className="rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
+                    />
+                    <input
+                      value={baseUrlInput}
+                      onChange={(e) => setBaseUrlInput(e.target.value)}
+                      placeholder={selectedProvider.defaultBaseUrl || "https://..."}
+                      className="rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100"
+                    />
+                    <select
+                      value={loginRouteChoice}
+                      onChange={(e) => handleChangeLoginRoute(e.target.value)}
+                      className="sm:col-span-2 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
+                    >
+                      <option value="auto">По умолчанию (Auto Canary)</option>
+                      <option value="direct">Нет (напрямую без прокси)</option>
+                      {countryOptions.map(([code, cnt]) => (
+                        <option key={code} value={`country:${code}`}>
+                          Страна: {code} ({cnt} узл.)
+                        </option>
+                      ))}
+                      {proxies.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          [{p.protocol}] {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedProvider(null)}
+                  className="text-xs text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  ← Назад
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting || !apiKeyInput.trim()}
+                  onClick={handleSimpleApiKeyConnect}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+                >
+                  {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Подключить и загрузить модели
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              <div>
+                <div className="text-xs font-semibold text-zinc-300 mb-2.5 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-cyan-400" />
+                  Подписки — вход в 1 клик через ваш браузер
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {PROVIDER_CARDS.filter((c) => c.category === "subscription").map((card) => (
+                    <div
+                      key={card.id}
+                      className={`rounded-2xl border bg-gradient-to-br p-3.5 flex flex-col justify-between gap-2.5 ${card.accent}`}
+                    >
+                      <div>
+                        <div className="text-sm font-semibold text-white">{card.name}</div>
+                        <div className="text-[11px] text-zinc-400 mt-0.5">{card.subtitle}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedProvider(card)
+                            startBrowserSignIn(card, "system_browser")
+                          }}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" /> Авторизоваться
+                        </button>
+                        {card.id === "gemini" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedProvider({ ...card, authKind: "api_key" })
+                              setBaseUrlInput("https://generativelanguage.googleapis.com")
+                            }}
+                            className="px-2.5 py-2 rounded-xl bg-black/30 hover:bg-black/50 text-[11px] text-zinc-200 cursor-pointer"
+                            title="Подключить через API-ключ AI Studio"
+                          >
+                            Ключ
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {window.lessgravityDesktop && (
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvanced((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                    >
+                      {showAdvanced ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                      Браузер без VPN? Настроить прокси для окна входа / обмена токена
+                    </button>
+                    {showAdvanced && (
+                      <div className="mt-2 p-3 rounded-xl bg-[#0b0c12] border border-white/[0.08] space-y-2">
+                        <input
+                          value={localOAuthProxy}
+                          onChange={(e) => setLocalOAuthProxy(e.target.value)}
+                          placeholder="socks5://127.0.0.1:1080 (для локального прокси-окна браузера)"
+                          className="w-full rounded-lg bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                        />
+                        <div className="flex flex-wrap gap-1.5">
+                          {PROVIDER_CARDS.filter((c) => c.authKind === "browser_oauth").map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedProvider(c)
+                                startBrowserSignIn(c, "isolated_proxy")
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-[11px] text-cyan-200 cursor-pointer"
+                            >
+                              Прокси-окно: {c.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-zinc-300 mb-2.5 flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-violet-400" />
+                  API-ключи и релеи (GLM, OpenAI, Anthropic, DeepSeek, OpenRouter, Grok, Kimi…)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {PROVIDER_CARDS.filter((c) => c.category !== "subscription").map((card) => (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedProvider(card)
+                        setBaseUrlInput(card.defaultBaseUrl || "")
+                      }}
+                      className="text-left rounded-xl border border-white/[0.08] bg-[#0b0c12] hover:border-violet-500/45 p-3 transition cursor-pointer"
+                    >
+                      <div className="text-xs font-semibold text-zinc-100">{card.name}</div>
+                      <div className="text-[10px] text-zinc-500 mt-0.5 truncate">{card.subtitle}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom bar: Country / Direct proxy selection before signing in */}
+        {modalTab === "quick" && !oauthWaiting && !deviceFlow && !zcodeFlow && (
+          <div className="px-5 py-3 border-t border-white/[0.08] bg-[#0d0e17] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-zinc-300">
+              <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span>Страна / прокси для входа:</span>
+            </div>
+            <select
+              value={loginRouteChoice}
+              onChange={(e) => handleChangeLoginRoute(e.target.value)}
+              className="rounded-xl bg-[#090a10] border border-white/[0.12] hover:border-cyan-500/45 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-violet-500 min-w-[230px] max-w-full cursor-pointer"
+            >
+              <option value="auto">По умолчанию: общий пул (fallback по стране)</option>
+              <option value="direct">Нет (напрямую без прокси)</option>
+              {countryOptions.length > 0 && (
+                <optgroup label="Страна прокси">
+                  {countryOptions.map(([code, cnt]) => (
+                    <option key={code} value={`country:${code}`}>
+                      Страна: {code} ({cnt} узл.)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {proxies.length > 0 && (
+                <optgroup label="Конкретный прокси">
+                  {proxies.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      [{p.protocol}] {p.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
