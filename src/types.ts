@@ -289,6 +289,17 @@ export interface SanitizedAccount {
     subscriptionName?: string
     groups?: QuotaGroup[]
     billing?: AccountBillingState
+    credits?: {
+      unit: string
+      limit: number
+      remaining: number
+      used: number
+      unlimited: boolean
+      resetAt?: string | null
+    }
+    perModel?: Record<string, { remainingPct?: number; cooldownUntil?: string | null; lastError?: string }>
+    modelBilling?: Record<string, { premium: boolean; multiplier: number }>
+    modelDisplayNames?: Record<string, string>
     lastCheckedAt?: string | null
     source?: "live_api" | "estimated" | "manual"
   }

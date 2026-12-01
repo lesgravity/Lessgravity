@@ -209,7 +209,8 @@ export function SessionsSidebar({
               ) {
                 return null
               }
-              const collapsed = Boolean(collapsedProjects[proj.id])
+              // Projects are collapsed by default (undefined = collapsed); only an explicit false expands.
+              const collapsed = collapsedProjects[proj.id] !== false
               const shortPath = proj.rootPath
                 ? proj.rootPath.split(/[\\/]/).filter(Boolean).slice(-2).join("/")
                 : ""

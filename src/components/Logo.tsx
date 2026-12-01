@@ -247,12 +247,20 @@ export function AccountQuotaGroupsView({
                       <span className="text-[11px] font-mono font-medium text-zinc-200">∞</span>
                     ) : typeof win.limit === "number" && win.limit > 0 ? (
                       <div className="text-right">
-                        <div className="text-[11px] font-mono font-medium text-zinc-100 leading-tight">
-                          {Math.round(win.used ?? Math.max(0, win.limit - (win.remaining ?? win.limit)))} / {Math.round(win.limit)}
+                        <div
+                          className={`text-[11px] font-mono font-medium leading-tight ${
+                            (win.remaining ?? 0) <= 0 ? "text-rose-300" : "text-zinc-100"
+                          }`}
+                          title={`Израсходовано ${Math.round(win.used ?? 0)} из ${Math.round(win.limit)}`}
+                        >
+                          {(win.remaining ?? 0) <= 0 ? "0" : Math.round(win.remaining ?? 0)} / {Math.round(win.limit)}
                           {win.unit ? ` ${win.unit === "AI credits" ? "кред." : win.unit}` : ""}
+                          <span className="text-zinc-500"> ост.</span>
                         </div>
                         <div className="text-[9px] font-mono text-zinc-500 leading-tight">
-                          ост. {Math.round(win.remainingPct)}%
+                          {(win.remaining ?? 0) <= 0
+                            ? "кредиты исчерпаны"
+                            : `использовано ${Math.round(win.used ?? 0)} · ${Math.round(win.remainingPct)}%`}
                         </div>
                       </div>
                     ) : (

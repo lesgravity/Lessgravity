@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import {
+  Activity,
   ArrowDown,
   Bot,
   Check,
@@ -33,6 +34,7 @@ import { PlanTrackerWidget } from "./workspace/PlanTrackerWidget"
 import { PromptComposer } from "./workspace/PromptComposer"
 import { SandboxInspector } from "./workspace/SandboxInspector"
 import { SessionsSidebar } from "./workspace/SessionsSidebar"
+import { SessionResourcesModal } from "./workspace/SessionResourcesModal"
 import {
   EFFORT_META,
   exportSessionToMarkdown,
@@ -42,8 +44,10 @@ import {
   resolveEffectiveEffort,
   SAMPLE_PROMPTS,
   SLASH_COMMANDS,
+  formatTokenCount,
   type ComposerPicker,
   type SandboxFileItem,
+  type SessionContextStatus,
 } from "./workspace/workspace-utils"
 import type {
   AgentProject,
@@ -82,6 +86,7 @@ export function WorkspaceView({
     project: AgentProject | null
   }>({ open: false, project: null })
   const [settingsSession, setSettingsSession] = useState<AgentSession | null>(null)
+  const [resourcesOpen, setResourcesOpen] = useState(false)
   const [activeTempDir, setActiveTempDir] = useState<{
     path: string
     location: "pc_appdata" | "server_appdata"
@@ -96,6 +101,7 @@ export function WorkspaceView({
   const streamRafRef = useRef<number | null>(null)
   const sessionsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const sandboxRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [models, setModels] = useState<UnifiedModel[]>([])
   const [selectedModel, setSelectedModel] = useState("auto")
   const [selectedEffort, setSelectedEffort] = useState<EffortLevel>(() => {
@@ -139,6 +145,8 @@ export function WorkspaceView({
   const [actionBusyId, setActionBusyId] = useState<string | null>(null)
 
   const [sandboxFiles, setSandboxFiles] = useState<SandboxFileItem[]>([])
+  const [contextStatus, setContextStatus] = useState<SessionContextStatus | null>(null)
+  const [compacting, setCompacting] = useState(false)
   const [syncingFollowg, setSyncingFollowg] = useState(false)
   const [editableDraft, setEditableDraft] = useState<string | null>(null)
   const [savingDraft, setSavingDraft] = useState(false)
@@ -259,10 +267,12 @@ export function WorkspaceView({
         messages: SessionMessage[]
         pendingApprovals: PcApproval[]
         tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
+        context?: SessionContextStatus
       }>(`/api/sessions/${sessionId}`),
       client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`),
     ])
     setMessages(detail.messages || [])
+    setContextStatus(detail.context || null)
     setActiveTempDir(detail.tempDir || null)
     const loadedPlan = detail.session.metadata?.plan
     setActivePlan(
@@ -346,9 +356,11 @@ export function WorkspaceView({
       setLiveStage(null)
       setActivePlan(null)
       setPreviewFile(null)
+      setContextStatus(null)
       loadSessionDetails(activeSessionId).catch(() => {})
     } else {
       setActivePlan(null)
+      setContextStatus(null)
     }
   }, [activeSessionId])
 
@@ -405,6 +417,9 @@ export function WorkspaceView({
           delete next[tcId]
           return next
         })
+      } else if (event.type === "session.context" && event.sessionId === activeSessionId) {
+        const nextContext = event.payload?.context as SessionContextStatus | undefined
+        if (nextContext) setContextStatus(nextContext)
       } else if (event.type === "session.plan" && event.sessionId === activeSessionId) {
         const nextPlan = event.payload?.plan as SessionPlan | undefined
         if (nextPlan && Array.isArray(nextPlan.steps) && nextPlan.steps.length > 0) {
@@ -560,11 +575,30 @@ export function WorkspaceView({
     if (payload.id) {
       await client.patch(`/api/projects/${payload.id}`, payload)
       toast.success(`Проект «${payload.name}» обновлён`)
-    } else {
-      await client.post("/api/projects", payload)
-      toast.success(`Проект «${payload.name}» создан`)
+      await loadSessionsAndModels()
+      return
     }
+
+    const created = await client.post<{ project: AgentProject }>("/api/projects", payload)
+    toast.success(`Проект «${payload.name}» создан`)
     await loadSessionsAndModels()
+
+    // Auto-create the first session so a freshly created project opens straight into a ready chat.
+    try {
+      const res = await client.post<{ session: AgentSession }>("/api/sessions", {
+        projectId: created.project.id,
+        model: payload.defaultModel || selectedModel,
+        runtime: selectedRuntime,
+        permissionMode: payload.defaultPermissionMode || permissionMode,
+        workingDir: payload.rootPath || undefined,
+      })
+      setSessions((prev) => [res.session, ...prev.filter((s) => s.id !== res.session.id)])
+      setCollapsedProjects((prev) => ({ ...prev, [created.project.id]: false }))
+      setActiveSessionId(res.session.id)
+      setMessages([])
+    } catch (err) {
+      toast.error(err, "Проект создан, но первую сессию создать не удалось")
+    }
   }
 
   async function handleDeleteProject(id: string) {
@@ -635,9 +669,7 @@ export function WorkspaceView({
     } else if (cmd === "/stop") {
       await handleStop()
     } else if (cmd === "/compact") {
-      await sendPromptText(
-        "Сделай краткое структурированное резюме текущего состояния задачи: что уже сделано, какие файлы изменены и что осталось выполнить."
-      )
+      await handleCompactContext()
     }
   }
 
@@ -737,12 +769,61 @@ export function WorkspaceView({
 
   async function handleStop() {
     if (!activeSessionId) return
+    const sid = activeSessionId
+    // Optimistic UI: the run must feel stopped immediately — clear streaming buffers/stage and
+    // drop the "running" status locally instead of waiting for the engine round-trip.
+    resetStreamingBuffers()
+    setStreamingThinking("")
+    setActiveTools({})
+    setLiveStage(null)
+    setSending(false)
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === sid && (s.status === "running" || s.status === "awaiting_pc_approval")
+          ? { ...s, status: "idle" as AgentSession["status"] }
+          : s
+      )
+    )
     try {
-      await client.post(`/api/sessions/${activeSessionId}/stop`)
-      toast.info("Выполнение агента остановлено")
+      const res = await client.post<{ stopped: boolean }>(`/api/sessions/${sid}/stop`)
+      toast.info(res?.stopped ? "Выполнение агента остановлено" : "Сессия освобождена")
       await loadSessionsAndModels()
+      // Watchdog: if the run is still alive a few seconds later (stuck tool / lost abort),
+      // send one more stop so the session can never stay "running" forever.
+      if (stopWatchdogRef.current) clearTimeout(stopWatchdogRef.current)
+      stopWatchdogRef.current = setTimeout(() => {
+        stopWatchdogRef.current = null
+        client.post(`/api/sessions/${sid}/stop`).catch(() => {})
+        loadSessionsAndModels().catch(() => {})
+      }, 5000)
     } catch (err) {
       toast.error(err, "Не удалось остановить агента")
+      loadSessionsAndModels().catch(() => {})
+    }
+  }
+
+  async function handleCompactContext() {
+    if (!activeSessionId || compacting) return
+    setCompacting(true)
+    try {
+      const res = await client.post<{
+        ok: boolean
+        context: SessionContextStatus
+        compaction?: { tokensBefore: number; tokensAfter: number; coveredMessages: number }
+      }>(`/api/sessions/${activeSessionId}/context/compact`, { mode: "manual" })
+      if (res?.context) setContextStatus(res.context)
+      const c = res?.compaction
+      toast.success(
+        c
+          ? `Контекст сжат: ${c.coveredMessages} сообщений → сводка (${formatTokenCount(c.tokensBefore)} → ${formatTokenCount(
+              c.tokensAfter
+            )} токенов)`
+          : "Контекст сжат"
+      )
+    } catch (err) {
+      toast.error(err, "Не удалось сжать контекст")
+    } finally {
+      setCompacting(false)
     }
   }
 
@@ -1002,11 +1083,11 @@ export function WorkspaceView({
     if (!activeSessionId) return
     try {
       await client.del(`/api/sessions/${activeSessionId}/files?path=${encodeURIComponent(path)}`)
-      if (previewFile?.path === path) {
+      if (previewFile?.path === path || previewFile?.path?.startsWith(`${path}/`)) {
         setPreviewFile(null)
         setEditableDraft(null)
       }
-      toast.success(`Файл удалён: ${path}`)
+      toast.success(`Удалено: ${path}`)
       await refreshSandboxFiles(activeSessionId)
     } catch (err) {
       toast.error(err, `Не удалось удалить ${path}`)
@@ -1106,7 +1187,8 @@ export function WorkspaceView({
             onSessionSearchChange={setSessionSearch}
             onSessionSortChange={setSessionSort}
             onToggleProjectCollapse={(id) =>
-              setCollapsedProjects((prev) => ({ ...prev, [id]: !prev[id] }))
+              // undefined = default collapsed, so the first click must expand
+              setCollapsedProjects((prev) => ({ ...prev, [id]: prev[id] === false }))
             }
             onOpenProjectModal={(project) => setProjectModalState({ open: true, project })}
             onCreateSession={(projectId) => {
@@ -1212,16 +1294,19 @@ export function WorkspaceView({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {sessionTotals.tokens > 0 && (
-              <span
-                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-white/[0.04] border border-white/[0.07] font-mono text-[10px] text-zinc-400"
-                title="Суммарные токены и оценочная стоимость этой сессии"
+            {activeSession && (
+              <button
+                type="button"
+                onClick={() => setResourcesOpen(true)}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.09] hover:border-violet-500/40 font-mono text-[10px] text-zinc-300 transition cursor-pointer"
+                title="Потраченные ресурсы сессии: токены, стоимость, модели, инструменты"
               >
+                <Activity className="w-3 h-3 text-violet-300" />
                 <span>{formatTokens(sessionTotals.tokens)} tok</span>
                 {sessionTotals.costUsd > 0 && (
                   <span className="text-emerald-300">{formatUsd(sessionTotals.costUsd)}</span>
                 )}
-              </span>
+              </button>
             )}
             {activeSession && messages.length > 0 && (
               <button
@@ -1515,7 +1600,7 @@ export function WorkspaceView({
           </div>
         </div>
 
-        {/* Scroll to bottom floating pill */}
+        {/* Scroll-to-agent pill — pinned to the TOP edge of the chat area (follow-scroll status) */}
         {showScrollBottom && (
           <button
             type="button"
@@ -1527,11 +1612,12 @@ export function WorkspaceView({
                 behavior: "smooth",
               })
             }}
-            className="absolute right-6 bottom-44 z-20 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-white/[0.14] bg-[#151727]/95 hover:bg-[#1e2138] shadow-lg shadow-black/60 text-xs text-zinc-200 cursor-pointer transition"
-            title="К последнему сообщению"
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/40 bg-[#151727]/95 backdrop-blur-md hover:bg-[#1e2138] shadow-lg shadow-black/60 text-[11px] font-medium text-zinc-200 cursor-pointer transition"
+            title="Вы отстали от агента — прокрутить к последнему сообщению"
           >
             <ArrowDown className="w-3.5 h-3.5 text-violet-400" />
-            Вниз
+            К агенту
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
           </button>
         )}
 
@@ -1568,6 +1654,13 @@ export function WorkspaceView({
           enhancing={enhancing}
           canUndoEnhance={undoEnhancePrompt !== null}
           activeSessionStatus={activeSession?.status}
+          canStop={
+            activeSession?.status === "running" ||
+            activeSession?.status === "awaiting_pc_approval" ||
+            sending ||
+            liveStage !== null ||
+            streamingText.length > 0
+          }
           pendingAttachments={pendingAttachments}
           userPromptHistory={userPromptHistory}
           historyCursor={historyCursor}
@@ -1612,6 +1705,11 @@ export function WorkspaceView({
           }}
           onSend={() => {
             handleSend().catch(() => {})
+          }}
+          context={contextStatus}
+          compacting={compacting}
+          onCompactContext={() => {
+            handleCompactContext().catch(() => {})
           }}
         />
       </div>
@@ -1666,6 +1764,18 @@ export function WorkspaceView({
           onClose={() => setProjectModalState({ open: false, project: null })}
           onSave={handleSaveProject}
           onDelete={handleDeleteProject}
+        />
+      )}
+
+      {resourcesOpen && activeSession && (
+        <SessionResourcesModal
+          client={client}
+          sessionId={activeSession.id}
+          sessionTitle={activeSession.title}
+          fallbackTokens={sessionTotals.tokens}
+          fallbackCostUsd={sessionTotals.costUsd}
+          context={contextStatus}
+          onClose={() => setResourcesOpen(false)}
         />
       )}
 

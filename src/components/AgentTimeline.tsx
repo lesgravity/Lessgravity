@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { DiffLines } from "./workspace/CodeView"
 import {
   AlertTriangle,
   Brain,
@@ -171,6 +172,33 @@ function prettyJson(raw: string): string {
   } catch {
     return raw
   }
+}
+
+/**
+ * Extracts old/new file content from a file-modifying tool call so the timeline can render
+ * a highlighted line diff (instead of dumping raw JSON args).
+ */
+function extractStepDiff(
+  argsRaw: string,
+  toolName: string
+): { path: string; old: string; new: string } | null {
+  const name = (toolName || "").toLowerCase()
+  const isFileWrite = /write_file|edit_file|temp_write|write_temp|apply_patch|str_replace|replace_in_file/.test(name)
+  if (!isFileWrite) return null
+  const args = safeParseJson(argsRaw)
+  if (!args) return null
+  const pick = (...keys: string[]): string => {
+    for (const key of keys) {
+      const value = args[key]
+      if (typeof value === "string") return value
+    }
+    return ""
+  }
+  const path = pick("path", "file_path", "filename", "file", "target")
+  const oldText = pick("old_string", "oldText", "old_text", "old", "search", "before")
+  const newText = pick("new_string", "newText", "new_text", "new", "replace", "content", "text", "body")
+  if (!oldText && !newText) return null
+  return { path, old: oldText, new: newText || "" }
 }
 
 function formatDurationMs(ms: number): string {
@@ -1238,6 +1266,7 @@ export function AgentTurnCard({
               ) : (
                 turn.steps.map((step) => {
                   const stepOpen = Boolean(expandedSteps[step.id])
+                  const stepDiff = stepOpen && step.kind === "tool" ? extractStepDiff(step.argsRaw, step.toolName) : null
 
                   if (step.kind === "thinking") {
                     return (
@@ -1366,6 +1395,21 @@ export function AgentTurnCard({
 
                       {stepOpen && (
                         <div className="border-t border-white/[0.06] bg-[#080910] px-3 py-2 space-y-2 text-[11px] font-mono">
+                          {stepDiff && (
+                            <div className="font-sans">
+                              {stepDiff.path && (
+                                <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1 font-mono">
+                                  Изменения · {stepDiff.path}
+                                </div>
+                              )}
+                              <DiffLines
+                                oldText={stepDiff.old}
+                                newText={stepDiff.new}
+                                path={stepDiff.path}
+                                maxHeight={380}
+                              />
+                            </div>
+                          )}
                           <div>
                             <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
                               Параметры ({step.toolName})

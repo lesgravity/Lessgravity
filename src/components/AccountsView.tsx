@@ -39,7 +39,12 @@ import {
   parseProxyRouteValue,
   ProxyRouteSelect,
 } from "./accounts/ProxyRouteSelect"
-import { countUniqueBaseModels, PROVIDER_CARDS, type ProviderCardDef } from "./accounts/provider-cards"
+import {
+  countUniqueBaseModels,
+  countUsableModels,
+  PROVIDER_CARDS,
+  type ProviderCardDef,
+} from "./accounts/provider-cards"
 
 export function AccountsView({
   client,
@@ -148,7 +153,7 @@ export function AccountsView({
           : ""
       if (res.ok) {
         toast.success(
-          `Обновлено${res.account?.subscriptionName && !isApiKeyAccount(res.account) ? ` (${res.account.subscriptionName})` : ""}${balanceHint}. Моделей: ${countUniqueBaseModels(res.discoveredModels || [])}`
+          `Обновлено${res.account?.subscriptionName && !isApiKeyAccount(res.account) ? ` (${res.account.subscriptionName})` : ""}${balanceHint}. Доступно моделей: ${res.account ? countUsableModels(res.account) : countUniqueBaseModels(res.discoveredModels || [])} из ${countUniqueBaseModels(res.discoveredModels || [])}`
         )
       } else {
         toast.error(res.error || `HTTP ${res.statusCode}`, "Ошибка обновления аккаунта")
@@ -538,7 +543,16 @@ export function AccountsView({
                         </div>
                         <div className="flex items-center gap-2 text-[10px] text-zinc-500 font-mono truncate mt-0.5">
                           <span className="truncate">{acc.email || acc.credentialSummary.secretHint}</span>
-                          <span className="text-emerald-400/80 shrink-0">{countUniqueBaseModels(acc.models)} мод.</span>
+                          <span
+                            className={`shrink-0 ${countUsableModels(acc) === 0 && acc.models.length > 0 ? "text-rose-400/80" : "text-emerald-400/80"}`}
+                            title={`Реально доступно ${countUsableModels(acc)} из ${countUniqueBaseModels(acc.models)} моделей (учитываются отказы провайдера и остаток кредитов)`}
+                          >
+                            {countUsableModels(acc)}
+                            {countUsableModels(acc) !== countUniqueBaseModels(acc.models)
+                              ? ` / ${countUniqueBaseModels(acc.models)}`
+                              : ""}{" "}
+                            мод.
+                          </span>
                         </div>
                       </td>
 
@@ -741,8 +755,17 @@ export function AccountsView({
                           <span className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400">
                             {acc.isShared ? "Общий пул" : "Личный"}
                           </span>
-                          <span className="text-[10px] text-emerald-300 font-mono">
-                            {countUniqueBaseModels(acc.models)} мод.
+                          <span
+                            className={`text-[10px] font-mono ${
+                              countUsableModels(acc) === 0 && acc.models.length > 0 ? "text-rose-300" : "text-emerald-300"
+                            }`}
+                            title={`Реально доступно ${countUsableModels(acc)} из ${countUniqueBaseModels(acc.models)} моделей`}
+                          >
+                            {countUsableModels(acc)}
+                            {countUsableModels(acc) !== countUniqueBaseModels(acc.models)
+                              ? ` / ${countUniqueBaseModels(acc.models)}`
+                              : ""}{" "}
+                            мод.
                           </span>
                         </div>
 
@@ -759,11 +782,38 @@ export function AccountsView({
                           )}
                         </div>
 
-                        {acc.lastError && (
-                          <div className="mt-2.5 rounded-lg bg-rose-500/10 border border-rose-500/25 px-2.5 py-1.5 text-[11px] text-rose-200 truncate">
-                            {acc.lastError}
-                          </div>
-                        )}
+                        {acc.lastError && (() => {
+                          const appeal = /https:\/\/forms\.gle\/[A-Za-z0-9_-]+/.exec(acc.lastError)?.[0] || null
+                          const isBan = /TOS_VIOLATION|нарушение условий/i.test(acc.lastError)
+                          const text = appeal ? acc.lastError.replace(appeal, "").replace(/\|\s*$/, "").trim() : acc.lastError
+                          return (
+                            <div
+                              className={`mt-2.5 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                                isBan
+                                  ? "bg-rose-500/10 border-rose-500/30 text-rose-100"
+                                  : "bg-rose-500/10 border-rose-500/25 text-rose-200"
+                              }`}
+                            >
+                              <div className={isBan ? "" : "truncate"} title={acc.lastError}>
+                                {text}
+                              </div>
+                              {appeal && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    const open = window.lessgravityDesktop?.openExternal
+                                    if (open) open(appeal).catch(() => {})
+                                    else window.open(appeal, "_blank")
+                                  }}
+                                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-white underline decoration-rose-300/60 hover:text-rose-100 cursor-pointer"
+                                >
+                                  Подать апелляцию в Google →
+                                </button>
+                              )}
+                            </div>
+                          )
+                        })()}
 
                         {acc.proxyMode === "pool" && acc.proxyId && (
                           <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-violet-500/25 bg-violet-500/[0.08] px-2.5 py-1 text-[10px] text-violet-200">

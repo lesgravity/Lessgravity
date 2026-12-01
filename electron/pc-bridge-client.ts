@@ -1,4 +1,4 @@
-import { exec } from "node:child_process"
+import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   closeSync,
@@ -14,10 +14,7 @@ import {
 } from "node:fs"
 import os from "node:os"
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
-import { promisify } from "node:util"
 import WebSocket from "ws"
-
-const execAsync = promisify(exec)
 
 function computePcLineDiff(
   before: string | null,
@@ -213,6 +210,8 @@ export class PcBridgeClient {
   private connected = false
   private lastConnectedAt: string | null = null
   private lastError: string | null = null
+  /** requestId -> kill handle of a currently running local command, so the engine can cancel it on Stop */
+  private readonly runningCommands = new Map<string, { kill: (sig?: NodeJS.Signals) => void }>()
 
   constructor(
     private readonly appDataDir: string,
@@ -370,6 +369,11 @@ export class PcBridgeClient {
       args?: Record<string, unknown>
     }
 
+    if (msg.type === "cancel_tool" && msg.requestId) {
+      this.cancelRunningTool(String(msg.requestId))
+      return
+    }
+
     if (msg.type !== "execute_tool" || !msg.requestId || !msg.toolName) return
     // Safety invariant: refuse any execution request without a verified approvalId from the server
     if (!msg.approvalId) {
@@ -378,11 +382,131 @@ export class PcBridgeClient {
     }
 
     try {
-      const output = await this.executeApprovedTool(msg.toolName, msg.args || {})
+      const output = await this.executeApprovedTool(msg.toolName, msg.args || {}, msg.requestId)
       this.sendResult(msg.requestId, true, output)
     } catch (err) {
       this.sendResult(msg.requestId, false, null, err instanceof Error ? err.message : String(err))
     }
+  }
+
+  /** Kills a locally running command (called when the user presses "Остановить" in the app). */
+  private cancelRunningTool(requestId: string): void {
+    const running = this.runningCommands.get(requestId)
+    if (!running) return
+    try {
+      running.kill()
+    } catch {
+      // already exited
+    }
+    this.runningCommands.delete(requestId)
+  }
+
+  /**
+   * Runs a local shell command that can be killed on demand (Stop) and ALWAYS resolves —
+   * even if it spawns long-lived children (dev servers, watchers) that would otherwise keep
+   * the stdio pipes open and hang the agent forever.
+   */
+  private runLocalCommand(
+    requestId: string,
+    command: string,
+    cwd: string,
+    timeoutMs: number
+  ): Promise<{
+    cwd: string
+    command: string
+    exitCode: number
+    stdout: string
+    stderr: string
+    timedOut: boolean
+    cancelled?: boolean
+  }> {
+    const isWin = process.platform === "win32"
+    const shell = isWin ? process.env.ComSpec || "cmd.exe" : "/bin/bash"
+    const shellArgs = isWin ? ["/d", "/s", "/c", command] : ["-lc", command]
+
+    return new Promise((resolvePromise) => {
+      let settled = false
+      let stdout = ""
+      let stderr = ""
+      let stopReason: "timeout" | "cancel" | null = null
+      let killTimer: ReturnType<typeof setTimeout> | null = null
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null
+
+      const child = spawn(shell, shellArgs, {
+        cwd,
+        detached: !isWin,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, TERM: "dumb" },
+      })
+
+      const killTree = (sig: NodeJS.Signals) => {
+        try {
+          if (!isWin && typeof child.pid === "number") process.kill(-child.pid, sig)
+          else child.kill(sig)
+        } catch {
+          try {
+            child.kill(sig)
+          } catch {
+            // already gone
+          }
+        }
+      }
+
+      const append = (prev: string, chunk: Buffer, cap: number): string =>
+        prev.length >= cap ? prev : prev + chunk.toString("utf8").slice(0, cap - prev.length)
+
+      const finish = (exitCode: number) => {
+        if (settled) return
+        settled = true
+        if (killTimer) clearTimeout(killTimer)
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+        if (requestId) this.runningCommands.delete(requestId)
+        resolvePromise({
+          cwd,
+          command,
+          exitCode: stopReason === "timeout" ? 124 : stopReason === "cancel" ? 130 : exitCode,
+          stdout: stdout.slice(0, 64_000),
+          stderr: (
+            stderr +
+            (stopReason === "cancel"
+              ? "\n[command stopped by user]"
+              : stopReason === "timeout"
+                ? `\n[command timed out after ${Math.round(timeoutMs / 1000)}s]`
+                : "")
+          ).slice(0, 32_000),
+          timedOut: stopReason === "timeout",
+          ...(stopReason === "cancel" ? { cancelled: true } : {}),
+        })
+      }
+
+      const stop = (reason: "timeout" | "cancel") => {
+        if (settled || stopReason) return
+        stopReason = reason
+        killTree("SIGTERM")
+        killTimer = setTimeout(
+          () => {
+            killTree("SIGKILL")
+            finish(reason === "timeout" ? 124 : 130)
+          },
+          reason === "cancel" ? 300 : 1500
+        )
+      }
+
+      child.stdout?.on("data", (d: Buffer) => {
+        stdout = append(stdout, d, 96_000)
+      })
+      child.stderr?.on("data", (d: Buffer) => {
+        stderr = append(stderr, d, 48_000)
+      })
+      child.on("error", (err) => {
+        stderr = `${stderr}${stderr ? "\n" : ""}spawn error: ${err.message}`
+        finish(1)
+      })
+      child.on("close", (code) => finish(typeof code === "number" ? code : 1))
+
+      if (requestId) this.runningCommands.set(requestId, { kill: () => stop("cancel") })
+      timeoutTimer = setTimeout(() => stop("timeout"), timeoutMs)
+    })
   }
 
   private sendResult(requestId: string, ok: boolean, data: unknown, error?: string): void {
@@ -400,7 +524,8 @@ export class PcBridgeClient {
 
   private async executeApprovedTool(
     toolName: string,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    requestId = ""
   ): Promise<unknown> {
     switch (toolName) {
       case "pc_list_dir": {
@@ -430,18 +555,7 @@ export class PcBridgeClient {
         const command = String(args.command || "")
         const cwd = args.cwd ? resolve(String(args.cwd)) : os.homedir()
         const timeoutMs = Math.min(120_000, Number(args.timeoutMs || 30_000))
-        const { stdout, stderr } = await execAsync(command, {
-          cwd,
-          timeout: timeoutMs,
-          maxBuffer: 1024 * 1024,
-        })
-        return {
-          cwd,
-          command,
-          exitCode: 0,
-          stdout: stdout.slice(0, 64_000),
-          stderr: stderr.slice(0, 32_000),
-        }
+        return await this.runLocalCommand(requestId, command, cwd, timeoutMs)
       }
 
       case "pc_http_probe": {

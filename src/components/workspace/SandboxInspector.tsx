@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react"
 import { formatAttachmentSize, type SandboxFileItem } from "./workspace-utils"
+import { CodeLines } from "./CodeView"
 
 interface TreeNode {
   name: string
@@ -245,36 +246,59 @@ export function SandboxInspector({
         const isTemp = node.path === "temp"
         return (
           <div key={node.path}>
-            <button
-              type="button"
-              onClick={() => toggleDir(node.path)}
+            <div
               style={{ paddingLeft: indentPx }}
-              className="w-full group flex items-center gap-1.5 pr-2 py-1 rounded-md hover:bg-white/[0.06] text-left transition cursor-pointer"
+              className="w-full group flex items-center gap-1.5 pr-2 py-1 rounded-md hover:bg-white/[0.06] transition"
               title={node.path}
             >
-              {isOpen ? (
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-              )}
-              {isOpen ? (
-                <FolderOpen
-                  className={`w-3.5 h-3.5 shrink-0 ${isTemp ? "text-violet-400" : "text-amber-400/85"}`}
-                />
-              ) : (
-                <Folder
-                  className={`w-3.5 h-3.5 shrink-0 ${isTemp ? "text-violet-400" : "text-amber-400/85"}`}
-                />
-              )}
-              <span className="text-[12px] text-zinc-200 truncate flex-1 font-medium">
-                {node.name}
-              </span>
+              <button
+                type="button"
+                onClick={() => toggleDir(node.path)}
+                className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+              >
+                {isOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                )}
+                {isOpen ? (
+                  <FolderOpen
+                    className={`w-3.5 h-3.5 shrink-0 ${isTemp ? "text-violet-400" : "text-amber-400/85"}`}
+                  />
+                ) : (
+                  <Folder
+                    className={`w-3.5 h-3.5 shrink-0 ${isTemp ? "text-violet-400" : "text-amber-400/85"}`}
+                  />
+                )}
+                <span className="text-[12px] text-zinc-200 truncate flex-1 font-medium">
+                  {node.name}
+                </span>
+              </button>
               {node.children.length > 0 && (
                 <span className="text-[10px] text-zinc-600 group-hover:text-zinc-400 tabular-nums shrink-0">
                   {node.children.length}
                 </span>
               )}
-            </button>
+              {!isTemp && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ok = window.confirm(
+                      `Удалить папку «${node.path}» со всем содержимым?${
+                        node.children.some((c) => c.type === "file" && c.tracked)
+                          ? "\nОтслеживаемые файлы будут удалены и с ПК."
+                          : ""
+                      }`
+                    )
+                    if (ok) onDeleteFile(node.path)
+                  }}
+                  className="hidden group-hover:inline-flex p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+                  title="Удалить папку со всем содержимым"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+            </div>
             {isOpen && (
               <div className="relative">
                 {/* Subtle vertical tree indent guide */}
@@ -461,7 +485,7 @@ export function SandboxInspector({
 
           {/* File Preview / .followg & .ignoreg Inline Editor */}
           {previewFile && (
-            <div className="h-1/2 border-t border-white/[0.08] bg-[#08090e] flex flex-col">
+            <div className="h-1/2 min-h-[120px] border-t border-white/[0.08] bg-[#08090e] flex flex-col">
               <div className="px-3 py-1.5 border-b border-white/[0.06] flex items-center justify-between gap-2 text-[11px] font-mono text-violet-300">
                 <span className="truncate" title={previewFile.path}>
                   {previewFile.path}
@@ -507,9 +531,14 @@ export function SandboxInspector({
                   }
                 />
               ) : (
-                <pre className="flex-1 overflow-auto p-3 text-[11px] font-mono text-zinc-200 whitespace-pre-wrap">
-                  {previewFile.content}
-                </pre>
+                <div className="flex-1 min-h-0 overflow-hidden">
+                  <CodeLines
+                    code={previewFile.content}
+                    path={previewFile.path}
+                    fill
+                    emptyLabel="Файл пуст"
+                  />
+                </div>
               )}
             </div>
           )}

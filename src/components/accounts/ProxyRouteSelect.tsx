@@ -79,16 +79,18 @@ export function ProxyRouteSelect({
     >
       <optgroup label="Автоматические маршруты">
         <option value="auto">
-          {compact ? "Auto Canary" : "Auto Canary (закреплять стабильный прокси)"}
+          {compact ? "🔒 1 страна · 1 прокси" : "🔒 Одна страна + один прокси (IP не меняется)"}
         </option>
-        <option value="pool">{compact ? "Любой пул" : "Любой пул прокси (общая ротация)"}</option>
+        <option value="pool">
+          {compact ? "Любой пул (ротация IP)" : "Любой пул прокси (ротация IP — не рекомендуется)"}
+        </option>
         <option value="direct">
           {compact ? "Нет (напрямую)" : "Нет — напрямую без прокси (DoH / IPv4)"}
         </option>
       </optgroup>
 
       {countryBuckets.length > 0 && (
-        <optgroup label="Страна прокси (автовыбор узла)">
+        <optgroup label="Страна прокси (один узел, sticky)">
           {countryBuckets.map(([code, count]) => (
             <option key={code} value={`country:${code}`}>
               🌍 Страна: {code} ({count} узл.)

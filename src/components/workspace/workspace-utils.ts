@@ -17,7 +17,65 @@ export interface SandboxFileItem {
   pcPath?: string
 }
 
-export type ComposerPicker = "model" | "effort" | "perm" | null
+export type ComposerPicker = "model" | "effort" | "perm" | "context" | null
+
+export interface ContextCompactionRecord {
+  upToSeq: number
+  coveredMessages: number
+  tokensBefore: number
+  tokensAfter: number
+  limitTokens: number
+  model: string
+  mode: "manual" | "auto"
+  strategy: "llm" | "extractive"
+  summary: string
+  summaryPath: string
+  transcriptPath: string
+  createdAt: string
+}
+
+export interface SessionContextStatus {
+  sessionId: string
+  model: string
+  limitTokens: number
+  usedTokens: number
+  percent: number
+  systemTokens: number
+  summaryTokens: number
+  historyTokens: number
+  lastRequestInputTokens: number | null
+  messagesTotal: number
+  messagesInPrompt: number
+  compactedMessages: number
+  autoCompactEnabled: boolean
+  autoCompactAtPct: number
+  canCompact: boolean
+  compaction: ContextCompactionRecord | null
+  compactionsCount: number
+  updatedAt: string
+}
+
+/** 1_048_576 -> "1M", 942_634 -> "943k", 950 -> "950" */
+export function formatTokenCount(tokens: number): string {
+  const value = Math.max(0, Math.round(Number(tokens) || 0))
+  if (value >= 1_000_000) {
+    const m = value / 1_000_000
+    return `${m >= 10 ? Math.round(m) : Number(m.toFixed(m >= 1 ? 1 : 2))}M`
+  }
+  if (value >= 1_000) {
+    const k = value / 1_000
+    return `${k >= 100 ? Math.round(k) : Number(k.toFixed(k >= 10 ? 0 : 1))}k`
+  }
+  return String(value)
+}
+
+export type ContextTone = "ok" | "warn" | "danger"
+
+export function contextTone(percent: number, autoAtPct = 0.75): ContextTone {
+  if (percent >= autoAtPct * 100) return "danger"
+  if (percent >= 50) return "warn"
+  return "ok"
+}
 
 export const EFFORT_META: Record<EffortLevel, { short: string; label: string; desc: string }> = {
   minimal: { short: "Min", label: "Minimal", desc: "Минимальное размышление, максимальная скорость" },

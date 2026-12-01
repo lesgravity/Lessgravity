@@ -9,6 +9,38 @@ export interface ProviderCardDef {
   defaultBaseUrl?: string
 }
 
+/**
+ * How many models of this account are REALLY usable right now: skips models the provider has
+ * already rejected (per-model cooldown) and premium models on accounts whose metered credits are
+ * exhausted. Keeps the UI from promising models that cannot serve a single request.
+ */
+export function countUsableModels(acc: {
+  provider: string
+  models: string[]
+  quota?: {
+    perModel?: Record<string, { cooldownUntil?: string | null }>
+    credits?: { remaining: number; unlimited: boolean }
+    modelBilling?: Record<string, { premium: boolean }>
+  }
+}): number {
+  const now = Date.now()
+  const perModel = acc.quota?.perModel || {}
+  const billing = acc.quota?.modelBilling || {}
+  const credits = acc.quota?.credits
+  const creditsExhausted = Boolean(credits && !credits.unlimited && credits.remaining <= 0)
+  const baseUsable = new Map<string, boolean>()
+  for (const m of acc.models) {
+    const base = m.replace(/-(extra-low|minimal|low|medium|high|xhigh|max)$/i, "")
+    const cooled = Boolean(perModel[m]?.cooldownUntil && Date.parse(String(perModel[m].cooldownUntil)) > now)
+    const premium = billing[m]?.premium ?? billing[base]?.premium ?? acc.provider === "copilot"
+    const usable = !cooled && !(creditsExhausted && premium)
+    baseUsable.set(base, Boolean(baseUsable.get(base)) || usable)
+  }
+  let usableCount = 0
+  for (const usable of baseUsable.values()) if (usable) usableCount++
+  return usableCount
+}
+
 export function countUniqueBaseModels(models: string[]): number {
   const bases = new Set<string>()
   for (const m of models) {
