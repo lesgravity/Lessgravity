@@ -173,6 +173,91 @@ export function formatTokens(n: number): string {
   return String(n)
 }
 
+export type DisplayCurrency = "USD" | "RUB" | "CNY" | "EUR"
+
+export const DEFAULT_FX_RATES: Record<string, number> = {
+  USD: 1,
+  CNY: 7.25,
+  RMB: 7.25,
+  RUB: 90,
+  EUR: 0.92,
+  GBP: 0.79,
+}
+
+export function loadDisplayCurrency(): DisplayCurrency {
+  try {
+    const saved = localStorage.getItem("lg:displayCurrency")
+    if (saved === "USD" || saved === "RUB" || saved === "CNY" || saved === "EUR") return saved
+  } catch {
+    // ignore storage errors
+  }
+  return "USD"
+}
+
+export function saveDisplayCurrency(currency: DisplayCurrency): void {
+  try {
+    localStorage.setItem("lg:displayCurrency", currency)
+  } catch {
+    // ignore
+  }
+}
+
+export function currencySymbol(currency?: string | null): string {
+  const cur = (currency || "USD").toUpperCase()
+  if (cur === "USD") return "$"
+  if (cur === "CNY" || cur === "RMB") return "¥"
+  if (cur === "RUB") return "₽"
+  if (cur === "EUR") return "€"
+  if (cur === "GBP") return "£"
+  return `${cur} `
+}
+
+/**
+ * Formats an amount in any currency cleanly, preserving sub-cent precision for tiny API calls.
+ */
+export function formatMoney(
+  amount: number | null | undefined,
+  currency = "USD",
+  opts?: { decimals?: number }
+): string {
+  const val = Number(amount ?? 0)
+  const cur = (currency || "USD").toUpperCase() === "RMB" ? "CNY" : (currency || "USD").toUpperCase()
+  const sym = currencySymbol(cur)
+  const defaultDecimals = cur === "USD" || cur === "EUR" || cur === "GBP" ? (Math.abs(val) < 10 ? 3 : 2) : 2
+  const decimals = opts?.decimals ?? defaultDecimals
+  if (!Number.isFinite(val) || val <= 0) {
+    return cur === "RUB" ? `0.${"0".repeat(decimals)} ₽` : `${sym}0.${"0".repeat(decimals)}`
+  }
+  const threshold = Math.pow(10, -decimals)
+  if (val < threshold) {
+    return cur === "RUB" ? `<${threshold.toFixed(decimals)} ₽` : `<${sym}${threshold.toFixed(decimals)}`
+  }
+  const formatted = val.toFixed(decimals)
+  return cur === "RUB" ? `${formatted} ₽` : `${sym}${formatted}`
+}
+
+export function convertUsdToCurrency(
+  usd: number | null | undefined,
+  targetCurrency: DisplayCurrency,
+  fxRates?: Record<string, number> | null
+): number {
+  const val = Number(usd ?? 0)
+  if (!Number.isFinite(val) || val === 0) return 0
+  if (targetCurrency === "USD") return val
+  const rate = Number(fxRates?.[targetCurrency] || DEFAULT_FX_RATES[targetCurrency] || 1)
+  return val * rate
+}
+
+export function formatConvertedUsd(
+  usd: number | null | undefined,
+  displayCurrency: DisplayCurrency,
+  fxRates?: Record<string, number> | null,
+  opts?: { decimals?: number }
+): string {
+  const converted = convertUsdToCurrency(usd, displayCurrency, fxRates)
+  return formatMoney(converted, displayCurrency, opts)
+}
+
 /**
  * Formats USD cost rounded to thousandths (e.g. $0.004, $1.250).
  * Non-zero sub-millicent amounts display as <$0.001 instead of misleading $0.

@@ -56,7 +56,7 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
 
   if (collapsed) {
     return (
-      <div className="pointer-events-auto">
+      <div className="pointer-events-auto lg-scale-in">
         <button
           type="button"
           onClick={() => setCollapsed(false)}
@@ -102,7 +102,7 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
 
   return (
     <div
-      className={`pointer-events-auto w-[310px] max-w-[calc(100vw-2.5rem)] rounded-2xl border backdrop-blur-xl shadow-2xl shadow-black/75 overflow-hidden transition ${
+      className={`pointer-events-auto w-[310px] max-w-[calc(100vw-2.5rem)] rounded-2xl border backdrop-blur-xl shadow-2xl shadow-black/75 overflow-hidden transition lg-scale-in ${
         allCompleted
           ? "border-emerald-500/35 bg-[#0e1514]/94"
           : "border-violet-500/30 bg-[#11121f]/94"

@@ -375,6 +375,19 @@ function describeToolAction(
       target = truncateText(String(args.title || ""), 60)
       icon = "plan"
       break
+    case "session_ask_user":
+      title = "Уточнение у пользователя"
+      target = truncateText(
+        String(
+          args.title ||
+            (Array.isArray(args.questions) && args.questions[0] && typeof args.questions[0] === "object"
+              ? (args.questions[0] as { question?: string }).question || ""
+              : "")
+        ),
+        60
+      )
+      icon = "plan"
+      break
     case "followg_project_inspect":
       title = "Структура проекта"
       target = String(args.path || ".")

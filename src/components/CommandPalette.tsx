@@ -67,11 +67,11 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-start justify-center pt-[12vh] px-4"
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-start justify-center pt-[12vh] px-4 lg-modal-backdrop"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 overflow-hidden"
+        className="w-full max-w-xl rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 overflow-hidden lg-modal-panel"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 px-4 py-3 border-b border-white/[0.08]">

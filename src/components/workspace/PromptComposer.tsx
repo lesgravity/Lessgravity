@@ -7,6 +7,7 @@ import {
   FileText,
   Gauge,
   Image as ImageIcon,
+  ListPlus,
   Loader2,
   Paperclip,
   Play,
@@ -77,6 +78,9 @@ interface PromptComposerProps {
   onContinue?: () => void
   /** True whenever a run looks alive locally (running / awaiting approval / streaming) — keeps the Stop button reachable. */
   canStop?: boolean
+  /** True when submitting will place the prompt into the Pull Message queue instead of starting immediately. */
+  willQueue?: boolean
+  queuedCount?: number
   onStop: () => void
   onSend: () => void
   /** Live context-window fill for the active session (null until loaded). */
@@ -118,6 +122,8 @@ export function PromptComposer({
   canContinue,
   onContinue,
   canStop,
+  willQueue,
+  queuedCount = 0,
   onStop,
   onSend,
   context,
@@ -205,7 +211,7 @@ export function PromptComposer({
   return (
     <div className="px-4 pb-3.5 pt-1 bg-transparent relative z-40 pointer-events-none">
       {slashMatches.length > 0 && (
-        <div className="pointer-events-auto absolute left-4 right-4 bottom-full mb-1.5 z-40 rounded-xl border border-white/[0.12] bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 p-1.5 space-y-0.5">
+        <div className="pointer-events-auto absolute left-4 right-4 bottom-full mb-1.5 z-40 rounded-xl border border-white/[0.12] bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 p-1.5 space-y-0.5 lg-pop-in">
           {slashMatches.map((item, idx) => {
             const active = idx === Math.min(slashIdx, slashMatches.length - 1)
             return (
@@ -414,7 +420,11 @@ export function PromptComposer({
               onSend()
             }
           }}
-          placeholder="Поставьте задачу агенту (/ — команды, Enter — отправить, Shift+Enter — новая строка)..."
+          placeholder={
+            willQueue
+              ? "Агент сейчас работает — напишите следующую задачу, и она встанет в очередь (Enter — в очередь)..."
+              : "Поставьте задачу агенту (/ — команды, Enter — отправить, Shift+Enter — новая строка)..."
+          }
           className="w-full resize-none overflow-y-auto bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none leading-relaxed"
         />
 
@@ -450,7 +460,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "model" && (
-                <div className="absolute left-0 bottom-11 z-50 w-[420px] max-w-[85vw] max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden">
+                <div className="absolute left-0 bottom-11 z-50 w-[420px] max-w-[85vw] max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-pop-in">
                   <div className="p-2.5 border-b border-white/[0.07] flex items-center gap-2">
                     <Search className="w-3.5 h-3.5 text-zinc-400" />
                     <input
@@ -588,7 +598,7 @@ export function PromptComposer({
                 </button>
 
                 {openPicker === "effort" && (
-                  <div className="absolute left-0 bottom-11 z-50 w-60 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1">
+                  <div className="absolute left-0 bottom-11 z-50 w-60 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                     <div className="px-2.5 py-1 text-[10px] font-medium text-zinc-400 border-b border-white/[0.07]">
                       Уровень размышлений (Effort)
                     </div>
@@ -657,7 +667,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "perm" && (
-                <div className="absolute left-0 bottom-11 z-50 w-72 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1">
+                <div className="absolute left-0 bottom-11 z-50 w-72 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                   <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] text-zinc-400 border-b border-white/[0.07]">
                     <span>Уровень разрешений</span>
                     <button
@@ -744,7 +754,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "context" && (
-                <div className="absolute left-0 bottom-11 z-50 w-80 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5">
+                <div className="absolute left-0 bottom-11 z-50 w-80 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-zinc-100">Контекст модели</span>
                     <span className="text-[10px] text-zinc-400 tabular-nums">
@@ -887,9 +897,31 @@ export function PromptComposer({
               type="button"
               disabled={sending || (!prompt.trim() && pendingAttachments.length === 0)}
               onClick={onSend}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl disabled:opacity-40 text-xs font-semibold text-white cursor-pointer whitespace-nowrap transition-all lg-btn-press ${
+                willQueue
+                  ? "bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500"
+                  : "bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500"
+              }`}
+              title={
+                willQueue
+                  ? "Добавить сообщение в очередь (выполнится автоматически после текущей задачи)"
+                  : "Отправить задачу агенту"
+              }
             >
-              <Send className="w-3.5 h-3.5 shrink-0" /> Отправить
+              {willQueue ? (
+                <>
+                  <ListPlus className="w-3.5 h-3.5 shrink-0" /> В очередь
+                  {queuedCount > 0 && (
+                    <span className="ml-0.5 px-1.5 py-0.25 rounded-md bg-black/25 text-[10px] font-mono tabular-nums">
+                      {queuedCount}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Send className="w-3.5 h-3.5 shrink-0" /> Отправить
+                </>
+              )}
             </button>
           </div>
         </div>

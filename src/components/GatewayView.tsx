@@ -319,12 +319,6 @@ export function GatewayView({
     [liveModels]
   )
 
-  const modelById = useMemo(() => {
-    const m = new Map<string, UnifiedModel>()
-    for (const item of realModels) m.set(item.id, item)
-    return m
-  }, [realModels])
-
   function pickSmartModels() {
     const flagship =
       realModels.find((m) => /opus|carbon|argon|gpt-5|gpt-6/i.test(m.id)) || realModels[0]

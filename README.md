@@ -1,20 +1,21 @@
 <p align="center">
   <a href="https://github.com/lesgravity/Lessgravity">
-    <img src="build/icon.png" alt="Lessgravity" width="112">
+    <img src="assets/logo.svg" alt="Lessgravity" width="112">
   </a>
 </p>
 
 <h1 align="center">Lessgravity</h1>
 
 <p align="center">
-  Кросс-ИИ агентная оболочка: рабочие пространства, песочницы, консоль подписок<br>
-  и полный контроль над <a href="https://github.com/lesgravity/lessgravity-engine">Lessgravity Engine</a> — без SSH.
+  Кросс-ИИ агентная оболочка: рабочие пространства, песочницы, телеметрия квот,<br>
+  оркестраторы моделей и полный контроль над <a href="https://github.com/lesgravity/lessgravity-engine">Lessgravity Engine</a> — без SSH.
 </p>
 
 <p align="center">
   <a href="https://github.com/lesgravity/Lessgravity/actions/workflows/release-desktop.yml"><img alt="Desktop release" src="https://img.shields.io/github/actions/workflow/status/lesgravity/Lessgravity/release-desktop.yml?style=flat-square&branch=main&label=desktop%20build" /></a>
   <img alt="Electron" src="https://img.shields.io/badge/electron-35-47848f?style=flat-square&logo=electron&logoColor=white" />
   <img alt="React" src="https://img.shields.io/badge/react-19-61dafb?style=flat-square&logo=react&logoColor=black" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/typescript-5.8-3178c6?style=flat-square&logo=typescript&logoColor=white" />
   <img alt="Vite" src="https://img.shields.io/badge/vite-6-646cff?style=flat-square&logo=vite&logoColor=white" />
   <a href="https://github.com/lesgravity/lessgravity-engine"><img alt="Engine" src="https://img.shields.io/badge/engine-lessgravity--engine-2496ed?style=flat-square&logo=docker&logoColor=white" /></a>
 </p>
@@ -29,18 +30,18 @@
 
 ---
 
-**Lessgravity** — десктопное (Electron) и веб-приложение для работы с агентами, подписками и песочницами Lessgravity. Сам агент, аккаунты, чаты и файлы живут в **Lessgravity Engine** (Docker на вашем ПК или на удалённом сервере) — поэтому задачи продолжают выполняться, даже если вы закроете приложение или выключите компьютер.
+**Lessgravity** — десктопное (Electron) и веб-приложение для работы с ИИ-агентами, подписками, API-ключами и песочницами. Сам агент, пулы аккаунтов, очереди сообщений и файлы живут в **Lessgravity Engine** (Docker на вашем ПК или на удалённом сервере) — поэтому задачи продолжают выполняться, даже если вы закроете приложение или выключите компьютер.
 
 ## Возможности
 
-- **Запуск движка в один клик.** Локальный Docker-контейнер из `ghcr.io/lesgravity/lessgravity-engine:latest` или из локальной папки: `.env` создаётся автоматически, админ-ключ подхватывается сам, веб-админка открывается сразу.
-- **Ручное подключение к любому серверу.** Master-ключ из `.env` либо пользовательский User API Key с личными аккаунтами, квотами и ограничением по моделям.
-- **Единый каталог моделей** из всех подписок (Antigravity, Claude, Codex, Copilot, GLM, Gemini, DeepSeek, OpenRouter, CLIProxyAPI) в одном выпадающем списке.
-- **Консоль аккаунтов и квот** (по мотивам `Antigravity-Manager`): дашборд квот, рекомендованный аккаунт, Grid/List, OAuth 2.0 + Local OAuth Helper (изолированный прокси только для окна входа), пакетный JSON-импорт/экспорт, 429/403-бейджи, привязка прокси к аккаунту.
-- **Прокси, `sing-box` и Canary-обход блокировок** (по мотивам `confeden/Antigravity`): HTTP/SOCKS5 + VLESS/Reality/VMess/SS/Trojan/Hysteria2 и подписки, проверка реального ответа API (а не пинга), правила доменов, DoH, IPv4.
-- **Рабочее пространство агента.** Проекты и сессии, живой таймлайн шагов и инструментов, план-трекер, инспектор песочницы и `temp/`, просмотр файлов и diff'ов, статистика контекста (токены, кэш, стоимость) и сжатие истории в `temp/context`.
-- **Local PC Bridge с ручным подтверждением.** Агент знает, онлайн ли ваш ПК; любой доступ к локальным файлам, командам и `localhost` требует явного «Разрешить 1 раз» / «Отклонить».
-- **Полная админка без SSH:** пользователи, ключи, квоты, модели, прокси, настройки, аудит и управление локальным Docker-контейнером прямо из интерфейса.
+- **Рабочее пространство агента:** проекты и сессии, живой таймлайн шагов и размышлений, сворачиваемый трекер плана выполнения, интерактивные опросники агента с вариантами выбора (`session_ask_user`), кнопка «Продолжить» после остановок и встроенное улучшение промптов.
+- **Очередь сообщений (Pull Message):** отправляйте следующие задачи прямо во время выполнения текущей — очередь хранится на сервере, поддерживает редактирование на месте, удаление и смену порядка через Drag-and-Drop, и автоматически запускает задачи по цепочке.
+- **Умное сжатие контекста:** реальный расчёт заполнения окна (включая вложения и обрезку длинных выводов), ручное и автоматическое скользящее сжатие с сохранением истории и сводок в `temp/context`, безопасный откат при редактировании/реверте.
+- **Дашборд квот и мультивалютная аналитика:** интерактивные графики (24ч / 7д / 14д), доли провайдеров и топ моделей, переключение валют (`$ USD`, `₽ RUB`, `¥ CNY`, `€ EUR`) по живому курсу FX, честный учёт нативных валют API (например, юани DeepSeek) и точные кредиты GitHub Copilot.
+- **Оркестраторы и единый каталог моделей:** объединение всех подписок и API (Antigravity, Claude, Codex, Copilot, Gemini, GLM, Kimi, ZCode, DeepSeek, OpenRouter, xAI, CLIProxyAPI) в одном списке с мультиролевыми схемами оркестраторов (Planner → Worker → Reviewer → Fast).
+- **Консоль аккаунтов, прокси и `sing-box`:** OAuth 2.0 + Local OAuth Helper (изолированный прокси для окна входа), лок прокси-пула по стране, Canary-проверка по реальному ответу API, DoH, IPv4, правила обхода доменов.
+- **Песочница и Local PC Bridge:** проводник с `temp/`, синхронизация `.followg` и фильтры `.ignoreg`, гибкие уровни разрешений для локального ПК (файлы, команды, `localhost`).
+- **Запуск движка в один клик и полная админка без SSH:** локальный Docker-контейнер из `ghcr.io/lesgravity/lessgravity-engine:latest`, пользователи, User API Keys, квоты, логи и аудит прямо в интерфейсе.
 
 ## Быстрый старт
 
@@ -71,32 +72,33 @@ npm run dev:electron  # десктоп-приложение в режиме ра
 npm run build          # vite (web) + tsc (electron) -> dist/, dist-electron/
 npm run typecheck      # проверка типов обоих таргетов
 
-npm run package:mac    # .dmg
+npm run package:mac    # .dmg / .zip
 npm run package:win    # .exe (portable)
 npm run package:linux  # AppImage + .deb
 ```
 
-CI (`.github/workflows/release-desktop.yml`) собирает Windows/Linux/macOS-артефакты на каждый тег `v*` и публикует GitHub Release; вручную — через `workflow_dispatch`.
+CI (`.github/workflows/release-desktop.yml`) проверяет типы и собирает Windows / Linux / macOS артефакты при каждом пуше в `main` с автоматической публикацией GitHub Release.
 
 ## Структура проекта
 
-```
+```text
+├── assets/                   # векторный логотип бренда
+├── build/                    # иконки 1024×1024 для electron-builder
 ├── electron/
 │   ├── main.ts               # окно, IPC, меню, tray-логика
-│   ├── docker-manager.ts     # локальный контейнер: создание .env, старт, ключи
+│   ├── docker-manager.ts     # локальный контейнер: .env, деплой, ключи
 │   ├── oauth-helper.ts       # изолированный прокси для окна OAuth
 │   ├── pc-bridge-client.ts   # WebSocket-мост «сервер ↔ ваш ПК»
 │   └── preload.ts            # безопасный мост contextBridge
 ├── src/
-│   ├── api.ts                # HTTP/WS-клиент движка, типы запросов
-│   ├── App.tsx               # роутинг по экранам приложения
+│   ├── api.ts                # HTTP/WS-клиент движка, форматирование валют и FX
+│   ├── App.tsx               # навигация, горячие клавиши, палитра команд
 │   └── components/
-│       ├── ConnectScreen / DashboardView / GatewayView
-│       ├── AccountsView + accounts/       # аккаунты, квоты, OAuth, прокси
-│       ├── ProxiesView / MonitorView / AdminView / CommandPalette
-│       └── workspace/        # чат, таймлайн, песочница, ресурсы сессии
-├── scripts/                  # запуск Electron в дев-режиме, переименование CJS
-└── build/                    # иконки для electron-builder
+│       ├── DashboardView.tsx + quota/     # дашборд квот и интерактивные SVG-графики
+│       ├── AccountsView.tsx + accounts/   # аккаунты, квоты, OAuth, биллинг
+│       ├── ConnectScreen / GatewayView / ProxiesView / MonitorView / AdminView
+│       └── workspace/                     # чат, очередь Pull Message, опросники, план, проводник
+└── scripts/                  # запуск Electron в dev-режиме, переименование CJS
 ```
 
 ## Ссылки
@@ -106,4 +108,4 @@ CI (`.github/workflows/release-desktop.yml`) собирает Windows/Linux/macO
 
 ---
 
-Lessgravity не связан с Anthropic, Google, OpenAI и командой OpenCode; все торговые марки принадлежат их владельцам.
+Lessgravity — независимый open-source проект и не связан с Anthropic, Google, OpenAI, GitHub или DeepSeek; все торговые марки принадлежат их владельцам.

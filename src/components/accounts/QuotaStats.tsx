@@ -18,8 +18,10 @@ import {
   X,
   Zap,
 } from "lucide-react"
-import { formatUsd } from "../../api"
-import { HealthBadge, ProviderBadge, QuotaRing } from "../Logo"
+import { formatMoney, formatUsd } from "../../api"
+import type { AccountBillingState, FxRatesSnapshot } from "../../types"
+import type { ModelBreakdownItem, ProviderBreakdownItem } from "../quota/QuotaCharts"
+import { formatCurrencyBalance, HealthBadge, isApiKeyAccount, ProviderBadge, QuotaRing } from "../Logo"
 
 export interface AccountQuotaWindow {
   group: string
@@ -47,6 +49,7 @@ export interface AccountStatsEntry {
   lastUsedAt: string | null
   lastError: string
   subscriptionName: string | null
+  billing?: AccountBillingState | null
   quota: {
     overallRemainingPct: number
     fiveHourRemainingPct: number | null
@@ -80,12 +83,15 @@ export interface AccountStatsEntry {
     cachedTokens24h: number
     tokens24h: number
     costUsd24h: number
+    costNative24h?: number
+    costCurrency?: string
     avgLatencyMs: number
     maxLatencyMs: number
     lastRequestAt: string | null
     requests7d: number
     tokens7d: number
     costUsd7d: number
+    costNative7d?: number
     errors7d: number
     totalRequests: number
     totalTokens: number
@@ -95,6 +101,7 @@ export interface AccountStatsEntry {
 
 export interface AccountsStatsResponse {
   generatedAt: string
+  fxRates?: FxRatesSnapshot
   sweep: {
     enabled: boolean
     intervalMs: number
@@ -106,11 +113,15 @@ export interface AccountsStatsResponse {
   freshness: { lastQuotaCheckAt: string | null }
   totals: {
     accounts: number
+    subscriptionAccounts?: number
+    apiAccounts?: number
     enabled: number
     healthy: number
     rateLimited: number
     forbidden: number
     requests24h: number
+    inputTokens24h?: number
+    outputTokens24h?: number
     tokens24h: number
     cachedTokens24h: number
     costUsd24h: number
@@ -122,8 +133,36 @@ export interface AccountsStatsResponse {
     critical: number
     low: number
     avgRemainingPct: number
+    avgLatencyMs24h?: number
     errorRate24h: number
   }
+  hourly24h?: Array<{
+    hour: string
+    label: string
+    requests: number
+    inputTokens: number
+    outputTokens: number
+    cachedTokens: number
+    tokens: number
+    costUsd: number
+    errors: number
+    avgLatencyMs: number
+  }>
+  daily14d?: Array<{
+    day: string
+    label: string
+    requests: number
+    inputTokens: number
+    outputTokens: number
+    cachedTokens: number
+    tokens: number
+    costUsd: number
+    errors: number
+    avgLatencyMs: number
+  }>
+  byModel?: ModelBreakdownItem[]
+  byProvider?: ProviderBreakdownItem[]
+  costSourceBreakdown24h?: Record<string, number>
   accounts: AccountStatsEntry[]
 }
 
@@ -437,11 +476,11 @@ export function QuotaStatsModal({
 
   return (
     <div
-      className="fixed inset-0 z-[190] bg-black/80 backdrop-blur-sm flex items-start justify-center p-4 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-[190] bg-black/80 backdrop-blur-sm flex items-start justify-center p-4 sm:p-6 overflow-y-auto lg-modal-backdrop"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-5xl my-4 rounded-2xl border border-white/[0.1] bg-[#0d0e16] shadow-2xl"
+        className="w-full max-w-5xl my-4 rounded-2xl border border-white/[0.1] bg-[#0d0e16] shadow-2xl lg-modal-panel"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-white/[0.08]">
@@ -555,6 +594,9 @@ export function QuotaStatsModal({
             {accounts.map((account) => {
               const pct = Math.round(account.quota.overallRemainingPct)
               const windows = account.quota.windows.slice(0, 6)
+              const isApi = isApiKeyAccount(account)
+              const nativeCur = (account.stats.costCurrency || account.billing?.balanceCurrency || "USD").toUpperCase()
+              const useNative = isApi && nativeCur !== "USD" && nativeCur !== ""
               return (
                 <div
                   key={account.id}
@@ -579,17 +621,26 @@ export function QuotaStatsModal({
                         {account.email ? ` · ${account.email}` : ""}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <QuotaRing pct={pct} size={34} />
-                      <div className="text-right">
-                        <div className="text-[15px] font-semibold text-white tabular-nums leading-none">
-                          {pct}%
+                    {isApi && typeof account.billing?.balanceAmount === "number" ? (
+                      <div className="text-right shrink-0">
+                        <div className="text-[15px] font-mono font-semibold text-emerald-300 tabular-nums leading-none">
+                          {formatCurrencyBalance(account.billing.balanceAmount, nativeCur)}
                         </div>
-                        <div className="text-[9.5px] text-zinc-500 mt-0.5">
-                          {formatRelativeTime(account.quota.lastCheckedAt)}
+                        <div className="text-[9.5px] text-zinc-500 mt-0.5">баланс API</div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <QuotaRing pct={pct} size={34} />
+                        <div className="text-right">
+                          <div className="text-[15px] font-semibold text-white tabular-nums leading-none">
+                            {pct}%
+                          </div>
+                          <div className="text-[9.5px] text-zinc-500 mt-0.5">
+                            {formatRelativeTime(account.quota.lastCheckedAt)}
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">
@@ -704,8 +755,16 @@ export function QuotaStatsModal({
                     <StatTile
                       icon={<ArrowUpFromLine className="w-3 h-3" />}
                       label="Стоимость 24ч"
-                      value={formatUsd(account.stats.costUsd24h)}
-                      hint={`${formatUsd(account.stats.costUsd7d)} / 7д`}
+                      value={
+                        useNative
+                          ? formatMoney(account.stats.costNative24h ?? 0, nativeCur)
+                          : formatUsd(account.stats.costUsd24h)
+                      }
+                      hint={
+                        useNative
+                          ? `${formatMoney(account.stats.costNative7d ?? 0, nativeCur)} / 7д · ≈${formatUsd(account.stats.costUsd24h)}`
+                          : `${formatUsd(account.stats.costUsd7d)} / 7д`
+                      }
                       tone="emerald"
                     />
                     <StatTile

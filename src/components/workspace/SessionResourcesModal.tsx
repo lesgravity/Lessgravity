@@ -66,6 +66,7 @@ const STATUS_LABEL: Record<string, string> = {
   idle: "Ожидает",
   running: "Работает",
   awaiting_pc_approval: "Ждёт подтверждения",
+  awaiting_user_input: "Ждёт ответа",
   error: "Ошибка",
 }
 
@@ -182,11 +183,11 @@ export function SessionResourcesModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 lg-modal-backdrop"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[86vh] overflow-hidden rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl shadow-black/80 flex flex-col"
+        className="w-full max-w-2xl max-h-[86vh] overflow-hidden rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl shadow-black/80 flex flex-col lg-modal-panel"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

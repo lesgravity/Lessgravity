@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { formatTokens, formatUsd, PROVIDER_COLORS } from "../api"
+import { formatMoney, formatTokens, formatUsd, PROVIDER_COLORS } from "../api"
 import type { AccountBillingState, QuotaGroup } from "../types"
 
 export function LessgravityLogo({ size = 28 }: { size?: number }) {
@@ -291,6 +291,8 @@ export function formatCurrencyBalance(amount: number, currency?: string): string
   if (cur === "USD") return `$${num}`
   if (cur === "CNY" || cur === "RMB") return `¥${num}`
   if (cur === "EUR") return `€${num}`
+  if (cur === "RUB") return `${num} ₽`
+  if (cur === "GBP") return `£${num}`
   return `${num} ${cur}`
 }
 
@@ -304,7 +306,16 @@ export function AccountApiBillingView({
   const req24h = billing?.requests24h ?? 0
   const hasBalance = typeof billing?.balanceAmount === "number" && Number.isFinite(billing.balanceAmount)
   const balanceVal = hasBalance ? (billing!.balanceAmount as number) : null
-  const currency = billing?.balanceCurrency || "USD"
+  const currency = (billing?.balanceCurrency || "USD").toUpperCase() === "RMB"
+    ? "CNY"
+    : (billing?.balanceCurrency || "USD").toUpperCase()
+  const isNonUsd = currency !== "USD"
+  const observedNative =
+    typeof billing?.apiObservedSpentNative === "number" && billing.apiObservedSpentNative > 0
+      ? billing.apiObservedSpentNative
+      : null
+  const spentNativeTotal = observedNative ?? billing?.spentNative ?? spentUsd
+  const spentNative24h = billing?.spent24hNative ?? spent24hUsd
   const budget = billing?.monthlyBudgetUsd ?? null
   const budgetUsedPct = budget && budget > 0 ? Math.min(100, Math.round((spentUsd / budget) * 100)) : null
   const rl = billing?.rateLimit
@@ -353,20 +364,28 @@ export function AccountApiBillingView({
         )}
       </div>
 
-      {/* Real Spend Metrics */}
+      {/* Real Spend Metrics (in native currency with USD cross-check when non-USD) */}
       <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.05]">
         <div>
           <div className="text-[10px] text-zinc-500">За 24ч</div>
           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5">
-            {formatUsd(spent24hUsd)}
+            {isNonUsd ? formatMoney(spentNative24h, currency) : formatUsd(spent24hUsd)}
             {req24h > 0 && <span className="text-[10px] text-zinc-500 ml-1">· {req24h}</span>}
           </div>
+          {isNonUsd && spent24hUsd > 0 && (
+            <div className="text-[9.5px] font-mono text-zinc-500">≈ {formatUsd(spent24hUsd)}</div>
+          )}
         </div>
         <div className="text-right">
-          <div className="text-[10px] text-zinc-500">Всего потрачено</div>
-          <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5">
-            {formatUsd(spentUsd)}
+          <div className="text-[10px] text-zinc-500">
+            {observedNative !== null ? "Списано (API)" : "Всего потрачено"}
           </div>
+          <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5">
+            {isNonUsd ? formatMoney(spentNativeTotal, currency) : formatUsd(spentNativeTotal)}
+          </div>
+          {isNonUsd && spentUsd > 0 && (
+            <div className="text-[9.5px] font-mono text-zinc-500">≈ {formatUsd(spentUsd)}</div>
+          )}
         </div>
       </div>
 

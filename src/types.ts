@@ -122,12 +122,13 @@ export interface AuthMeResponse {
     version: string
     isLocalDeploy: boolean
     adminKeySource?: string
-    opencode: {
-      enabled: boolean
-      available: boolean
-      url: string
-      configPath: string
-      lastError: string | null
+    agentCore?: {
+      engine: string
+      activeRuns: number
+      pendingQuestions: number
+      queuedMessages: number
+      autoCompactEnabled: boolean
+      autoCompactAtPct: number
     }
     singbox: { available: boolean; running: boolean }
     pcOnline: boolean
@@ -186,6 +187,47 @@ export interface SessionPlan {
   updatedAt: string
 }
 
+export interface QueuedSessionMessage {
+  id: string
+  content: string
+  attachments?: ChatAttachment[]
+  model?: string
+  permissionMode?: PcPermissionMode
+  reasoningEffort?: EffortLevel
+  createdAt: string
+  updatedAt?: string
+}
+
+export interface AgentQuestionOption {
+  label: string
+  description?: string
+}
+
+export interface AgentQuestionItem {
+  id: string
+  question: string
+  options: AgentQuestionOption[]
+  multiSelect?: boolean
+  allowCustom?: boolean
+}
+
+export interface AgentQuestionPrompt {
+  id: string
+  sessionId: string
+  runId: string
+  toolCallId: string
+  title?: string
+  questions: AgentQuestionItem[]
+  createdAt: string
+}
+
+export interface FxRatesSnapshot {
+  base: "USD"
+  rates: Record<string, number>
+  updatedAt: string
+  source: "live_api" | "fallback"
+}
+
 export interface QuotaWindowLimit {
   id: string
   label: string
@@ -224,6 +266,10 @@ export interface AccountBillingState {
   toppedUpBalance?: number | null
   spentUsd?: number
   spent24hUsd?: number
+  spentNative?: number
+  spent24hNative?: number
+  apiObservedSpentNative?: number
+  lastSyncedBalanceAmount?: number | null
   requests24h?: number
   tokens24h?: number
   monthlyBudgetUsd?: number | null
@@ -415,16 +461,17 @@ export interface AgentSession {
   projectId: string | null
   title: string
   model: string
-  runtime: "auto" | "opencode" | "native"
+  runtime: "native"
   systemPrompt: string
   sandboxPath: string
-  status: "idle" | "running" | "awaiting_pc_approval" | "paused" | "error" | "archived"
+  status: "idle" | "running" | "awaiting_pc_approval" | "awaiting_user_input" | "paused" | "error" | "archived"
   activeRunId: string | null
   metadata?: {
     permissionMode?: PcPermissionMode
     reasoningEffort?: EffortLevel
     workingDir?: string
     plan?: SessionPlan | null
+    queuedMessages?: QueuedSessionMessage[]
     interrupted?: {
       reason: "stopped" | "error" | "max_steps"
       error?: string
@@ -471,7 +518,6 @@ export interface PcApproval {
 
 export interface ServerSettings {
   serverName: string
-  agentRuntimeMode: "auto" | "opencode" | "native"
   rotationStrategy: "highest_quota" | "tiered_priority" | "round_robin" | "lowest_latency"
   autoRotateOn429: boolean
   autoRefreshOn401: boolean

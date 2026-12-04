@@ -37,6 +37,8 @@ import {
 } from "./AgentTimeline"
 import { ResizeHandle, useResizableWidth } from "./ResizeHandle"
 import { ProjectModal, SessionSettingsModal } from "./WorkspaceModals"
+import { AgentQuestionCard } from "./workspace/AgentQuestionCard"
+import { MessageQueueBar } from "./workspace/MessageQueueBar"
 import { PlanTrackerWidget } from "./workspace/PlanTrackerWidget"
 import { PromptComposer } from "./workspace/PromptComposer"
 import { SandboxInspector } from "./workspace/SandboxInspector"
@@ -58,12 +60,14 @@ import {
 } from "./workspace/workspace-utils"
 import type {
   AgentProject,
+  AgentQuestionPrompt,
   AgentSession,
   ChatAttachment,
   EffortLevel,
   PcApproval,
   PcBridgeState,
   PcPermissionMode,
+  QueuedSessionMessage,
   SessionMessage,
   SessionPlan,
   UnifiedModel,
@@ -115,7 +119,8 @@ export function WorkspaceView({
     const saved = localStorage.getItem("lg:reasoningEffort") as EffortLevel | null
     return saved && saved in EFFORT_META ? saved : "medium"
   })
-  const [selectedRuntime, setSelectedRuntime] = useState<"auto" | "opencode" | "native">("auto")
+  const [queuedMessages, setQueuedMessages] = useState<QueuedSessionMessage[]>([])
+  const [pendingQuestion, setPendingQuestion] = useState<AgentQuestionPrompt | null>(null)
   const [permissionMode, setPermissionMode] = useState<PcPermissionMode>(() => {
     const saved = localStorage.getItem("lg:permissionMode")
     return saved === "ask_always" || saved === "ask_smart" || saved === "full_access"
@@ -263,7 +268,6 @@ export function WorkspaceView({
     if (!activeSessionId && sessRes.sessions.length > 0) {
       setActiveSessionId(sessRes.sessions[0].id)
       setSelectedModel(sessRes.sessions[0].model || "auto")
-      setSelectedRuntime(sessRes.sessions[0].runtime || "auto")
     }
   }
 
@@ -273,6 +277,8 @@ export function WorkspaceView({
         session: AgentSession
         messages: SessionMessage[]
         pendingApprovals: PcApproval[]
+        pendingQuestion?: AgentQuestionPrompt | null
+        queue?: QueuedSessionMessage[]
         tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
         context?: SessionContextStatus
       }>(`/api/sessions/${sessionId}`),
@@ -281,6 +287,14 @@ export function WorkspaceView({
     setMessages(detail.messages || [])
     setContextStatus(detail.context || null)
     setActiveTempDir(detail.tempDir || null)
+    setPendingQuestion(detail.pendingQuestion || null)
+    setQueuedMessages(
+      Array.isArray(detail.queue)
+        ? detail.queue
+        : Array.isArray(detail.session.metadata?.queuedMessages)
+          ? detail.session.metadata!.queuedMessages!
+          : []
+    )
     const loadedPlan = detail.session.metadata?.plan
     setActivePlan(
       loadedPlan && Array.isArray(loadedPlan.steps) && loadedPlan.steps.length > 0
@@ -292,7 +306,6 @@ export function WorkspaceView({
       setLiveStage(null)
     }
     setSelectedModel(detail.session.model || "auto")
-    setSelectedRuntime(detail.session.runtime || "auto")
     if (detail.session.metadata?.permissionMode) {
       setPermissionMode(detail.session.metadata.permissionMode)
     }
@@ -362,11 +375,15 @@ export function WorkspaceView({
       setActiveTools({})
       setLiveStage(null)
       setActivePlan(null)
+      setQueuedMessages([])
+      setPendingQuestion(null)
       setPreviewFile(null)
       setContextStatus(null)
       loadSessionDetails(activeSessionId).catch(() => {})
     } else {
       setActivePlan(null)
+      setQueuedMessages([])
+      setPendingQuestion(null)
       setContextStatus(null)
     }
   }, [activeSessionId])
@@ -432,6 +449,17 @@ export function WorkspaceView({
         if (nextPlan && Array.isArray(nextPlan.steps) && nextPlan.steps.length > 0) {
           setActivePlan(nextPlan)
         }
+      } else if (event.type === "session.queue" && event.sessionId === activeSessionId) {
+        const nextQueue = event.payload?.queue
+        if (Array.isArray(nextQueue)) {
+          setQueuedMessages(nextQueue as QueuedSessionMessage[])
+        }
+      } else if (event.type === "session.question" && event.sessionId === activeSessionId) {
+        const q = event.payload?.question as AgentQuestionPrompt | undefined
+        if (q) setPendingQuestion(q)
+      } else if (event.type === "session.question_resolved" && event.sessionId === activeSessionId) {
+        const qId = String(event.payload?.questionId || "")
+        setPendingQuestion((prev) => (!qId || prev?.id === qId ? null : prev))
       } else if (event.type === "session.message" && event.sessionId === activeSessionId) {
         const msg = event.payload?.message as SessionMessage | undefined
         if (msg) {
@@ -555,7 +583,6 @@ export function WorkspaceView({
       const res = await client.post<{ session: AgentSession }>("/api/sessions", {
         projectId: projectId ?? null,
         model: proj?.defaultModel || selectedModel,
-        runtime: selectedRuntime,
         permissionMode: proj?.defaultPermissionMode || permissionMode,
         workingDir: proj?.rootPath || undefined,
       })
@@ -595,7 +622,6 @@ export function WorkspaceView({
       const res = await client.post<{ session: AgentSession }>("/api/sessions", {
         projectId: created.project.id,
         model: payload.defaultModel || selectedModel,
-        runtime: selectedRuntime,
         permissionMode: payload.defaultPermissionMode || permissionMode,
         workingDir: payload.rootPath || undefined,
       })
@@ -625,7 +651,6 @@ export function WorkspaceView({
       projectId: string | null
       workingDir: string
       model: string
-      runtime: "auto" | "opencode" | "native"
       permissionMode: PcPermissionMode
       reasoningEffort: EffortLevel | ""
       systemPrompt: string
@@ -684,14 +709,19 @@ export function WorkspaceView({
     const text = rawText.trim()
     const attachmentsToSend = overrideAttachments ?? pendingAttachments
     if (!text && attachmentsToSend.length === 0) return
+    const isCurrentlyBusy =
+      activeSession?.status === "running" ||
+      activeSession?.status === "awaiting_pc_approval" ||
+      activeSession?.status === "awaiting_user_input"
     setSending(true)
-    setLiveStage({ phase: "sending", label: "Отправка запроса на сервер...", startedAt: Date.now() })
+    if (!isCurrentlyBusy) {
+      setLiveStage({ phase: "sending", label: "Отправка запроса на сервер...", startedAt: Date.now() })
+    }
     try {
       let sid = activeSessionId
       if (!sid) {
         const created = await client.post<{ session: AgentSession }>("/api/sessions", {
           model: selectedModel,
-          runtime: selectedRuntime,
         })
         sid = created.session.id
         setSessions((prev) => [created.session, ...prev])
@@ -704,23 +734,114 @@ export function WorkspaceView({
       setHistoryCursor(-1)
       isNearBottomRef.current = true
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
-      await client.post(`/api/sessions/${sid}/messages`, {
+      const res = await client.post<{
+        queued?: boolean
+        queue?: QueuedSessionMessage[]
+      }>(`/api/sessions/${sid}/messages`, {
         content: text,
         ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
         model: selectedModel,
-        runtime: selectedRuntime,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       })
-      await loadSessionDetails(sid)
+      if (res?.queued) {
+        if (Array.isArray(res.queue)) setQueuedMessages(res.queue)
+        toast.info(`Добавлено в очередь (#${res.queue?.length || queuedMessages.length + 1})`)
+      } else {
+        await loadSessionDetails(sid)
+      }
     } catch (err) {
-      setLiveStage(null)
+      if (!isCurrentlyBusy) setLiveStage(null)
       if (!overrideAttachments && attachmentsToSend.length > 0) {
         setPendingAttachments(attachmentsToSend)
       }
       toast.error(err, "Не удалось отправить сообщение")
     } finally {
       setSending(false)
+    }
+  }
+
+  async function handleEditQueuedMessage(itemId: string, content: string) {
+    if (!activeSessionId) return
+    try {
+      const res = await client.patch<{ queue: QueuedSessionMessage[] }>(
+        `/api/sessions/${activeSessionId}/queue/${itemId}`,
+        { content }
+      )
+      if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
+    } catch (err) {
+      toast.error(err, "Не удалось обновить сообщение в очереди")
+    }
+  }
+
+  async function handleDeleteQueuedMessage(itemId: string) {
+    if (!activeSessionId) return
+    const prevQueue = queuedMessages
+    setQueuedMessages((prev) => prev.filter((q) => q.id !== itemId))
+    try {
+      const res = await client.del<{ queue: QueuedSessionMessage[] }>(
+        `/api/sessions/${activeSessionId}/queue/${itemId}`
+      )
+      if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
+    } catch (err) {
+      setQueuedMessages(prevQueue)
+      toast.error(err, "Не удалось удалить сообщение из очереди")
+    }
+  }
+
+  async function handleReorderQueuedMessages(orderedIds: string[]) {
+    if (!activeSessionId) return
+    const prevQueue = queuedMessages
+    const byId = new Map(prevQueue.map((q) => [q.id, q]))
+    const optimistic = orderedIds.map((id) => byId.get(id)).filter((x): x is QueuedSessionMessage => Boolean(x))
+    if (optimistic.length === prevQueue.length) {
+      setQueuedMessages(optimistic)
+    }
+    try {
+      const res = await client.post<{ queue: QueuedSessionMessage[] }>(
+        `/api/sessions/${activeSessionId}/queue/reorder`,
+        { ids: orderedIds }
+      )
+      if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
+    } catch (err) {
+      setQueuedMessages(prevQueue)
+      toast.error(err, "Не удалось изменить порядок очереди")
+    }
+  }
+
+  async function handleRunNextQueued(itemId?: string) {
+    if (!activeSessionId || sending) return
+    setSending(true)
+    setLiveStage({ phase: "sending", label: "Запуск следующего сообщения из очереди...", startedAt: Date.now() })
+    try {
+      const res = await client.post<{ queue: QueuedSessionMessage[] }>(
+        `/api/sessions/${activeSessionId}/queue/run-next`,
+        itemId ? { itemId } : {}
+      )
+      if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
+      await loadSessionDetails(activeSessionId)
+    } catch (err) {
+      setLiveStage(null)
+      toast.error(err, "Не удалось запустить сообщение из очереди")
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function handleAnswerQuestion(payload: {
+    answers: Record<string, string[]>
+    customText?: Record<string, string>
+    cancelled?: boolean
+  }) {
+    if (!activeSessionId || !pendingQuestion) return
+    try {
+      await client.post(
+        `/api/sessions/${activeSessionId}/questions/${pendingQuestion.id}/answer`,
+        payload
+      )
+      setPendingQuestion(null)
+    } catch (err) {
+      toast.error(err, "Не удалось отправить ответ агенту")
     }
   }
 
@@ -845,7 +966,6 @@ export function WorkspaceView({
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
       await client.post(`/api/sessions/${activeSessionId}/continue`, {
         model: selectedModel,
-        runtime: selectedRuntime,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       })
@@ -875,7 +995,6 @@ export function WorkspaceView({
       await client.post(`/api/sessions/${activeSessionId}/messages/${msgId}/edit`, {
         content: editingText.trim(),
         model: selectedModel,
-        runtime: selectedRuntime,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
         revertFiles: true,
@@ -922,7 +1041,6 @@ export function WorkspaceView({
       setLiveStage({ phase: "sending", label: "Повторная генерация ответа...", startedAt: Date.now() })
       await client.post(`/api/sessions/${activeSessionId}/messages/${msg.id}/regenerate`, {
         model: selectedModel,
-        runtime: selectedRuntime,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
         revertFiles: true,
@@ -1430,8 +1548,8 @@ export function WorkspaceView({
             className="flex-1 overflow-y-auto px-6 py-5 space-y-4 relative min-w-0"
           >
           {timelineEntries.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4">
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-600/25 to-cyan-500/20 border border-violet-500/30 flex items-center justify-center">
+            <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4 lg-fade-up">
+              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-600/25 to-cyan-500/20 border border-violet-500/30 flex items-center justify-center shadow-lg shadow-violet-950/30">
                 <Bot className="w-7 h-7 text-violet-300" />
               </div>
               <h2 className="text-lg font-semibold text-white">Агент готов к работе</h2>
@@ -1441,7 +1559,7 @@ export function WorkspaceView({
                     key={sample}
                     type="button"
                     onClick={() => setPrompt(sample)}
-                    className="p-3 rounded-xl border border-white/[0.07] bg-[#11121b] hover:border-violet-500/40 text-[11px] text-zinc-300 transition cursor-pointer"
+                    className="p-3 rounded-xl border border-white/[0.07] bg-[#11121b] hover:border-violet-500/40 hover:bg-[#151726] text-[11px] text-zinc-300 transition cursor-pointer lg-btn-press"
                   >
                     {sample}
                   </button>
@@ -1657,7 +1775,7 @@ export function WorkspaceView({
               }
 
               return (
-                <div key={entry.id} className="group flex flex-col items-start w-full min-w-0">
+                <div key={entry.id} className="group flex flex-col items-start w-full min-w-0 lg-msg-in">
                   <AgentTurnCard
                     turn={entry}
                     copiedId={copiedMsgId}
@@ -1688,7 +1806,7 @@ export function WorkspaceView({
                 behavior: "smooth",
               })
             }}
-            className="absolute top-2 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/40 bg-[#151727]/95 backdrop-blur-md hover:bg-[#1e2138] shadow-lg shadow-black/60 text-[11px] font-medium text-zinc-200 cursor-pointer transition"
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/40 bg-[#151727]/95 backdrop-blur-md hover:bg-[#1e2138] shadow-lg shadow-black/60 text-[11px] font-medium text-zinc-200 cursor-pointer transition lg-scale-in"
             title="Вы отстали от агента — прокрутить к последнему сообщению"
           >
             <ArrowDown className="w-3.5 h-3.5 text-violet-400" />
@@ -1698,7 +1816,7 @@ export function WorkspaceView({
         )}
 
         {continueInfo && (
-          <div className="mx-4 mb-2 px-3.5 py-2.5 rounded-xl border border-white/[0.09] bg-[#10121e]/95 backdrop-blur-md shadow-lg flex flex-wrap items-center justify-between gap-2.5">
+          <div className="mx-4 mb-2 px-3.5 py-2.5 rounded-xl border border-white/[0.09] bg-[#10121e]/95 backdrop-blur-md shadow-lg flex flex-wrap items-center justify-between gap-2.5 lg-fade-up">
             <div className="min-w-0 flex-1">
               <div
                 className={`text-xs font-medium ${
@@ -1724,6 +1842,26 @@ export function WorkspaceView({
           </div>
         )}
 
+        {pendingQuestion && (
+          <AgentQuestionCard prompt={pendingQuestion} onSubmit={handleAnswerQuestion} />
+        )}
+
+        {queuedMessages.length > 0 && (
+          <MessageQueueBar
+            queue={queuedMessages}
+            isRunning={
+              activeSession?.status === "running" ||
+              activeSession?.status === "awaiting_pc_approval" ||
+              activeSession?.status === "awaiting_user_input"
+            }
+            busy={sending}
+            onEdit={handleEditQueuedMessage}
+            onDelete={handleDeleteQueuedMessage}
+            onReorder={handleReorderQueuedMessages}
+            onRunNext={handleRunNextQueued}
+          />
+        )}
+
         <PromptComposer
           prompt={prompt}
           sending={sending}
@@ -1733,10 +1871,17 @@ export function WorkspaceView({
           canStop={
             activeSession?.status === "running" ||
             activeSession?.status === "awaiting_pc_approval" ||
+            activeSession?.status === "awaiting_user_input" ||
             sending ||
             liveStage !== null ||
             streamingText.length > 0
           }
+          willQueue={
+            activeSession?.status === "running" ||
+            activeSession?.status === "awaiting_pc_approval" ||
+            activeSession?.status === "awaiting_user_input"
+          }
+          queuedCount={queuedMessages.length}
           pendingAttachments={pendingAttachments}
           userPromptHistory={userPromptHistory}
           historyCursor={historyCursor}
@@ -1869,7 +2014,7 @@ export function WorkspaceView({
 
       {lightboxImage && (
         <div
-          className="fixed inset-0 z-[180] bg-black/85 backdrop-blur-sm flex items-center justify-center p-6"
+          className="fixed inset-0 z-[180] bg-black/85 backdrop-blur-sm flex items-center justify-center p-6 lg-modal-backdrop"
           onClick={() => setLightboxImage(null)}
         >
           <button

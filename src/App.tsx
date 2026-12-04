@@ -864,7 +864,7 @@ export function App() {
       {/* Main Persistent Views (stay mounted after first visit so tab switches never reset state!) */}
       <main className="flex-1 min-w-0 h-full overflow-hidden relative">
         {mountedTabs.workspace && (
-          <div className={tab === "workspace" ? "h-full w-full" : "hidden"}>
+          <div className={tab === "workspace" ? "h-full w-full lg-fade-in" : "hidden"}>
             <WorkspaceView
               client={client}
               pcBridgeState={pcBridgeState}
@@ -875,22 +875,22 @@ export function App() {
           </div>
         )}
         {mountedTabs.dashboard && (
-          <div className={tab === "dashboard" ? "h-full w-full" : "hidden"}>
+          <div className={tab === "dashboard" ? "h-full w-full lg-fade-in" : "hidden"}>
             <DashboardView client={client} onNavigate={(next) => switchTab(next)} />
           </div>
         )}
         {mountedTabs.accounts && (
-          <div className={tab === "accounts" ? "h-full w-full" : "hidden"}>
+          <div className={tab === "accounts" ? "h-full w-full lg-fade-in" : "hidden"}>
             <AccountsView client={client} isAdmin={isAdmin} />
           </div>
         )}
         {mountedTabs.proxies && (
-          <div className={tab === "proxies" ? "h-full w-full" : "hidden"}>
+          <div className={tab === "proxies" ? "h-full w-full lg-fade-in" : "hidden"}>
             <ProxiesView client={client} isAdmin={isAdmin} />
           </div>
         )}
         {mountedTabs.gateway && (
-          <div className={tab === "gateway" ? "h-full w-full" : "hidden"}>
+          <div className={tab === "gateway" ? "h-full w-full lg-fade-in" : "hidden"}>
             <GatewayView
               client={client}
               isAdmin={isAdmin}
@@ -900,12 +900,12 @@ export function App() {
           </div>
         )}
         {mountedTabs.monitor && (
-          <div className={tab === "monitor" ? "h-full w-full" : "hidden"}>
+          <div className={tab === "monitor" ? "h-full w-full lg-fade-in" : "hidden"}>
             <MonitorView client={client} />
           </div>
         )}
         {mountedTabs.admin && isAdmin && (
-          <div className={tab === "admin" ? "h-full w-full" : "hidden"}>
+          <div className={tab === "admin" ? "h-full w-full lg-fade-in" : "hidden"}>
             <AdminView
               client={client}
               isLocalDeploy={activeProfile.isLocalDocker || auth.server.isLocalDeploy}

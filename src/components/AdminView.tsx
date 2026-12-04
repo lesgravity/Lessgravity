@@ -282,42 +282,23 @@ export function AdminView({
                     className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-zinc-100"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-zinc-400 mb-1">Агентный рантайм по умолчанию</label>
-                    <select
-                      value={settings.agentRuntimeMode}
-                      onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          agentRuntimeMode: e.target.value as ServerSettings["agentRuntimeMode"],
-                        })
-                      }
-                      className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-zinc-100"
-                    >
-                      <option value="auto">Auto (OpenCode + Native fallback)</option>
-                      <option value="opencode">Forked OpenCode Server</option>
-                      <option value="native">Native Server Sandbox Loop</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-zinc-400 mb-1">Стратегия ротации аккаунтов</label>
-                    <select
-                      value={settings.rotationStrategy}
-                      onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          rotationStrategy: e.target.value as ServerSettings["rotationStrategy"],
-                        })
-                      }
-                      className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-zinc-100"
-                    >
-                      <option value="highest_quota">Максимальный остаток квоты</option>
-                      <option value="tiered_priority">Приоритет тарифов (Ultra/Max/Pro)</option>
-                      <option value="round_robin">Round Robin</option>
-                      <option value="lowest_latency">Минимальная задержка</option>
-                    </select>
-                  </div>
+                <div>
+                  <label className="block text-zinc-400 mb-1">Стратегия ротации аккаунтов</label>
+                  <select
+                    value={settings.rotationStrategy}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        rotationStrategy: e.target.value as ServerSettings["rotationStrategy"],
+                      })
+                    }
+                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-zinc-100"
+                  >
+                    <option value="highest_quota">Максимальный остаток квоты</option>
+                    <option value="tiered_priority">Приоритет тарифов (Ultra/Max/Pro)</option>
+                    <option value="round_robin">Round Robin</option>
+                    <option value="lowest_latency">Минимальная задержка</option>
+                  </select>
                 </div>
 
                 <div className="space-y-2 pt-1">

@@ -248,7 +248,6 @@ export interface SessionSettingsModalProps {
       projectId: string | null
       workingDir: string
       model: string
-      runtime: "auto" | "opencode" | "native"
       permissionMode: PcPermissionMode
       reasoningEffort: EffortLevel | ""
       systemPrompt: string
@@ -278,7 +277,6 @@ export function SessionSettingsModal({
   const [reasoningEffort, setReasoningEffort] = useState<EffortLevel | "">(
     (session.metadata?.reasoningEffort as EffortLevel | undefined) || ""
   )
-  const runtime: "auto" | "opencode" | "native" = session.runtime || "auto"
   const [permissionMode, setPermissionMode] = useState<PcPermissionMode>(
     (session.metadata?.permissionMode as PcPermissionMode | undefined) || "ask_always"
   )
@@ -303,7 +301,6 @@ export function SessionSettingsModal({
         projectId: projectId || null,
         workingDir: workingDir.trim(),
         model,
-        runtime,
         permissionMode,
         reasoningEffort,
         systemPrompt,
@@ -318,11 +315,11 @@ export function SessionSettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 lg-modal-backdrop"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden"
+        className="w-full max-w-xl rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden lg-modal-panel"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-2">
