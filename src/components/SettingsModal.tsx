@@ -113,9 +113,14 @@ export function SettingsModal({
   const [loading, setLoading] = useState(false)
   const [savingServer, setSavingServer] = useState(false)
   const [serverSettings, setServerSettings] = useState<ServerSettings | null>(null)
-  const [dbInfo, setDbInfo] = useState<{ engine: string; mode: string; version: string; location: string } | null>(
-    auth.server.database || null
-  )
+  const [dbInfo, setDbInfo] = useState<{
+    backend?: "postgres" | "pglite"
+    engine?: string
+    mode?: string
+    version: string
+    target?: string
+    location?: string
+  } | null>(auth.server.database || null)
 
   // Local client preferences
   const { currency, setCurrency } = useDisplayCurrency()
@@ -133,7 +138,7 @@ export function SettingsModal({
 
   // Version switching / updating state
   const [selectedClientVer, setSelectedClientVer] = useState("")
-  const [selectedServerVer, setSelectedServerVer] = useState("")
+  const [selectedServerVer, setSelectedServerVer] = useState("latest")
   const [updatingClient, setUpdatingClient] = useState(false)
   const [updatingServer, setUpdatingServer] = useState(false)
   const [serverUpdateCommands, setServerUpdateCommands] = useState<string[] | null>(null)
@@ -161,7 +166,14 @@ export function SettingsModal({
         client
           .get<{
             settings: ServerSettings
-            database?: { engine: string; mode: string; version: string; location: string }
+            database?: {
+              backend?: "postgres" | "pglite"
+              engine?: string
+              mode?: string
+              version: string
+              target?: string
+              location?: string
+            }
           }>("/api/settings")
           .catch(() => null),
         client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null),
@@ -614,6 +626,21 @@ export function SettingsModal({
       })
     ).values()
   )
+  const latestDesktopVer = formatTwoDigitVersion(
+    updateStatus?.latestDesktop?.version || clientVersionDisplay
+  )
+  const latestEngineVer = formatTwoDigitVersion(
+    updateStatus?.latestEngine?.version || serverVersionDisplay
+  )
+  const effectiveClientTargetVer = selectedClientVer
+    ? formatTwoDigitVersion(selectedClientVer)
+    : latestDesktopVer
+  const effectiveServerTargetVer =
+    selectedServerVer && selectedServerVer !== "latest"
+      ? formatTwoDigitVersion(selectedServerVer)
+      : latestEngineVer
+  const isClientUpToDate = effectiveClientTargetVer === clientVersionDisplay
+  const isServerUpToDate = effectiveServerTargetVer === serverVersionDisplay
 
   const ToggleRow = ({
     label,
@@ -1110,11 +1137,17 @@ export function SettingsModal({
                           <div className="text-xs font-semibold text-white flex items-center gap-2">
                             <span>База данных: PostgreSQL</span>
                             <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-mono text-[10px]">
-                              {dbInfo?.mode === "external" ? "External Server" : "Embedded PGlite"}
+                              {dbInfo?.backend === "postgres" || dbInfo?.mode === "external"
+                                ? "PostgreSQL Server"
+                                : "Embedded PGlite"}
                             </span>
                           </div>
                           <div className="text-[11px] text-zinc-400 truncate mt-0.5 font-mono">
-                            {dbInfo ? `${dbInfo.version} · ${dbInfo.location}` : "PostgreSQL active"}
+                            {dbInfo
+                              ? [dbInfo.version, dbInfo.target || dbInfo.location]
+                                  .filter((s) => Boolean(s && String(s).trim()))
+                                  .join(" · ") || "PostgreSQL active"
+                              : "PostgreSQL active"}
                           </div>
                         </div>
                       </div>
@@ -1271,12 +1304,23 @@ export function SettingsModal({
                             </select>
                             <button
                               type="button"
-                              disabled={clientBusy}
+                              disabled={clientBusy || isClientUpToDate}
                               onClick={() => handleDownloadClientVersion()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 shrink-0"
+                              title={
+                                isClientUpToDate
+                                  ? `Уже установлена версия v${clientVersionDisplay}`
+                                  : `Установить версию v${effectiveClientTargetVer}`
+                              }
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition ${
+                                isClientUpToDate && !clientBusy
+                                  ? "bg-white/[0.06] border border-white/[0.08] text-zinc-400 cursor-not-allowed"
+                                  : "bg-violet-600 hover:bg-violet-500 text-white cursor-pointer disabled:opacity-50"
+                              }`}
                             >
                               {clientBusy ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : isClientUpToDate ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
                               ) : (
                                 <Download className="w-3.5 h-3.5" />
                               )}
@@ -1286,7 +1330,9 @@ export function SettingsModal({
                                     clientUpdateProgress.percent > 0
                                     ? `${clientUpdateProgress.percent}%`
                                     : "Установка..."
-                                  : "Установить"}
+                                  : isClientUpToDate
+                                    ? "Актуальна"
+                                    : "Установить"}
                               </span>
                             </button>
                           </div>
@@ -1390,12 +1436,23 @@ export function SettingsModal({
                             </select>
                             <button
                               type="button"
-                              disabled={serverBusy || (!isAdmin && !isLocalDocker)}
+                              disabled={serverBusy || isServerUpToDate || (!isAdmin && !isLocalDocker)}
                               onClick={() => handleUpdateServerVersion()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 shrink-0"
+                              title={
+                                isServerUpToDate
+                                  ? `На сервере уже установлена версия v${serverVersionDisplay}`
+                                  : `Обновить сервер до v${effectiveServerTargetVer}`
+                              }
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition ${
+                                isServerUpToDate && !serverBusy
+                                  ? "bg-white/[0.06] border border-white/[0.08] text-zinc-400 cursor-not-allowed"
+                                  : "bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                              }`}
                             >
                               {serverBusy ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : isServerUpToDate ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
                               ) : (
                                 <ArrowUpCircle className="w-3.5 h-3.5" />
                               )}
@@ -1405,9 +1462,11 @@ export function SettingsModal({
                                     serverSelfUpdateProgress.percent > 0
                                     ? `${serverSelfUpdateProgress.percent}%`
                                     : "Обновление..."
-                                  : canApplyServerDirectly
-                                    ? "Обновить"
-                                    : "План"}
+                                  : isServerUpToDate
+                                    ? "Актуальна"
+                                    : canApplyServerDirectly
+                                      ? "Обновить"
+                                      : "План"}
                               </span>
                             </button>
                           </div>

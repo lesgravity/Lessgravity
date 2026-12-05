@@ -149,10 +149,12 @@ export interface AuthMeResponse {
     name: string
     version: string
     database?: {
-      engine: "postgresql"
-      mode: "external" | "embedded"
+      backend?: "postgres" | "pglite"
+      engine?: "postgresql"
+      mode?: "external" | "embedded"
       version: string
-      location: string
+      target?: string
+      location?: string
     }
     isLocalDeploy: boolean
     adminKeySource?: string

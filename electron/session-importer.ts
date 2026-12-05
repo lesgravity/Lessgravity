@@ -1,6 +1,53 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { createRequire } from "node:module"
 import os from "node:os"
 import { basename, join, relative, resolve } from "node:path"
+
+interface SqliteStatementLike {
+  all: (...params: unknown[]) => Array<Record<string, unknown>>
+  get: (...params: unknown[]) => Record<string, unknown> | undefined
+}
+
+interface SqliteDatabaseLike {
+  prepare: (sql: string) => SqliteStatementLike
+  close: () => void
+}
+
+const nodeRequire = createRequire(__filename)
+
+function openReadOnlySqlite(dbPath: string): SqliteDatabaseLike | null {
+  if (!existsSync(dbPath)) return null
+  try {
+    const mod = nodeRequire("node:sqlite") as {
+      DatabaseSync?: new (path: string, opts?: { readOnly?: boolean }) => SqliteDatabaseLike
+    }
+    if (!mod?.DatabaseSync) return null
+    return new mod.DatabaseSync(dbPath, { readOnly: true })
+  } catch {
+    return null
+  }
+}
+
+function toIsoTimestamp(raw: unknown, fallbackIso: string): string {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    const ms = raw > 1e12 ? raw : raw * 1000
+    const d = new Date(ms)
+    return Number.isNaN(d.getTime()) ? fallbackIso : d.toISOString()
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const d = new Date(raw.trim())
+    return Number.isNaN(d.getTime()) ? fallbackIso : d.toISOString()
+  }
+  return fallbackIso
+}
+
+function isValidModelName(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  if (trimmed === "<synthetic>" || trimmed === "synthetic" || trimmed === "unknown") return false
+  return true
+}
 
 export type ExternalAiAppId =
   | "claude_code"
@@ -163,7 +210,7 @@ function parseClaudeCodeFile(filePath: string): {
     if (!msg) continue
     const roleRaw = String(msg.role || rec.type || "")
     if (roleRaw !== "user" && roleRaw !== "assistant") continue
-    if (typeof msg.model === "string" && msg.model) model = msg.model
+    if (isValidModelName(msg.model)) model = msg.model.trim()
     const { text, thinking } = extractTextFromContent(msg.content)
     if (!text && !thinking) continue
     if (roleRaw === "user" && !title) title = makeTitleFromText(text, "")
@@ -171,7 +218,7 @@ function parseClaudeCodeFile(filePath: string): {
       role: roleRaw,
       content: text,
       ...(thinking ? { thinking } : {}),
-      ...(typeof msg.model === "string" ? { model: msg.model } : {}),
+      ...(isValidModelName(msg.model) ? { model: msg.model.trim() } : {}),
       ...(ts ? { createdAt: ts } : {}),
     })
   }
@@ -356,12 +403,13 @@ function parseAntigravityFile(filePath: string): {
   updatedAt: string
   messages: ImportedMessagePayload[]
 } | null {
-  const raw = safeReadText(filePath)
+  const raw = safeReadText(filePath, 32 * 1024 * 1024)
   if (!raw) return null
   const lines = raw.split(/\r?\n/).filter((l) => l.trim().startsWith("{"))
   const messages: ImportedMessagePayload[] = []
   let title = ""
   let projectRootPath = ""
+  let model = ""
   let firstTs = ""
   let lastTs = ""
 
@@ -372,32 +420,57 @@ function parseAntigravityFile(filePath: string): {
     } catch {
       continue
     }
-    const ts = typeof rec.timestamp === "string" ? rec.timestamp : ""
+    const ts =
+      typeof rec.created_at === "string"
+        ? rec.created_at
+        : typeof rec.timestamp === "string"
+          ? rec.timestamp
+          : ""
     if (ts) {
       if (!firstTs) firstTs = ts
       lastTs = ts
     }
-    const roleRaw = String(rec.role || rec.type || "").toLowerCase()
-    const isUser = roleRaw === "user" || roleRaw === "human"
-    const isAsst = roleRaw === "assistant" || roleRaw === "model"
+
+    const typeRaw = String(rec.type || "").toUpperCase()
+    const roleRaw = String(rec.role || "").toLowerCase()
+    const isUser = typeRaw === "USER_INPUT" || roleRaw === "user" || roleRaw === "human"
+    const isAsst =
+      typeRaw === "PLANNER_RESPONSE" || roleRaw === "assistant" || roleRaw === "model"
+
+    // Even in system/context entries, harvest Active Workspaces if not found yet
+    if (!projectRootPath && typeof rec.content === "string") {
+      const wsMatch = /Active Workspaces:\s*\n-\s*([^\n]+)/i.exec(rec.content)
+      if (wsMatch?.[1]) projectRootPath = wsMatch[1].trim()
+    }
     if (!isUser && !isAsst) continue
+
+    if (isValidModelName(rec.model)) model = rec.model.trim()
     const contentSource = rec.content ?? rec.text ?? rec.parts ?? rec.message
-    const { text, thinking } = extractTextFromContent(contentSource)
-    if (!text && !thinking) continue
-    if (!projectRootPath) {
+    const extracted = extractTextFromContent(contentSource)
+    const directThinking = typeof rec.thinking === "string" ? rec.thinking.trim() : ""
+    const thinking = extracted.thinking || directThinking
+    let text = extracted.text
+
+    if (!projectRootPath && text) {
       const wsMatch = /Active Workspaces:\s*\n-\s*([^\n]+)/i.exec(text)
       if (wsMatch?.[1]) projectRootPath = wsMatch[1].trim()
     }
     // Extract clean user request if wrapped in <USER_REQUEST>
-    let cleanText = text
-    const urMatch = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text)
-    if (isUser && urMatch?.[1]) cleanText = urMatch[1].trim()
-    if (!cleanText && !thinking) continue
-    if (isUser && !title) title = makeTitleFromText(cleanText, "")
+    if (isUser && text) {
+      const urMatch = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text)
+      if (urMatch?.[1]) text = urMatch[1].trim()
+      else if (text.startsWith("<CONTEXT_SUMMARY>")) {
+        // Skip synthetic context compaction summaries without a user request
+        continue
+      }
+    }
+    if (!text && !thinking) continue
+    if (isUser && !title) title = makeTitleFromText(text, "")
     messages.push({
       role: isUser ? "user" : "assistant",
-      content: cleanText,
+      content: text,
       ...(thinking ? { thinking } : {}),
+      ...(isAsst && isValidModelName(rec.model) ? { model: rec.model.trim() } : {}),
       ...(ts ? { createdAt: ts } : {}),
     })
   }
@@ -407,7 +480,7 @@ function parseAntigravityFile(filePath: string): {
   return {
     title: title || "Antigravity Session",
     projectRootPath,
-    model: "",
+    model,
     createdAt: firstTs || fallbackIso,
     updatedAt: lastTs || fallbackIso,
     messages,
@@ -534,26 +607,107 @@ function scanGeminiCli(): DiscoveredExternalSession[] {
 }
 
 // ============================================================================
-// 5. GitHub Copilot Chat (VS Code workspaceStorage/*/chatSessions/*.json)
+// 5. GitHub Copilot (VS Code Chat JSON/JSONL + Copilot session-store.db + session-state events)
 // ============================================================================
-function getVsCodeWorkspaceStorageDirs(): string[] {
+function getVsCodeUserDirs(): string[] {
   const home = os.homedir()
   const candidates =
     process.platform === "darwin"
       ? [
-          join(home, "Library", "Application Support", "Code", "User", "workspaceStorage"),
-          join(home, "Library", "Application Support", "Code - Insiders", "User", "workspaceStorage"),
+          join(home, "Library", "Application Support", "Code", "User"),
+          join(home, "Library", "Application Support", "Code - Insiders", "User"),
         ]
       : process.platform === "win32"
         ? [
-            join(process.env.APPDATA || join(home, "AppData", "Roaming"), "Code", "User", "workspaceStorage"),
-            join(process.env.APPDATA || join(home, "AppData", "Roaming"), "Code - Insiders", "User", "workspaceStorage"),
+            join(process.env.APPDATA || join(home, "AppData", "Roaming"), "Code", "User"),
+            join(process.env.APPDATA || join(home, "AppData", "Roaming"), "Code - Insiders", "User"),
           ]
         : [
-            join(home, ".config", "Code", "User", "workspaceStorage"),
-            join(home, ".config", "Code - Insiders", "User", "workspaceStorage"),
+            join(home, ".config", "Code", "User"),
+            join(home, ".config", "Code - Insiders", "User"),
           ]
   return candidates.filter((d) => existsSync(d))
+}
+
+function setNestedPath(target: Record<string, unknown>, pathKeys: Array<string | number>, value: unknown): void {
+  if (!pathKeys.length) return
+  let cur: unknown = target
+  for (let i = 0; i < pathKeys.length - 1; i++) {
+    const k = pathKeys[i]
+    const nextKey = pathKeys[i + 1]
+    if (cur && typeof cur === "object") {
+      const obj = cur as Record<string | number, unknown>
+      if (obj[k] === undefined || obj[k] === null || typeof obj[k] !== "object") {
+        obj[k] = typeof nextKey === "number" ? [] : {}
+      }
+      cur = obj[k]
+    } else {
+      return
+    }
+  }
+  if (cur && typeof cur === "object") {
+    ;(cur as Record<string | number, unknown>)[pathKeys[pathKeys.length - 1]] = value
+  }
+}
+
+function appendNestedPath(target: Record<string, unknown>, pathKeys: Array<string | number>, value: unknown): void {
+  if (!pathKeys.length) return
+  let cur: unknown = target
+  for (let i = 0; i < pathKeys.length - 1; i++) {
+    const k = pathKeys[i]
+    const nextKey = pathKeys[i + 1]
+    if (cur && typeof cur === "object") {
+      const obj = cur as Record<string | number, unknown>
+      if (obj[k] === undefined || obj[k] === null || typeof obj[k] !== "object") {
+        obj[k] = typeof nextKey === "number" ? [] : {}
+      }
+      cur = obj[k]
+    } else {
+      return
+    }
+  }
+  if (cur && typeof cur === "object") {
+    const last = pathKeys[pathKeys.length - 1]
+    const obj = cur as Record<string | number, unknown>
+    if (!Array.isArray(obj[last])) obj[last] = []
+    const arr = obj[last] as unknown[]
+    if (Array.isArray(value)) arr.push(...value)
+    else arr.push(value)
+  }
+}
+
+/**
+ * Reconstructs modern VS Code Copilot incremental `.jsonl` chat sessions (`kind: 0|1|2`)
+ * as well as classic `.json` chat session snapshots.
+ */
+function loadVsCodeChatSessionObject(filePath: string): Record<string, unknown> | null {
+  const raw = safeReadText(filePath, 24 * 1024 * 1024)
+  if (!raw) return null
+  if (filePath.endsWith(".json")) {
+    try {
+      return JSON.parse(raw) as Record<string, unknown>
+    } catch {
+      return null
+    }
+  }
+  const lines = raw.split(/\r?\n/).filter((l) => l.trim().startsWith("{"))
+  let state: Record<string, unknown> | null = null
+  for (const line of lines) {
+    let rec: { kind?: number; k?: Array<string | number>; v?: unknown }
+    try {
+      rec = JSON.parse(line) as { kind?: number; k?: Array<string | number>; v?: unknown }
+    } catch {
+      continue
+    }
+    if (rec.kind === 0 && rec.v && typeof rec.v === "object" && !Array.isArray(rec.v)) {
+      state = rec.v as Record<string, unknown>
+    } else if (state && rec.kind === 1 && Array.isArray(rec.k)) {
+      setNestedPath(state, rec.k, rec.v)
+    } else if (state && rec.kind === 2 && Array.isArray(rec.k)) {
+      appendNestedPath(state, rec.k, rec.v)
+    }
+  }
+  return state
 }
 
 function parseCopilotChatFile(filePath: string, workspaceRoot: string): {
@@ -564,22 +718,22 @@ function parseCopilotChatFile(filePath: string, workspaceRoot: string): {
   updatedAt: string
   messages: ImportedMessagePayload[]
 } | null {
-  const raw = safeReadText(filePath)
-  if (!raw) return null
-  let json: Record<string, unknown>
-  try {
-    json = JSON.parse(raw) as Record<string, unknown>
-  } catch {
-    return null
-  }
+  const json = loadVsCodeChatSessionObject(filePath)
+  if (!json) return null
   const reqs = Array.isArray(json.requests) ? (json.requests as Array<Record<string, unknown>>) : []
   const messages: ImportedMessagePayload[] = []
   let title = typeof json.customTitle === "string" ? json.customTitle.trim() : ""
   let model = ""
 
   for (const r of reqs) {
+    if (!r || typeof r !== "object") continue
     const userMsg = r.message && typeof r.message === "object" ? (r.message as Record<string, unknown>) : null
-    const userText = typeof userMsg?.text === "string" ? userMsg.text.trim() : ""
+    const userText =
+      typeof userMsg?.text === "string"
+        ? userMsg.text.trim()
+        : typeof r.message === "string"
+          ? r.message.trim()
+          : ""
     const ts = typeof r.timestamp === "number" ? new Date(r.timestamp).toISOString() : undefined
     if (userText) {
       if (!title) title = makeTitleFromText(userText, "")
@@ -588,20 +742,30 @@ function parseCopilotChatFile(filePath: string, workspaceRoot: string): {
     if (typeof r.modelId === "string" && r.modelId) model = r.modelId.replace(/^copilot\//, "")
     const respArr = Array.isArray(r.response) ? (r.response as Array<Record<string, unknown>>) : []
     const respText = respArr
-      .map((part) => (typeof part.value === "string" ? part.value : ""))
+      .map((part) => {
+        if (!part || typeof part !== "object") return ""
+        if (typeof part.value === "string") return part.value
+        if (part.value && typeof part.value === "object" && typeof (part.value as { value?: unknown }).value === "string") {
+          return String((part.value as { value: string }).value)
+        }
+        return ""
+      })
       .filter(Boolean)
       .join("")
       .trim()
     if (respText) {
-      messages.push({ role: "assistant", content: respText, ...(model ? { model } : {}), ...(ts ? { createdAt: ts } : {}) })
+      messages.push({
+        role: "assistant",
+        content: respText,
+        ...(model ? { model } : {}),
+        ...(ts ? { createdAt: ts } : {}),
+      })
     }
   }
   if (messages.length === 0) return null
   const st = statSync(filePath)
-  const createdIso =
-    typeof json.creationDate === "number" ? new Date(json.creationDate).toISOString() : st.mtime.toISOString()
-  const updatedIso =
-    typeof json.lastMessageDate === "number" ? new Date(json.lastMessageDate).toISOString() : st.mtime.toISOString()
+  const createdIso = toIsoTimestamp(json.creationDate, st.mtime.toISOString())
+  const updatedIso = toIsoTimestamp(json.lastMessageDate, st.mtime.toISOString())
   return {
     title: title || "Copilot Chat",
     projectRootPath: workspaceRoot,
@@ -612,39 +776,319 @@ function parseCopilotChatFile(filePath: string, workspaceRoot: string): {
   }
 }
 
+function readCopilotDbSession(
+  dbPath: string,
+  sessionId: string
+): {
+  title: string
+  projectRootPath: string
+  model: string
+  createdAt: string
+  updatedAt: string
+  messages: ImportedMessagePayload[]
+} | null {
+  const db = openReadOnlySqlite(dbPath)
+  if (!db) return null
+  try {
+    const sess = db
+      .prepare("SELECT id, cwd, repository, summary, created_at, updated_at FROM sessions WHERE id = ?")
+      .get(sessionId)
+    if (!sess) return null
+    const turns = db
+      .prepare(
+        "SELECT turn_index, user_message, assistant_response, timestamp FROM turns WHERE session_id = ? ORDER BY turn_index ASC, id ASC"
+      )
+      .all(sessionId)
+    let model = ""
+    try {
+      const mRow = db
+        .prepare("SELECT model FROM assistant_usage_events WHERE session_id = ? AND model IS NOT NULL AND model != '' ORDER BY id DESC LIMIT 1")
+        .get(sessionId)
+      if (isValidModelName(mRow?.model)) model = mRow.model.trim()
+    } catch {
+      // optional table
+    }
+
+    const messages: ImportedMessagePayload[] = []
+    let firstUserText = ""
+    for (const t of turns) {
+      const ts = typeof t.timestamp === "string" && t.timestamp ? t.timestamp : undefined
+      const u = typeof t.user_message === "string" ? t.user_message.trim() : ""
+      const a = typeof t.assistant_response === "string" ? t.assistant_response.trim() : ""
+      if (u) {
+        if (!firstUserText) firstUserText = u
+        messages.push({ role: "user", content: u, ...(ts ? { createdAt: ts } : {}) })
+      }
+      if (a) {
+        messages.push({
+          role: "assistant",
+          content: a,
+          ...(model ? { model } : {}),
+          ...(ts ? { createdAt: ts } : {}),
+        })
+      }
+    }
+    if (messages.length === 0) return null
+    const fallbackIso = new Date().toISOString()
+    const summary = typeof sess.summary === "string" ? sess.summary.trim() : ""
+    return {
+      title: summary ? makeTitleFromText(summary, "Copilot Session") : makeTitleFromText(firstUserText, "Copilot Session"),
+      projectRootPath: typeof sess.cwd === "string" ? sess.cwd.trim() : "",
+      model,
+      createdAt: toIsoTimestamp(sess.created_at, fallbackIso),
+      updatedAt: toIsoTimestamp(sess.updated_at, fallbackIso),
+      messages,
+    }
+  } catch {
+    return null
+  } finally {
+    db.close()
+  }
+}
+
+function parseCopilotEventsFile(filePath: string): {
+  title: string
+  projectRootPath: string
+  model: string
+  createdAt: string
+  updatedAt: string
+  messages: ImportedMessagePayload[]
+} | null {
+  const raw = safeReadText(filePath, 48 * 1024 * 1024)
+  if (!raw) return null
+  let projectRootPath = ""
+  let title = ""
+  let model = ""
+  let firstTs = ""
+  let lastTs = ""
+
+  // Read sibling workspace.yaml metadata if present
+  const wsYamlPath = join(resolve(filePath, ".."), "workspace.yaml")
+  const wsYaml = safeReadText(wsYamlPath, 32 * 1024)
+  if (wsYaml) {
+    const cwdMatch = /^cwd:\s*(.+)$/m.exec(wsYaml)
+    if (cwdMatch?.[1]) projectRootPath = cwdMatch[1].trim().replace(/^['"]|['"]$/g, "")
+    const nameMatch = /^name:\s*(.+)$/m.exec(wsYaml)
+    if (nameMatch?.[1]) title = nameMatch[1].trim().replace(/^['"]|['"]$/g, "")
+  }
+
+  const messages: ImportedMessagePayload[] = []
+  const lines = raw.split(/\r?\n/)
+  for (const line of lines) {
+    if (!line.startsWith("{")) continue
+    let rec: { type?: string; timestamp?: string; data?: Record<string, unknown> }
+    try {
+      rec = JSON.parse(line) as { type?: string; timestamp?: string; data?: Record<string, unknown> }
+    } catch {
+      continue
+    }
+    const ts = typeof rec.timestamp === "string" ? rec.timestamp : ""
+    if (ts) {
+      if (!firstTs) firstTs = ts
+      lastTs = ts
+    }
+    const d = rec.data && typeof rec.data === "object" ? rec.data : {}
+    if (rec.type === "session.start") {
+      if (isValidModelName(d.selectedModel)) model = d.selectedModel.trim()
+      const ctx = d.context && typeof d.context === "object" ? (d.context as Record<string, unknown>) : null
+      if (!projectRootPath && typeof ctx?.cwd === "string") projectRootPath = ctx.cwd.trim()
+    } else if (rec.type === "user.message") {
+      const content = typeof d.content === "string" ? d.content.trim() : ""
+      if (!content) continue
+      if (!title) title = makeTitleFromText(content, "")
+      messages.push({ role: "user", content, ...(ts ? { createdAt: ts } : {}) })
+    } else if (rec.type === "assistant.message") {
+      if (isValidModelName(d.model)) model = d.model.trim()
+      const content = typeof d.content === "string" ? d.content.trim() : ""
+      const thinking = typeof d.reasoningText === "string" ? d.reasoningText.trim() : ""
+      if (!content && !thinking) continue
+      messages.push({
+        role: "assistant",
+        content,
+        ...(thinking ? { thinking } : {}),
+        ...(isValidModelName(d.model) ? { model: d.model.trim() } : model ? { model } : {}),
+        ...(ts ? { createdAt: ts } : {}),
+      })
+    }
+  }
+  if (messages.length === 0) return null
+  const st = statSync(filePath)
+  const fallbackIso = st.mtime.toISOString()
+  return {
+    title: title || "GitHub Copilot Session",
+    projectRootPath,
+    model,
+    createdAt: firstTs || fallbackIso,
+    updatedAt: lastTs || fallbackIso,
+    messages,
+  }
+}
+
 function scanCopilotVsCode(): DiscoveredExternalSession[] {
   const out: DiscoveredExternalSession[] = []
-  for (const storageRoot of getVsCodeWorkspaceStorageDirs()) {
+  const seenIds = new Set<string>()
+  const home = os.homedir()
+  const vsUserDirs = getVsCodeUserDirs()
+
+  // 1. Copilot SQLite session-store.db (~/.copilot/session-store.db + VS Code globalStorage/github.copilot-chat/session-store.db)
+  const storeCandidates = [
+    join(home, ".copilot", "session-store.db"),
+    ...vsUserDirs.map((d) => join(d, "globalStorage", "github.copilot-chat", "session-store.db")),
+  ]
+  for (const dbPath of storeCandidates) {
+    const db = openReadOnlySqlite(dbPath)
+    if (!db) continue
     try {
-      for (const wsEntry of readdirSync(storageRoot, { withFileTypes: true })) {
-        if (!wsEntry.isDirectory()) continue
-        const wsDir = join(storageRoot, wsEntry.name)
-        const chatDir = join(wsDir, "chatSessions")
-        if (!existsSync(chatDir)) continue
-        let workspaceRoot = ""
-        const wsJsonRaw = safeReadText(join(wsDir, "workspace.json"), 64 * 1024)
-        if (wsJsonRaw) {
-          try {
-            const wj = JSON.parse(wsJsonRaw) as { folder?: string }
-            if (typeof wj.folder === "string" && wj.folder.startsWith("file://")) {
-              workspaceRoot = decodeURIComponent(new URL(wj.folder).pathname)
+      const rows = db
+        .prepare(
+          `SELECT s.id, s.cwd, s.summary, s.created_at, s.updated_at,
+                  (SELECT count(*) FROM turns t WHERE t.session_id = s.id) as turn_count,
+                  (SELECT user_message FROM turns t WHERE t.session_id = s.id AND user_message IS NOT NULL AND trim(user_message) != '' ORDER BY t.turn_index ASC, t.id ASC LIMIT 1) as first_user
+           FROM sessions s
+           ORDER BY s.updated_at DESC
+           LIMIT 120`
+        )
+        .all()
+      for (const r of rows) {
+        const sid = String(r.id || "")
+        if (!sid || seenIds.has(sid)) continue
+        const turnCount = Number(r.turn_count || 0)
+        if (turnCount <= 0) continue
+        seenIds.add(sid)
+        let model = ""
+        try {
+          const mRow = db
+            .prepare("SELECT model FROM assistant_usage_events WHERE session_id = ? AND model IS NOT NULL AND model != '' ORDER BY id DESC LIMIT 1")
+            .get(sid)
+          if (isValidModelName(mRow?.model)) model = mRow.model.trim()
+        } catch {
+          // ignore
+        }
+        const cwd = typeof r.cwd === "string" ? r.cwd.trim() : ""
+        const summary = typeof r.summary === "string" ? r.summary.trim() : ""
+        const firstUser = typeof r.first_user === "string" ? r.first_user.trim() : ""
+        const fallbackIso = new Date().toISOString()
+        out.push({
+          externalKey: `copilot_vscode:${sid}`,
+          sourceApp: "copilot_vscode",
+          sourceAppLabel: APP_LABELS.copilot_vscode,
+          title: summary ? makeTitleFromText(summary, "Copilot Session") : makeTitleFromText(firstUser, "Copilot Session"),
+          projectName: cwd ? basename(cwd) : "",
+          projectRootPath: cwd,
+          model,
+          messageCount: turnCount * 2,
+          createdAt: toIsoTimestamp(r.created_at, fallbackIso),
+          updatedAt: toIsoTimestamp(r.updated_at, fallbackIso),
+          filePath: `${dbPath}#copilot_db:${sid}`,
+        })
+      }
+    } catch {
+      // ignore incompatible db
+    } finally {
+      db.close()
+    }
+  }
+
+  // 2. Copilot Agent ~/.copilot/session-state/*/events.jsonl (for sessions not already in session-store.db)
+  const stateDir = join(home, ".copilot", "session-state")
+  if (existsSync(stateDir)) {
+    try {
+      for (const entry of readdirSync(stateDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.startsWith(".") || seenIds.has(entry.name)) continue
+        const evFile = join(stateDir, entry.name, "events.jsonl")
+        if (!existsSync(evFile)) continue
+        const parsed = parseCopilotEventsFile(evFile)
+        if (!parsed) continue
+        seenIds.add(entry.name)
+        out.push({
+          externalKey: `copilot_vscode:${entry.name}`,
+          sourceApp: "copilot_vscode",
+          sourceAppLabel: APP_LABELS.copilot_vscode,
+          title: parsed.title,
+          projectName: parsed.projectRootPath ? basename(parsed.projectRootPath) : "",
+          projectRootPath: parsed.projectRootPath,
+          model: parsed.model,
+          messageCount: parsed.messages.length,
+          createdAt: parsed.createdAt,
+          updatedAt: parsed.updatedAt,
+          filePath: evFile,
+        })
+        if (out.length >= 120) return out
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 3. VS Code workspaceStorage/*/chatSessions/*.{json,jsonl} + globalStorage/emptyWindowChatSessions/*.{json,jsonl}
+  for (const userDir of vsUserDirs) {
+    const storageRoot = join(userDir, "workspaceStorage")
+    if (existsSync(storageRoot)) {
+      try {
+        for (const wsEntry of readdirSync(storageRoot, { withFileTypes: true })) {
+          if (!wsEntry.isDirectory()) continue
+          const wsDir = join(storageRoot, wsEntry.name)
+          const chatDir = join(wsDir, "chatSessions")
+          if (!existsSync(chatDir)) continue
+          let workspaceRoot = ""
+          const wsJsonRaw = safeReadText(join(wsDir, "workspace.json"), 64 * 1024)
+          if (wsJsonRaw) {
+            try {
+              const wj = JSON.parse(wsJsonRaw) as { folder?: string }
+              if (typeof wj.folder === "string" && wj.folder.startsWith("file://")) {
+                workspaceRoot = decodeURIComponent(new URL(wj.folder).pathname)
+              }
+            } catch {
+              // ignore
             }
-          } catch {
-            // ignore
+          }
+          for (const f of readdirSync(chatDir, { withFileTypes: true })) {
+            if (!f.isFile() || (!f.name.endsWith(".json") && !f.name.endsWith(".jsonl"))) continue
+            const sid = f.name.replace(/\.jsonl?$/, "")
+            if (seenIds.has(sid)) continue
+            const full = join(chatDir, f.name)
+            const parsed = parseCopilotChatFile(full, workspaceRoot)
+            if (!parsed) continue
+            seenIds.add(sid)
+            out.push({
+              externalKey: `copilot_vscode:${wsEntry.name}:${sid}`,
+              sourceApp: "copilot_vscode",
+              sourceAppLabel: APP_LABELS.copilot_vscode,
+              title: parsed.title,
+              projectName: workspaceRoot ? basename(workspaceRoot) : "",
+              projectRootPath: workspaceRoot,
+              model: parsed.model,
+              messageCount: parsed.messages.length,
+              createdAt: parsed.createdAt,
+              updatedAt: parsed.updatedAt,
+              filePath: full,
+            })
+            if (out.length >= 120) return out
           }
         }
-        for (const f of readdirSync(chatDir, { withFileTypes: true })) {
-          if (!f.isFile() || !f.name.endsWith(".json")) continue
-          const full = join(chatDir, f.name)
-          const parsed = parseCopilotChatFile(full, workspaceRoot)
+      } catch {
+        // ignore
+      }
+    }
+
+    const emptyChatDir = join(userDir, "globalStorage", "emptyWindowChatSessions")
+    if (existsSync(emptyChatDir)) {
+      try {
+        for (const f of readdirSync(emptyChatDir, { withFileTypes: true })) {
+          if (!f.isFile() || (!f.name.endsWith(".json") && !f.name.endsWith(".jsonl"))) continue
+          const sid = f.name.replace(/\.jsonl?$/, "")
+          if (seenIds.has(sid)) continue
+          const full = join(emptyChatDir, f.name)
+          const parsed = parseCopilotChatFile(full, "")
           if (!parsed) continue
+          seenIds.add(sid)
           out.push({
-            externalKey: `copilot_vscode:${wsEntry.name}:${basename(f.name, ".json")}`,
+            externalKey: `copilot_vscode:global:${sid}`,
             sourceApp: "copilot_vscode",
             sourceAppLabel: APP_LABELS.copilot_vscode,
             title: parsed.title,
-            projectName: workspaceRoot ? basename(workspaceRoot) : "",
-            projectRootPath: workspaceRoot,
+            projectName: "",
+            projectRootPath: "",
             model: parsed.model,
             messageCount: parsed.messages.length,
             createdAt: parsed.createdAt,
@@ -653,70 +1097,297 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
           })
           if (out.length >= 120) return out
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }
   return out
 }
 
 // ============================================================================
-// 6. ZCode (~/.zcode/sessions/**/*.json or ~/.zcode/*.jsonl)
+// 6. ZCode (~/.zcode/cli/db/db.sqlite + legacy ~/.zcode/**/*.json)
 // ============================================================================
+function extractZCodeModel(msgObj: Record<string, unknown>): string {
+  if (isValidModelName(msgObj.modelId)) return msgObj.modelId.trim()
+  const m = msgObj.model && typeof msgObj.model === "object" ? (msgObj.model as Record<string, unknown>) : null
+  if (m && isValidModelName(m.modelID)) return m.modelID.trim()
+  if (m && isValidModelName(m.modelId)) return m.modelId.trim()
+  if (isValidModelName(msgObj.model)) return msgObj.model.trim()
+  const sel =
+    msgObj.modelSelection && typeof msgObj.modelSelection === "object"
+      ? (msgObj.modelSelection as Record<string, unknown>)
+      : null
+  if (sel && isValidModelName(sel.modelId)) return sel.modelId.trim()
+  if (sel && isValidModelName(sel.modelID)) return sel.modelID.trim()
+  return ""
+}
+
+function readZCodeDbSession(
+  dbPath: string,
+  sessionId: string
+): {
+  title: string
+  projectRootPath: string
+  model: string
+  createdAt: string
+  updatedAt: string
+  messages: ImportedMessagePayload[]
+} | null {
+  const db = openReadOnlySqlite(dbPath)
+  if (!db) return null
+  try {
+    const sess = db
+      .prepare("SELECT id, title, directory, path, time_created, time_updated FROM session WHERE id = ?")
+      .get(sessionId)
+    if (!sess) return null
+
+    const msgRows = db
+      .prepare(
+        "SELECT id, time_created, sequence, data FROM message WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC"
+      )
+      .all(sessionId)
+
+    const partRows = db
+      .prepare(
+        "SELECT message_id, time_created, sequence, data FROM part WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC"
+      )
+      .all(sessionId)
+
+    const partsByMsg = new Map<string, Array<Record<string, unknown>>>()
+    for (const p of partRows) {
+      const mid = String(p.message_id || "")
+      if (!mid) continue
+      try {
+        const parsedPart = JSON.parse(String(p.data || "{}")) as Record<string, unknown>
+        const list = partsByMsg.get(mid) || []
+        list.push(parsedPart)
+        partsByMsg.set(mid, list)
+      } catch {
+        // skip malformed part
+      }
+    }
+
+    const messages: ImportedMessagePayload[] = []
+    let model = ""
+    let firstUserText = ""
+    const fallbackIso = new Date().toISOString()
+
+    for (const row of msgRows) {
+      let msgObj: Record<string, unknown>
+      try {
+        msgObj = JSON.parse(String(row.data || "{}")) as Record<string, unknown>
+      } catch {
+        continue
+      }
+      const roleRaw = String(msgObj.role || "").toLowerCase()
+      if (roleRaw !== "user" && roleRaw !== "assistant") continue
+      const mModel = extractZCodeModel(msgObj)
+      if (mModel) model = mModel
+
+      const mid = String(row.id || "")
+      const parts = partsByMsg.get(mid) || []
+      const textChunks: string[] = []
+      const thinkChunks: string[] = []
+      for (const p of parts) {
+        const pType = String(p.type || "")
+        if (pType === "text" && typeof p.text === "string" && p.text.trim()) {
+          textChunks.push(p.text.trim())
+        } else if (pType === "reasoning" && typeof p.text === "string" && p.text.trim()) {
+          thinkChunks.push(p.text.trim())
+        }
+      }
+      if (textChunks.length === 0 && typeof msgObj.content === "string" && msgObj.content.trim()) {
+        textChunks.push(msgObj.content.trim())
+      }
+      const content = textChunks.join("\n\n").trim()
+      const thinking = thinkChunks.join("\n\n").trim()
+      if (!content && !thinking) continue
+
+      if (roleRaw === "user" && !firstUserText && content) firstUserText = content
+      const createdAt = toIsoTimestamp(row.time_created, fallbackIso)
+      messages.push({
+        role: roleRaw,
+        content,
+        ...(thinking ? { thinking } : {}),
+        ...(roleRaw === "assistant" && mModel ? { model: mModel } : {}),
+        createdAt,
+      })
+    }
+
+    if (messages.length === 0) return null
+    const rawTitle = typeof sess.title === "string" ? sess.title.trim() : ""
+    const cwd =
+      typeof sess.directory === "string" && sess.directory.trim()
+        ? sess.directory.trim()
+        : typeof sess.path === "string"
+          ? sess.path.trim()
+          : ""
+    return {
+      title: rawTitle || makeTitleFromText(firstUserText, "ZCode Session"),
+      projectRootPath: cwd,
+      model,
+      createdAt: toIsoTimestamp(sess.time_created, fallbackIso),
+      updatedAt: toIsoTimestamp(sess.time_updated, fallbackIso),
+      messages,
+    }
+  } catch {
+    return null
+  } finally {
+    db.close()
+  }
+}
+
 function scanZCode(): DiscoveredExternalSession[] {
-  const root = join(os.homedir(), ".zcode")
+  const home = os.homedir()
+  const root = join(home, ".zcode")
   if (!existsSync(root)) return []
   const out: DiscoveredExternalSession[] = []
-  const walk = (dir: string, depth: number) => {
-    if (depth > 4 || out.length >= 60) return
-    let entries
+  const seenIds = new Set<string>()
+
+  // 1. Primary ZCode SQLite database (~/.zcode/cli/db/db.sqlite)
+  const dbPath = join(root, "cli", "db", "db.sqlite")
+  const db = openReadOnlySqlite(dbPath)
+  if (db) {
     try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const e of entries) {
-      const full = join(dir, e.name)
-      if (e.isDirectory()) {
-        if (e.name === "node_modules" || e.name === "cache") continue
-        walk(full, depth + 1)
-      } else if (e.isFile() && e.name.endsWith(".json")) {
-        const raw = safeReadText(full, 2 * 1024 * 1024)
-        if (!raw) continue
+      const sessions = db
+        .prepare(
+          `SELECT s.id, s.title, s.directory, s.path, s.time_created, s.time_updated,
+                  (SELECT count(*) FROM message m WHERE m.session_id = s.id) as msg_count
+           FROM session s
+           WHERE s.parent_id IS NULL
+             AND (s.time_deleted IS NULL OR s.time_deleted = 0)
+           ORDER BY s.time_updated DESC
+           LIMIT 120`
+        )
+        .all()
+      const fallbackIso = new Date().toISOString()
+
+      for (const s of sessions) {
+        const sid = String(s.id || "")
+        if (!sid || seenIds.has(sid)) continue
+        const msgCount = Number(s.msg_count || 0)
+        if (msgCount <= 0) continue
+
+        // Extract latest model from session's assistant/user message metadata
+        let model = ""
         try {
-          const obj = JSON.parse(raw) as Record<string, unknown>
-          if (!Array.isArray(obj.messages) || obj.messages.length === 0) continue
-          const msgs = (obj.messages as Array<Record<string, unknown>>).filter(
-            (m) => m && (m.role === "user" || m.role === "assistant")
-          )
-          if (msgs.length === 0) continue
-          const st = statSync(full)
-          const firstUser = msgs.find((m) => m.role === "user")
-          const cwd = typeof obj.cwd === "string" ? obj.cwd : typeof obj.projectPath === "string" ? obj.projectPath : ""
-          out.push({
-            externalKey: `zcode:${relative(root, full).replace(/\\/g, "/")}`,
-            sourceApp: "zcode",
-            sourceAppLabel: APP_LABELS.zcode,
-            title:
-              typeof obj.title === "string" && obj.title.trim()
-                ? obj.title.trim()
-                : makeTitleFromText(extractTextFromContent(firstUser?.content).text, "ZCode Session"),
-            projectName: cwd ? basename(cwd) : "",
-            projectRootPath: cwd,
-            model: typeof obj.model === "string" ? obj.model : "",
-            messageCount: msgs.length,
-            createdAt: typeof obj.createdAt === "string" ? obj.createdAt : st.mtime.toISOString(),
-            updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : st.mtime.toISOString(),
-            filePath: full,
-          })
+          const mRows = db
+            .prepare("SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC LIMIT 6")
+            .all(sid)
+          for (const mr of mRows) {
+            const parsed = JSON.parse(String(mr.data || "{}")) as Record<string, unknown>
+            const candidate = extractZCodeModel(parsed)
+            if (candidate) {
+              model = candidate
+              break
+            }
+          }
         } catch {
-          // skip non-session json
+          // ignore
+        }
+
+        let title = typeof s.title === "string" ? s.title.trim() : ""
+        if (!title) {
+          try {
+            const firstPart = db
+              .prepare("SELECT data FROM part WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC LIMIT 10")
+              .all(sid)
+            for (const fp of firstPart) {
+              const pObj = JSON.parse(String(fp.data || "{}")) as Record<string, unknown>
+              if (pObj.type === "text" && typeof pObj.text === "string" && pObj.text.trim()) {
+                title = makeTitleFromText(pObj.text, "")
+                if (title) break
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        const cwd =
+          typeof s.directory === "string" && s.directory.trim()
+            ? s.directory.trim()
+            : typeof s.path === "string"
+              ? s.path.trim()
+              : ""
+        seenIds.add(sid)
+        out.push({
+          externalKey: `zcode:${sid}`,
+          sourceApp: "zcode",
+          sourceAppLabel: APP_LABELS.zcode,
+          title: title || "ZCode Session",
+          projectName: cwd ? basename(cwd) : "",
+          projectRootPath: cwd,
+          model,
+          messageCount: msgCount,
+          createdAt: toIsoTimestamp(s.time_created, fallbackIso),
+          updatedAt: toIsoTimestamp(s.time_updated, fallbackIso),
+          filePath: `${dbPath}#zcode_db:${sid}`,
+        })
+      }
+    } catch {
+      // ignore schema errors
+    } finally {
+      db.close()
+    }
+  }
+
+  // 2. Fallback: standalone JSON session files in ~/.zcode/sessions (if any)
+  const sessionsDir = join(root, "sessions")
+  if (existsSync(sessionsDir) && out.length < 120) {
+    const walk = (dir: string, depth: number) => {
+      if (depth > 3 || out.length >= 120) return
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const e of entries) {
+        const full = join(dir, e.name)
+        if (e.isDirectory()) {
+          if (e.name === "node_modules" || e.name === "cache") continue
+          walk(full, depth + 1)
+        } else if (e.isFile() && e.name.endsWith(".json")) {
+          const raw = safeReadText(full, 2 * 1024 * 1024)
+          if (!raw) continue
+          try {
+            const obj = JSON.parse(raw) as Record<string, unknown>
+            if (!Array.isArray(obj.messages) || obj.messages.length === 0) continue
+            const msgs = (obj.messages as Array<Record<string, unknown>>).filter(
+              (m) => m && (m.role === "user" || m.role === "assistant")
+            )
+            if (msgs.length === 0) continue
+            const st = statSync(full)
+            const firstUser = msgs.find((m) => m.role === "user")
+            const cwd =
+              typeof obj.cwd === "string" ? obj.cwd : typeof obj.projectPath === "string" ? obj.projectPath : ""
+            out.push({
+              externalKey: `zcode:${relative(root, full).replace(/\\/g, "/")}`,
+              sourceApp: "zcode",
+              sourceAppLabel: APP_LABELS.zcode,
+              title:
+                typeof obj.title === "string" && obj.title.trim()
+                  ? obj.title.trim()
+                  : makeTitleFromText(extractTextFromContent(firstUser?.content).text, "ZCode Session"),
+              projectName: cwd ? basename(cwd) : "",
+              projectRootPath: cwd,
+              model: isValidModelName(obj.model) ? obj.model.trim() : "",
+              messageCount: msgs.length,
+              createdAt: toIsoTimestamp(obj.createdAt, st.mtime.toISOString()),
+              updatedAt: toIsoTimestamp(obj.updatedAt, st.mtime.toISOString()),
+              filePath: full,
+            })
+          } catch {
+            // skip non-session json
+          }
         }
       }
     }
+    walk(sessionsDir, 0)
   }
-  walk(root, 0)
+
   return out
 }
 
@@ -770,7 +1441,7 @@ export function readExternalSessionsForImport(
 ): ExternalSessionImportItem[] {
   const out: ExternalSessionImportItem[] = []
   for (const t of targets) {
-    if (!t.filePath || !existsSync(t.filePath)) continue
+    if (!t.filePath) continue
     let parsed: {
       title: string
       projectRootPath: string
@@ -780,36 +1451,52 @@ export function readExternalSessionsForImport(
       messages: ImportedMessagePayload[]
     } | null = null
 
-    if (t.sourceApp === "claude_code") parsed = parseClaudeCodeFile(t.filePath)
-    else if (t.sourceApp === "codex") parsed = parseCodexFile(t.filePath)
-    else if (t.sourceApp === "antigravity") parsed = parseAntigravityFile(t.filePath)
-    else if (t.sourceApp === "gemini_cli") parsed = parseGeminiCliFile(t.filePath)
-    else if (t.sourceApp === "copilot_vscode") parsed = parseCopilotChatFile(t.filePath, t.projectRootPath || "")
-    else if (t.sourceApp === "zcode") {
-      const raw = safeReadText(t.filePath)
-      if (raw) {
-        try {
-          const obj = JSON.parse(raw) as Record<string, unknown>
-          const rawMsgs = Array.isArray(obj.messages) ? (obj.messages as Array<Record<string, unknown>>) : []
-          const messages: ImportedMessagePayload[] = []
-          for (const m of rawMsgs) {
-            if (m.role !== "user" && m.role !== "assistant") continue
-            const { text, thinking } = extractTextFromContent(m.content)
-            if (text || thinking) messages.push({ role: m.role, content: text, ...(thinking ? { thinking } : {}) })
-          }
-          if (messages.length > 0) {
-            const st = statSync(t.filePath)
-            parsed = {
-              title: typeof obj.title === "string" && obj.title.trim() ? obj.title : basename(t.filePath, ".json"),
-              projectRootPath: String(obj.cwd || obj.projectPath || t.projectRootPath || ""),
-              model: String(obj.model || ""),
-              createdAt: typeof obj.createdAt === "string" ? obj.createdAt : st.mtime.toISOString(),
-              updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : st.mtime.toISOString(),
-              messages,
+    if (t.filePath.includes("#zcode_db:")) {
+      const [dbPath, sid] = t.filePath.split("#zcode_db:")
+      if (dbPath && sid && existsSync(dbPath)) {
+        parsed = readZCodeDbSession(dbPath, sid)
+      }
+    } else if (t.filePath.includes("#copilot_db:")) {
+      const [dbPath, sid] = t.filePath.split("#copilot_db:")
+      if (dbPath && sid && existsSync(dbPath)) {
+        parsed = readCopilotDbSession(dbPath, sid)
+      }
+    } else {
+      if (!existsSync(t.filePath)) continue
+      if (t.sourceApp === "claude_code") parsed = parseClaudeCodeFile(t.filePath)
+      else if (t.sourceApp === "codex") parsed = parseCodexFile(t.filePath)
+      else if (t.sourceApp === "antigravity") parsed = parseAntigravityFile(t.filePath)
+      else if (t.sourceApp === "gemini_cli") parsed = parseGeminiCliFile(t.filePath)
+      else if (t.sourceApp === "copilot_vscode") {
+        parsed = t.filePath.endsWith("events.jsonl")
+          ? parseCopilotEventsFile(t.filePath)
+          : parseCopilotChatFile(t.filePath, t.projectRootPath || "")
+      } else if (t.sourceApp === "zcode") {
+        const raw = safeReadText(t.filePath)
+        if (raw) {
+          try {
+            const obj = JSON.parse(raw) as Record<string, unknown>
+            const rawMsgs = Array.isArray(obj.messages) ? (obj.messages as Array<Record<string, unknown>>) : []
+            const messages: ImportedMessagePayload[] = []
+            for (const m of rawMsgs) {
+              if (m.role !== "user" && m.role !== "assistant") continue
+              const { text, thinking } = extractTextFromContent(m.content)
+              if (text || thinking) messages.push({ role: m.role, content: text, ...(thinking ? { thinking } : {}) })
             }
+            if (messages.length > 0) {
+              const st = statSync(t.filePath)
+              parsed = {
+                title: typeof obj.title === "string" && obj.title.trim() ? obj.title : basename(t.filePath, ".json"),
+                projectRootPath: String(obj.cwd || obj.projectPath || t.projectRootPath || ""),
+                model: isValidModelName(obj.model) ? obj.model.trim() : "",
+                createdAt: toIsoTimestamp(obj.createdAt, st.mtime.toISOString()),
+                updatedAt: toIsoTimestamp(obj.updatedAt, st.mtime.toISOString()),
+                messages,
+              }
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
         }
       }
     }
