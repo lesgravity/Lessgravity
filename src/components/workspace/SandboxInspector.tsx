@@ -18,11 +18,15 @@ import {
   Save,
   Search,
   Settings,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react"
+import type { EngineApiClient } from "../../api"
+import type { SessionTerminalInfo } from "../../types"
 import { formatAttachmentSize, type SandboxFileItem } from "./workspace-utils"
 import { CodeLines } from "./CodeView"
+import { TerminalPanel } from "./TerminalPanel"
 import { copyText, openContextMenu } from "../ContextMenu"
 
 interface TreeNode {
@@ -154,13 +158,17 @@ function FileIcon({ name }: { name: string }) {
 
 interface SandboxInspectorProps {
   width: number
+  client: EngineApiClient
   activeSessionId: string | null
   sandboxFiles: SandboxFileItem[]
+  terminals: SessionTerminalInfo[]
+  pcOnline: boolean
   previewFile: { path: string; content: string } | null
   editableDraft: string | null
   savingDraft: boolean
   syncingFollowg: boolean
   onClose: () => void
+  onTerminalsChange: (list: SessionTerminalInfo[]) => void
   onOpenFile: (path: string) => void
   onDeleteFile: (path: string) => void
   onOpenOrCreateFollowg: () => void
@@ -173,13 +181,17 @@ interface SandboxInspectorProps {
 
 export function SandboxInspector({
   width,
+  client,
   activeSessionId,
   sandboxFiles,
+  terminals,
+  pcOnline,
   previewFile,
   editableDraft,
   savingDraft,
   syncingFollowg,
   onClose,
+  onTerminalsChange,
   onOpenFile,
   onDeleteFile,
   onOpenOrCreateFollowg,
@@ -189,8 +201,13 @@ export function SandboxInspector({
   onSaveEditableDraft,
   onClosePreview,
 }: SandboxInspectorProps) {
+  const [activeTab, setActiveTab] = useState<"files" | "terminals">("files")
   const [search, setSearch] = useState("")
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
+  const activeTerminalCount = useMemo(
+    () => terminals.filter((t) => t.status !== "closed").length,
+    [terminals]
+  )
 
   const fullTree = useMemo(() => buildFileTree(sandboxFiles), [sandboxFiles])
   const visibleTree = useMemo(() => filterTree(fullTree, search), [fullTree, search])
@@ -456,11 +473,38 @@ export function SandboxInspector({
       style={{ width }}
       className="shrink-0 border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0"
     >
-      {/* Header */}
-      <div className="px-3 py-2 border-b border-white/[0.06] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100 min-w-0">
-          <FileCode2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          <span className="truncate">Песочница ({fileCount})</span>
+      {/* Header with Files / Terminals switcher */}
+      <div className="px-2.5 py-2 border-b border-white/[0.06] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#090a10] border border-white/[0.06] min-w-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab("files")}
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+              activeTab === "files"
+                ? "bg-violet-600/25 text-white border border-violet-500/35"
+                : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+            }`}
+          >
+            <FileCode2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span className="truncate">Файлы ({fileCount})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("terminals")}
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+              activeTab === "terminals"
+                ? "bg-violet-600/25 text-white border border-violet-500/35"
+                : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="truncate">Терминалы</span>
+            {activeTerminalCount > 0 && (
+              <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono tabular-nums">
+                {activeTerminalCount}
+              </span>
+            )}
+          </button>
         </div>
         <button
           type="button"
@@ -472,6 +516,17 @@ export function SandboxInspector({
         </button>
       </div>
 
+      {activeTab === "terminals" ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <TerminalPanel
+            client={client}
+            sessionId={activeSessionId}
+            terminals={terminals}
+            pcOnline={pcOnline}
+            onTerminalsChange={onTerminalsChange}
+          />
+        </div>
+      ) : (
       <div className="flex-1 flex flex-col overflow-hidden">
           {/* Compact Explorer Toolbar: Filter + Expand/Collapse + .followg + Sync */}
           <div className="px-2 py-1.5 border-b border-white/[0.05] flex items-center gap-1">
@@ -607,6 +662,7 @@ export function SandboxInspector({
             </div>
           )}
       </div>
+      )}
     </div>
   )
 }

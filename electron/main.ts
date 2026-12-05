@@ -4,6 +4,14 @@ import { join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
 import { cancelActiveOAuthHelper, runLocalOAuthHelper, type LocalOAuthFlowOptions } from "./oauth-helper"
 import { PcBridgeClient } from "./pc-bridge-client"
+import {
+  readExternalSessionsForImport,
+  readPluginDirectoryFiles,
+  scanAllInstalledAiApps,
+  scanLocalClaudePlugins,
+  type ExternalAiAppId,
+} from "./session-importer"
+import { DesktopUpdater, type ClientUpdaterConfig } from "./updater"
 
 interface SavedServerProfile {
   id: string
@@ -21,6 +29,7 @@ app.setName("Lessgravity")
 let mainWindow: BrowserWindow | null = null
 let dockerManager: DockerDeployManager
 let pcBridge: PcBridgeClient
+let desktopUpdater: DesktopUpdater
 let profilesPath: string
 
 function loadProfiles(): SavedServerProfile[] {
@@ -90,6 +99,7 @@ function setupApplicationMenu(): void {
 }
 
 function createWindow(): void {
+  const iconCandidate = join(__dirname, "../build/icon.png")
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 920,
@@ -97,6 +107,7 @@ function createWindow(): void {
     minHeight: 680,
     show: false,
     title: "Lessgravity",
+    ...(existsSync(iconCandidate) ? { icon: iconCandidate } : {}),
     backgroundColor: "#09090d",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     ...(process.platform === "darwin" ? { trafficLightPosition: { x: 16, y: 14 } } : {}),
@@ -145,12 +156,14 @@ app.whenReady().then(() => {
       mainWindow.webContents.send("pc-bridge:state", state)
     }
   })
+  desktopUpdater = new DesktopUpdater(userData)
 
   ipcMain.handle("desktop:info", () => ({
     isElectron: true,
     platform: process.platform,
     arch: process.arch,
-    appVersion: app.getVersion(),
+    appVersion: desktopUpdater.getClientVersion(),
+    rawVersion: app.getVersion(),
     userDataDir: userData,
   }))
 
@@ -171,6 +184,31 @@ app.whenReady().then(() => {
   )
   ipcMain.handle("docker:logs", (_e, tail?: number) => dockerManager.getContainerLogs(tail))
   ipcMain.handle("docker:deploy-logs", () => dockerManager.getDeployLogs())
+  ipcMain.handle("docker:update-version", (_e, targetTag?: string) =>
+    dockerManager.updateLocalDockerVersion(targetTag)
+  )
+
+  // PC AI App Session & Project Importer + Local Claude Plugin Scanner
+  ipcMain.handle("importer:scan", () => scanAllInstalledAiApps())
+  ipcMain.handle(
+    "importer:read-sessions",
+    (
+      _e,
+      targets: Array<{ externalKey: string; sourceApp: ExternalAiAppId; filePath: string; projectRootPath?: string }>
+    ) => readExternalSessionsForImport(targets)
+  )
+  ipcMain.handle("plugins:scan-claude-local", () => scanLocalClaudePlugins())
+  ipcMain.handle("plugins:read-folder", (_e, folderPath: string) => readPluginDirectoryFiles(folderPath))
+
+  // Desktop 2-digit Version Auto-Updater
+  ipcMain.handle("updater:get-config", () => desktopUpdater.getConfig())
+  ipcMain.handle("updater:set-config", (_e, patch: Partial<ClientUpdaterConfig>) =>
+    desktopUpdater.saveConfig(patch)
+  )
+  ipcMain.handle("updater:list-releases", () => desktopUpdater.listReleases())
+  ipcMain.handle("updater:download-client", (_e, targetVersion?: string) =>
+    desktopUpdater.downloadAndOpenRelease(targetVersion)
+  )
 
   ipcMain.handle("pc-bridge:state", () => pcBridge.getState())
   ipcMain.handle("pc-bridge:configure", (_e, cfg: { serverUrl: string | null; apiKey: string | null }) => {

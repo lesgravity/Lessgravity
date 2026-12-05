@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { spawn, type ChildProcess } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   closeSync,
@@ -212,6 +212,23 @@ export class PcBridgeClient {
   private lastError: string | null = null
   /** requestId -> kill handle of a currently running local command, so the engine can cancel it on Stop */
   private readonly runningCommands = new Map<string, { kill: (sig?: NodeJS.Signals) => void }>()
+  /** Persistent PC terminals opened via pc_terminal_* tools */
+  private readonly terminals = new Map<
+    string,
+    {
+      id: string
+      name: string
+      cwd: string
+      status: "idle" | "running" | "closed"
+      child: ChildProcess | null
+      buffer: string
+      activeSentinel: {
+        token: string
+        startOffset: number
+        resolve: (res: { exitCode: number; cwd: string }) => void
+      } | null
+    }
+  >()
 
   constructor(
     private readonly appDataDir: string,
@@ -321,6 +338,11 @@ export class PcBridgeClient {
               "followg_write_file",
               "followg_delete_file",
               "followg_scan_tree",
+              "pc_terminal_open",
+              "pc_terminal_exec",
+              "pc_terminal_read",
+              "pc_terminal_write",
+              "pc_terminal_close",
             ],
           })
         )
@@ -940,12 +962,223 @@ export class PcBridgeClient {
         return { ok: true, location: "pc_appdata", deleted: true, path: relative(sessDir, full) }
       }
 
+      case "pc_terminal_open": {
+        const terminalId = String(args.terminalId || `pct_${Date.now()}`)
+        const name = String(args.name || "pc-terminal").slice(0, 48)
+        const rawCwd = String(args.cwd || "").trim()
+        const resolvedCwd = rawCwd
+          ? resolve(rawCwd.replace(/^~(?=$|[\\/])/, os.homedir()))
+          : os.homedir()
+        if (!existsSync(resolvedCwd)) {
+          throw new Error(`Directory does not exist on PC: ${resolvedCwd}`)
+        }
+        const isWin = process.platform === "win32"
+        const shell = isWin ? process.env.ComSpec || "cmd.exe" : "/bin/bash"
+        const shellArgs = isWin ? ["/Q"] : ["--noprofile", "--norc"]
+        const child = spawn(shell, shellArgs, {
+          cwd: resolvedCwd,
+          detached: !isWin,
+          stdio: ["pipe", "pipe", "pipe"],
+          env: { ...process.env, TERM: "dumb", NO_COLOR: "1" },
+        })
+        const entry = {
+          id: terminalId,
+          name,
+          cwd: resolvedCwd,
+          status: "idle" as "idle" | "running" | "closed",
+          child: child as ChildProcess | null,
+          buffer: "",
+          activeSentinel: null as {
+            token: string
+            startOffset: number
+            resolve: (res: { exitCode: number; cwd: string }) => void
+          } | null,
+        }
+        const onData = (chunk: Buffer) => {
+          entry.buffer += chunk.toString("utf8")
+          if (entry.buffer.length > 256_000) {
+            const trim = entry.buffer.length - 256_000
+            entry.buffer = entry.buffer.slice(trim)
+            if (entry.activeSentinel) {
+              entry.activeSentinel.startOffset = Math.max(0, entry.activeSentinel.startOffset - trim)
+            }
+          }
+          if (entry.activeSentinel) {
+            const re = new RegExp(`${entry.activeSentinel.token}:(-?\\d+):([^\\r\\n]*)\\r?\\n`)
+            const slice = entry.buffer.slice(entry.activeSentinel.startOffset)
+            const m = re.exec(slice)
+            if (m) {
+              const exitCode = Number(m[1])
+              const nextCwd = m[2].trim() || entry.cwd
+              const before = entry.buffer.slice(0, entry.activeSentinel.startOffset + m.index)
+              const after = entry.buffer.slice(entry.activeSentinel.startOffset + m.index + m[0].length)
+              entry.buffer = before + after
+              entry.cwd = nextCwd
+              entry.status = "idle"
+              const w = entry.activeSentinel
+              entry.activeSentinel = null
+              w.resolve({ exitCode: Number.isFinite(exitCode) ? exitCode : 0, cwd: nextCwd })
+            }
+          }
+        }
+        child.stdout?.on("data", onData)
+        child.stderr?.on("data", onData)
+        child.on("close", () => {
+          entry.child = null
+          entry.status = "closed"
+          if (entry.activeSentinel) {
+            const w = entry.activeSentinel
+            entry.activeSentinel = null
+            w.resolve({ exitCode: 1, cwd: entry.cwd })
+          }
+        })
+        this.terminals.set(terminalId, entry)
+        return { ok: true, terminalId, name, cwd: resolvedCwd, status: "idle" }
+      }
+
+      case "pc_terminal_exec": {
+        const terminalId = String(args.terminalId || "")
+        const command = String(args.command || "")
+        const waitMs = Math.max(300, Math.min(180_000, Number(args.waitMs || 15_000)))
+        const entry = this.terminals.get(terminalId)
+        if (!entry || !entry.child || !entry.child.stdin?.writable || entry.status === "closed") {
+          throw new Error(`PC terminal not found or closed: ${terminalId}`)
+        }
+        if (entry.activeSentinel) {
+          throw new Error(`PC terminal '${entry.name}' is currently busy running a command`)
+        }
+        const startOffset = entry.buffer.length
+        const token = `__LG_PCDONE_${Date.now()}_${Math.random().toString(36).slice(2, 8)}__`
+        entry.status = "running"
+
+        const done = await new Promise<{ finished: boolean; exitCode: number | null; cwd: string }>((resolveWait) => {
+          let settled = false
+          const finish = (r: { finished: boolean; exitCode: number | null; cwd: string }) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            this.runningCommands.delete(requestId)
+            resolveWait(r)
+          }
+          const timer = setTimeout(() => finish({ finished: false, exitCode: null, cwd: entry.cwd }), waitMs)
+          this.runningCommands.set(requestId, {
+            kill: () => {
+              try {
+                if (process.platform !== "win32" && typeof entry.child?.pid === "number") {
+                  process.kill(-entry.child.pid, "SIGINT")
+                } else {
+                  entry.child?.kill("SIGINT")
+                }
+              } catch {
+                // ignore
+              }
+              finish({ finished: false, exitCode: 130, cwd: entry.cwd })
+            },
+          })
+          entry.activeSentinel = {
+            token,
+            startOffset,
+            resolve: ({ exitCode, cwd }) => finish({ finished: true, exitCode, cwd }),
+          }
+          const line =
+            process.platform === "win32"
+              ? `${command}\r\necho ${token}:%ERRORLEVEL%:%CD%\r\n`
+              : `${command}\n__lg_ec=$?\nprintf '%s:%d:%s\\n' '${token}' "$__lg_ec" "$(pwd -P)"\n`
+          entry.child!.stdin!.write(line)
+        })
+
+        return {
+          ok: true,
+          terminalId,
+          status: done.finished ? "idle" : entry.status,
+          exitCode: done.exitCode,
+          cwd: done.cwd,
+          output: entry.buffer.slice(startOffset),
+          offset: entry.buffer.length,
+        }
+      }
+
+      case "pc_terminal_read": {
+        const terminalId = String(args.terminalId || "")
+        const entry = this.terminals.get(terminalId)
+        if (!entry) throw new Error(`PC terminal not found: ${terminalId}`)
+        const fromOffset = Math.max(0, Number(args.fromOffset || 0))
+        return {
+          ok: true,
+          terminalId,
+          status: entry.status,
+          cwd: entry.cwd,
+          output: entry.buffer.slice(fromOffset),
+          offset: entry.buffer.length,
+        }
+      }
+
+      case "pc_terminal_write": {
+        const terminalId = String(args.terminalId || "")
+        const entry = this.terminals.get(terminalId)
+        if (!entry || !entry.child || entry.status === "closed") {
+          throw new Error(`PC terminal not found or closed: ${terminalId}`)
+        }
+        if (args.interrupt) {
+          try {
+            if (process.platform !== "win32" && typeof entry.child.pid === "number") {
+              process.kill(-entry.child.pid, "SIGINT")
+            } else {
+              entry.child.kill("SIGINT")
+            }
+          } catch {
+            // ignore
+          }
+          if (entry.activeSentinel) {
+            const w = entry.activeSentinel
+            entry.activeSentinel = null
+            w.resolve({ exitCode: 130, cwd: entry.cwd })
+          }
+          entry.status = "idle"
+        } else if (typeof args.input === "string" && entry.child.stdin?.writable) {
+          entry.child.stdin.write(args.input)
+        }
+        return { ok: true, terminalId, status: entry.status }
+      }
+
+      case "pc_terminal_close": {
+        const terminalId = String(args.terminalId || "")
+        const entry = this.terminals.get(terminalId)
+        if (entry) {
+          try {
+            if (process.platform !== "win32" && typeof entry.child?.pid === "number") {
+              process.kill(-entry.child.pid, "SIGTERM")
+            } else {
+              entry.child?.kill("SIGTERM")
+            }
+          } catch {
+            // ignore
+          }
+          entry.child = null
+          entry.status = "closed"
+          this.terminals.delete(terminalId)
+        }
+        return { ok: true, terminalId }
+      }
+
       default:
         throw new Error(`Unsupported PC tool: ${toolName}`)
     }
   }
 
   shutdown(): void {
+    for (const t of this.terminals.values()) {
+      try {
+        if (process.platform !== "win32" && typeof t.child?.pid === "number") {
+          process.kill(-t.child.pid, "SIGTERM")
+        } else {
+          t.child?.kill("SIGTERM")
+        }
+      } catch {
+        // ignore
+      }
+    }
+    this.terminals.clear()
     this.disconnectSocket()
   }
 }

@@ -129,12 +129,33 @@ export class DockerDeployManager {
       : `    image: ${options.image}`
 
     const yaml = `services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: lessgravity-postgres-local
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lessgravity
+      POSTGRES_USER: lessgravity
+      POSTGRES_PASSWORD: lessgravity_local_pg
+    volumes:
+      - lessgravity_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lessgravity -d lessgravity"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
   lessgravity-engine:
 ${serviceBlock}
     container_name: ${CONTAINER_NAME}
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     env_file:
       - .env
+    environment:
+      DATABASE_URL: postgres://lessgravity:lessgravity_local_pg@postgres:5432/lessgravity
     ports:
       - "127.0.0.1:${options.port}:${options.port}"
     volumes:
@@ -147,6 +168,7 @@ ${serviceBlock}
       retries: 10
 
 volumes:
+  lessgravity_pgdata:
   lessgravity_data:
   lessgravity_workspaces:
 `
@@ -515,6 +537,49 @@ volumes:
       adminApiKey,
       isLocalDeploy: true,
       logs: this.logs.join("\n"),
+    }
+  }
+
+  async updateLocalDockerVersion(targetTag = "latest"): Promise<{
+    ok: boolean
+    image: string
+    logs: string
+    error?: string
+  }> {
+    const cleanTag = String(targetTag || "latest").trim().replace(/^v/i, "") || "latest"
+    const image = `ghcr.io/lesgravity/lessgravity-engine:${cleanTag}`
+    const { port } = this.ensureEnvFile(this.readLocalPort())
+    const url = `http://127.0.0.1:${port}`
+    this.pushLog(`Updating local Lessgravity Engine Docker image to ${image}...`)
+    this.writeComposeFile({ image, port })
+    const pullRes = await this.runStreaming("docker", ["pull", image], this.deployDir)
+    if (pullRes.code !== 0) {
+      return {
+        ok: false,
+        image,
+        logs: this.logs.join("\n"),
+        error: `Не удалось загрузить образ ${image}`,
+      }
+    }
+    const upRes = await this.runStreaming(
+      "docker",
+      ["compose", "up", "-d", "--force-recreate"],
+      this.deployDir
+    )
+    if (upRes.code !== 0) {
+      return {
+        ok: false,
+        image,
+        logs: this.logs.join("\n"),
+        error: "Не удалось пересоздать контейнер (docker compose up -d --force-recreate)",
+      }
+    }
+    const healthy = await this.waitForHealth(url, 60_000)
+    return {
+      ok: healthy,
+      image,
+      logs: this.logs.join("\n"),
+      ...(healthy ? {} : { error: "Контейнер запущен, но /health не ответил за 60 сек." }),
     }
   }
 

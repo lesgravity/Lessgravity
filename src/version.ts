@@ -1,0 +1,44 @@
+/**
+ * Lessgravity 2-digit versioning (`MAJOR.MINOR`, e.g. `2.0`).
+ * Compatibility between Desktop/Web client and Engine server is determined strictly
+ * by the first digit (`MAJOR`). The second digit (`MINOR`) covers backwards-compatible updates.
+ */
+export const CLIENT_VERSION = "2.0"
+
+export interface ParsedVersion {
+  major: number
+  minor: number
+  display: string
+  raw: string
+}
+
+export function parseTwoDigitVersion(raw: string | null | undefined): ParsedVersion {
+  const cleaned = String(raw || "0.0").trim().replace(/^v/i, "")
+  const m = /^(\d+)(?:\.(\d+))?/.exec(cleaned)
+  const major = m ? Number(m[1]) : 0
+  const minor = m && m[2] !== undefined ? Number(m[2]) : 0
+  return {
+    major: Number.isFinite(major) ? major : 0,
+    minor: Number.isFinite(minor) ? minor : 0,
+    display: `${Number.isFinite(major) ? major : 0}.${Number.isFinite(minor) ? minor : 0}`,
+    raw: String(raw || ""),
+  }
+}
+
+export function formatTwoDigitVersion(raw: string | null | undefined): string {
+  return parseTwoDigitVersion(raw).display
+}
+
+export function compareTwoDigitVersions(a: string, b: string): -1 | 0 | 1 {
+  const pa = parseTwoDigitVersion(a)
+  const pb = parseTwoDigitVersion(b)
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1
+  return 0
+}
+
+export function areVersionsCompatible(clientVersion: string, serverVersion: string): boolean {
+  const c = parseTwoDigitVersion(clientVersion)
+  const s = parseTwoDigitVersion(serverVersion)
+  return c.major === s.major
+}

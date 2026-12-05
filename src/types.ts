@@ -52,6 +52,32 @@ export interface DesktopBridgeApi {
   dockerControl: (action: "start" | "stop" | "restart") => Promise<{ ok: boolean; output: string }>
   dockerLogs: (tail?: number) => Promise<string>
   dockerDeployLogs: () => Promise<string[]>
+  dockerUpdateVersion: (targetTag?: string) => Promise<{
+    ok: boolean
+    image: string
+    logs: string
+    error?: string
+  }>
+  importerScanAiApps: () => Promise<{
+    apps: DiscoveredAiAppSummary[]
+    totalSessions: number
+    totalProjects: number
+  }>
+  importerReadSessions: (
+    targets: Array<{ externalKey: string; sourceApp: string; filePath: string; projectRootPath?: string }>
+  ) => Promise<ExternalSessionImportItem[]>
+  pluginsScanClaudeLocal: () => Promise<ScannedLocalPluginBundle[]>
+  pluginsReadFolder: (folderPath: string) => Promise<Record<string, string>>
+  updaterGetConfig: () => Promise<ClientUpdaterConfig>
+  updaterSetConfig: (patch: Partial<ClientUpdaterConfig>) => Promise<ClientUpdaterConfig>
+  updaterListReleases: () => Promise<DesktopReleaseInfo[]>
+  updaterDownloadClient: (targetVersion?: string) => Promise<{
+    ok: boolean
+    version: string
+    downloadedPath?: string
+    releaseUrl?: string
+    error?: string
+  }>
   pcBridgeGetState: () => Promise<PcBridgeState>
   pcBridgeConfigure: (cfg: { serverUrl: string | null; apiKey: string | null }) => Promise<PcBridgeState>
   pcBridgeSetEnabled: (enabled: boolean) => Promise<PcBridgeState>
@@ -120,6 +146,12 @@ export interface AuthMeResponse {
   server: {
     name: string
     version: string
+    database?: {
+      engine: "postgresql"
+      mode: "external" | "embedded"
+      version: string
+      location: string
+    }
     isLocalDeploy: boolean
     adminKeySource?: string
     agentCore?: {
@@ -541,6 +573,191 @@ export interface ServerSettings {
   logRetentionDays: number
   maxConcurrentRunsPerUser: number
   customSystemPromptPrefix: string
+  autoCompactEnabled?: boolean
+  autoCompactAtPct?: number
+  autoQuotaRefreshEnabled?: boolean
+  sandboxStrictIsolation?: boolean
+  maxTerminalsPerSession?: number
+  terminalCompactOutput?: boolean
+  serverAutoUpdateEnabled?: boolean
+  pinnedServerVersion?: string
+}
+
+export interface SessionTerminalInfo {
+  id: string
+  sessionId: string
+  name: string
+  target: "sandbox" | "pc"
+  cwd: string
+  status: "idle" | "running" | "closed"
+  isolationMode: "bwrap" | "restricted_shell" | "pc_bridge"
+  lastCommand: string
+  lastExitCode: number | null
+  bufferLength: number
+  createdAt: string
+  updatedAt: string
+}
+
+export type PluginSettingFieldType =
+  | "string"
+  | "secret"
+  | "number"
+  | "boolean"
+  | "select"
+  | "textarea"
+  | "string_array"
+
+export interface PluginSettingField {
+  key: string
+  label: string
+  type: PluginSettingFieldType
+  description?: string
+  placeholder?: string
+  default?: string | number | boolean | string[]
+  required?: boolean
+  min?: number
+  max?: number
+  step?: number
+  options?: Array<{ value: string; label: string }>
+  section?: string
+}
+
+export interface PluginSkill {
+  id: string
+  name: string
+  description: string
+  content: string
+  command?: string
+  tags?: string[]
+  allowedTools?: string[]
+  sourcePath?: string
+  enabled: boolean
+}
+
+export interface PluginRule {
+  id: string
+  title: string
+  content: string
+  globs?: string[]
+  alwaysApply?: boolean
+}
+
+export interface InstalledPlugin {
+  id: string
+  ownerUserId: string | null
+  isShared: boolean
+  slug: string
+  name: string
+  version: string
+  description: string
+  author: string
+  format: "lessgravity" | "claude-code"
+  source: "builtin" | "local" | "claude-local" | "github" | "custom"
+  sourceUrl: string
+  enabled: boolean
+  skills: PluginSkill[]
+  rules: PluginRule[]
+  agents: Array<{ id: string; name: string; description: string; systemPrompt: string; model?: string }>
+  mcpServers: Array<{ name: string; command?: string; args?: string[]; url?: string }>
+  hooks: Array<{ event: string; matcher?: string; command?: string; description?: string }>
+  settingsSchema: PluginSettingField[]
+  settingsValues: Record<string, unknown>
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ScannedLocalPluginBundle {
+  slug: string
+  name: string
+  source: "claude-local" | "local"
+  format: "claude-code" | "lessgravity"
+  path: string
+  files: Record<string, string>
+  skillCount: number
+}
+
+export interface DiscoveredExternalSession {
+  externalKey: string
+  sourceApp: string
+  sourceAppLabel: string
+  title: string
+  projectName: string
+  projectRootPath: string
+  model: string
+  messageCount: number
+  createdAt: string
+  updatedAt: string
+  filePath: string
+}
+
+export interface DiscoveredAiAppSummary {
+  id: string
+  label: string
+  detected: boolean
+  sessionCount: number
+  projectCount: number
+  sessions: DiscoveredExternalSession[]
+}
+
+export interface ExternalSessionImportItem {
+  externalKey: string
+  sourceApp: string
+  title: string
+  projectName?: string
+  projectRootPath?: string
+  model?: string
+  createdAt?: string
+  updatedAt?: string
+  messages: Array<{
+    role: "user" | "assistant" | "system" | "tool"
+    content: string
+    thinking?: string
+    model?: string
+    toolName?: string
+    createdAt?: string
+  }>
+}
+
+export interface ClientUpdaterConfig {
+  clientAutoUpdateEnabled: boolean
+  pinnedClientVersion: string
+  lastCheckedAt: string | null
+}
+
+export interface DesktopReleaseInfo {
+  tag: string
+  version: string
+  major: number
+  minor: number
+  publishedAt: string
+  url: string
+  notes?: string
+  platformAsset?: { name: string; downloadUrl: string; size: number } | null
+}
+
+export interface UpdateStatusResponse {
+  serverVersion: string
+  serverMajor: number
+  serverMinor: number
+  clientVersion: string | null
+  compatible: boolean
+  requiresSyncUpdate: boolean
+  reason: string
+  recommendedCommonVersion: string
+  recommendedClientVersion: string
+  recommendedServerVersion: string
+  latestDesktop: DesktopReleaseInfo | null
+  latestEngine: DesktopReleaseInfo | null
+  clientUpdateAvailable: boolean
+  serverUpdateAvailable: boolean
+  availableDesktopVersions: DesktopReleaseInfo[]
+  availableEngineVersions: DesktopReleaseInfo[]
+  serverAutoUpdateEnabled: boolean
+  pinnedServerVersion: string
+  dockerImage: string
+  isLocalDeploy: boolean
+  checkedAt: string
+  fetchError: string | null
 }
 
 export type NavTab =
@@ -550,4 +767,5 @@ export type NavTab =
   | "proxies"
   | "gateway"
   | "monitor"
+  | "plugins"
   | "admin"

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
+  AlertTriangle,
+  ArrowUpCircle,
   Bell,
   Bot,
   Download,
@@ -8,17 +10,21 @@ import {
   Globe,
   Keyboard,
   KeyRound,
+  Laptop,
   LayoutDashboard,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
   Plus,
+  Puzzle,
   RefreshCw,
   Route,
   Search,
   Server,
+  Settings,
   Shield,
+  X,
 } from "lucide-react"
 import { EngineApiClient } from "./api"
 import {
@@ -35,10 +41,24 @@ import { GatewayView } from "./components/GatewayView"
 import { LessgravityLogo } from "./components/Logo"
 import { MonitorView } from "./components/MonitorView"
 import { NotificationCenter } from "./components/NotificationCenter"
+import { PluginsView } from "./components/PluginsView"
 import { ProxiesView } from "./components/ProxiesView"
 import { ResizeHandle, useResizableWidth } from "./components/ResizeHandle"
+import { SettingsModal, type SettingsSectionId } from "./components/SettingsModal"
 import { WorkspaceView } from "./components/WorkspaceView"
-import type { AuthMeResponse, NavTab, PcBridgeState, ServerProfile } from "./types"
+import type {
+  AuthMeResponse,
+  NavTab,
+  PcBridgeState,
+  ServerProfile,
+  UpdateStatusResponse,
+} from "./types"
+import {
+  areVersionsCompatible,
+  CLIENT_VERSION,
+  formatTwoDigitVersion,
+  parseTwoDigitVersion,
+} from "./version"
 
 const PROFILES_STORAGE_KEY = "lessgravity:profiles:v1"
 const LAST_PROFILE_ID_KEY = "lg:lastProfileId"
@@ -61,6 +81,7 @@ export function App() {
     proxies: false,
     gateway: false,
     monitor: false,
+    plugins: false,
     admin: false,
   })
   const switchTab = (next: NavTab) => {
@@ -71,7 +92,20 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const [settingsState, setSettingsState] = useState<{
+    open: boolean
+    section: SettingsSectionId
+  }>({ open: false, section: "general" })
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusResponse | null>(null)
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false)
+  const [syncingMismatch, setSyncingMismatch] = useState(false)
+  const autoUpdateTriggeredRef = useRef<string | null>(null)
   const [notificationHistory, setNotificationHistory] = useState<NotificationHistoryItem[]>([])
+
+  useEffect(() => {
+    const reduceMotion = localStorage.getItem("lg:reduceMotion") === "1"
+    document.documentElement.classList.toggle("lg-reduce-motion", reduceMotion)
+  }, [])
 
   useEffect(() => {
     return subscribeNotificationHistory(setNotificationHistory)
@@ -217,6 +251,203 @@ export function App() {
     [activeProfile]
   )
 
+  async function refreshUpdateStatus(force = false) {
+    if (!client) return
+    try {
+      const res = await client.get<UpdateStatusResponse>(
+        `/api/updates/status?clientVersion=${encodeURIComponent(CLIENT_VERSION)}${force ? "&force=1" : ""}`
+      )
+      setUpdateStatus(res)
+    } catch {
+      // Non-fatal if an older server doesn't implement /api/updates/status yet
+      if (auth) {
+        const sv = formatTwoDigitVersion(auth.server.version)
+        const parsedServer = parseTwoDigitVersion(sv)
+        const compatible = areVersionsCompatible(CLIENT_VERSION, sv)
+        setUpdateStatus({
+          serverVersion: sv,
+          serverMajor: parsedServer.major,
+          serverMinor: parsedServer.minor,
+          clientVersion: CLIENT_VERSION,
+          compatible,
+          requiresSyncUpdate: !compatible,
+          reason: compatible ? "Совместимые основные версии" : "Основные версии отличаются",
+          recommendedCommonVersion: "",
+          recommendedClientVersion: "",
+          recommendedServerVersion: "",
+          latestDesktop: null,
+          latestEngine: null,
+          clientUpdateAvailable: false,
+          serverUpdateAvailable: false,
+          availableDesktopVersions: [],
+          availableEngineVersions: [],
+          serverAutoUpdateEnabled: true,
+          pinnedServerVersion: "",
+          dockerImage: "ghcr.io/lesgravity/lessgravity-engine",
+          isLocalDeploy: Boolean(auth.server.isLocalDeploy),
+          checkedAt: new Date().toISOString(),
+          fetchError: null,
+        })
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!client || !auth) {
+      setUpdateStatus(null)
+      setUpdateBannerDismissed(false)
+      autoUpdateTriggeredRef.current = null
+      return
+    }
+    setUpdateBannerDismissed(false)
+    refreshUpdateStatus(false).catch(() => {})
+  }, [client, auth?.server.version])
+
+  // Check first-digit (MAJOR) compatibility automatically and sync to latest common version when auto-update is enabled
+  useEffect(() => {
+    if (!updateStatus || updateStatus.compatible || !activeProfile || !auth) return
+    const key = `${updateStatus.clientVersion}->${updateStatus.serverVersion}->${updateStatus.recommendedCommonVersion || "none"}`
+    if (autoUpdateTriggeredRef.current === key) return
+    autoUpdateTriggeredRef.current = key
+
+    toast.warning(
+      `Несовместимые версии: клиент v${updateStatus.clientVersion} ↔ сервер v${updateStatus.serverVersion}`,
+      {
+        description: updateStatus.recommendedCommonVersion
+          ? `Рекомендуемая общая версия: v${updateStatus.recommendedCommonVersion}`
+          : "Основные версии (первая цифра) отличаются — обновите клиент и/или сервер.",
+        durationMs: 9000,
+      }
+    )
+
+    let cancelled = false
+    const runAutoSync = async () => {
+      if (!window.lessgravityDesktop) return
+      const cfg = await window.lessgravityDesktop.updaterGetConfig().catch(() => null)
+      const clientAutoOn = cfg
+        ? cfg.clientAutoUpdateEnabled
+        : localStorage.getItem("lg:clientAutoUpdate") !== "0"
+
+      const clientNeedsSync = Boolean(
+        updateStatus.requiresSyncUpdate &&
+          updateStatus.recommendedClientVersion &&
+          formatTwoDigitVersion(updateStatus.recommendedClientVersion) !==
+            formatTwoDigitVersion(CLIENT_VERSION)
+      )
+      const serverNeedsSync = Boolean(
+        updateStatus.requiresSyncUpdate &&
+          updateStatus.recommendedServerVersion &&
+          formatTwoDigitVersion(updateStatus.recommendedServerVersion) !==
+            formatTwoDigitVersion(updateStatus.serverVersion)
+      )
+
+      if (
+        !cancelled &&
+        clientAutoOn &&
+        clientNeedsSync &&
+        updateStatus.recommendedClientVersion
+      ) {
+        const tid = toast.loading(
+          `Автообновление клиента до совместимой v${updateStatus.recommendedClientVersion}...`
+        )
+        const dl = await window.lessgravityDesktop
+          .updaterDownloadClient(updateStatus.recommendedClientVersion)
+          .catch(() => ({ ok: false, error: "Ошибка загрузки", version: updateStatus.recommendedClientVersion }))
+        if (dl.ok) {
+          toast.success(`Установщик v${dl.version} подготовлен`, { id: tid })
+        } else {
+          toast.error(dl.error || "Не удалось автоматически скачать клиент", { id: tid })
+        }
+      }
+
+      if (
+        !cancelled &&
+        activeProfile.isLocalDocker &&
+        updateStatus.serverAutoUpdateEnabled &&
+        serverNeedsSync &&
+        updateStatus.recommendedServerVersion
+      ) {
+        const tid = toast.loading(
+          `Автообновление локального Docker-сервера до v${updateStatus.recommendedServerVersion}...`
+        )
+        const res = await window.lessgravityDesktop
+          .dockerUpdateVersion(updateStatus.recommendedServerVersion)
+          .catch(() => ({ ok: false, error: "Ошибка обновления Docker", targetTag: updateStatus.recommendedServerVersion }))
+        if (res.ok) {
+          toast.success(`Docker-сервер обновлён до v${updateStatus.recommendedServerVersion}`, {
+            id: tid,
+          })
+          refreshUpdateStatus(true).catch(() => {})
+        } else {
+          toast.error(res.error || "Не удалось обновить локальный Docker-сервер", { id: tid })
+        }
+      }
+    }
+
+    runAutoSync().catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [updateStatus, activeProfile, auth])
+
+  async function handleSyncMismatchNow() {
+    if (!updateStatus) return
+    setSyncingMismatch(true)
+    const clientNeedsSync = Boolean(
+      updateStatus.recommendedClientVersion &&
+        formatTwoDigitVersion(updateStatus.recommendedClientVersion) !==
+          formatTwoDigitVersion(CLIENT_VERSION)
+    )
+    const serverNeedsSync = Boolean(
+      updateStatus.recommendedServerVersion &&
+        formatTwoDigitVersion(updateStatus.recommendedServerVersion) !==
+          formatTwoDigitVersion(updateStatus.serverVersion)
+    )
+    try {
+      if (clientNeedsSync && updateStatus.recommendedClientVersion) {
+        if (window.lessgravityDesktop?.updaterDownloadClient) {
+          const tid = toast.loading(`Загрузка клиента v${updateStatus.recommendedClientVersion}...`)
+          const res = await window.lessgravityDesktop.updaterDownloadClient(
+            updateStatus.recommendedClientVersion
+          )
+          if (res.ok) {
+            toast.success(`Установщик клиента v${res.version} готов`, { id: tid })
+          } else {
+            toast.error(res.error || "Не удалось скачать клиент", { id: tid })
+          }
+        } else {
+          window.open(
+            `https://github.com/lesgravity/Lessgravity/releases/tag/v${updateStatus.recommendedClientVersion}`,
+            "_blank",
+            "noopener"
+          )
+        }
+      }
+      if (serverNeedsSync && updateStatus.recommendedServerVersion) {
+        if (activeProfile?.isLocalDocker && window.lessgravityDesktop?.dockerUpdateVersion) {
+          const tid = toast.loading(
+            `Обновление локального Docker до v${updateStatus.recommendedServerVersion}...`
+          )
+          const res = await window.lessgravityDesktop.dockerUpdateVersion(
+            updateStatus.recommendedServerVersion
+          )
+          if (res.ok) {
+            toast.success(`Сервер обновлён до v${updateStatus.recommendedServerVersion}`, {
+              id: tid,
+            })
+            await refreshUpdateStatus(true)
+          } else {
+            toast.error(res.error || "Ошибка обновления Docker", { id: tid })
+          }
+        } else {
+          setSettingsState({ open: true, section: "updates" })
+        }
+      }
+    } finally {
+      setSyncingMismatch(false)
+    }
+  }
+
   // Global server-event notifications (agent finished/errored, .followg file sync, PC approval)
   useEffect(() => {
     if (!client) return
@@ -303,6 +534,11 @@ export function App() {
       if (key === "/") {
         e.preventDefault()
         setShortcutsOpen((v) => !v)
+        return
+      }
+      if (key === ",") {
+        e.preventDefault()
+        setSettingsState((prev) => ({ open: !prev.open, section: prev.section || "general" }))
         return
       }
       if (key === "n" && !e.shiftKey) {
@@ -400,8 +636,11 @@ export function App() {
       proxies: false,
       gateway: false,
       monitor: false,
+      plugins: false,
       admin: false,
     })
+    setUpdateStatus(null)
+    setSettingsState({ open: false, section: "general" })
   }
 
   async function handleDeleteProfile(id: string) {
@@ -457,6 +696,15 @@ export function App() {
   const isElectron = Boolean(window.lessgravityDesktop)
   const isAdmin = auth.user.role === "admin" || activeProfile.isLocalDocker || auth.server.isLocalDeploy
   const effectivePcOnline = pcBridgeState ? pcBridgeState.connected : auth.server.pcOnline
+  const serverVersionDisplay = formatTwoDigitVersion(updateStatus?.serverVersion || auth.server.version)
+  const clientVersionDisplay = formatTwoDigitVersion(CLIENT_VERSION)
+  const versionsCompatible = updateStatus
+    ? updateStatus.compatible
+    : areVersionsCompatible(clientVersionDisplay, serverVersionDisplay)
+  const hasMinorUpdate = Boolean(
+    versionsCompatible &&
+      (updateStatus?.clientUpdateAvailable || updateStatus?.serverUpdateAvailable)
+  )
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Bot; adminOnly?: boolean }> = [
     { id: "workspace", label: "Агент", icon: Bot },
@@ -542,6 +790,45 @@ export function App() {
       onRun: () => {
         switchTab("workspace")
         setTimeout(() => dispatchWorkspaceAction("export_markdown"), 0)
+      },
+    },
+    {
+      id: "act_import_sessions",
+      group: "Быстрые действия",
+      label: "Импорт сессий и проектов из ИИ-приложений на ПК",
+      icon: <Download className="w-3.5 h-3.5" />,
+      keywords: "import claude codex antigravity gemini copilot zcode импорт сессии проекты",
+      onRun: () => {
+        switchTab("workspace")
+        setTimeout(() => dispatchWorkspaceAction("open_session_import"), 50)
+      },
+    },
+    {
+      id: "act_plugins",
+      group: "Быстрые действия",
+      label: "Открыть плагины и скиллы (Claude / Lessgravity)",
+      icon: <Puzzle className="w-3.5 h-3.5" />,
+      keywords: "plugins skills claude github плагины скиллы",
+      onRun: () => switchTab("plugins"),
+    },
+    {
+      id: "act_settings",
+      group: "Быстрые действия",
+      label: "Открыть настройки приложения и плагинов",
+      shortcut: `${modSymbol},`,
+      icon: <Settings className="w-3.5 h-3.5" />,
+      keywords: "settings preferences updates version postgresql настройки версии обновления",
+      onRun: () => setSettingsState({ open: true, section: "general" }),
+    },
+    {
+      id: "act_check_updates",
+      group: "Быстрые действия",
+      label: "Проверить обновления и совместимость версий",
+      icon: <ArrowUpCircle className="w-3.5 h-3.5" />,
+      keywords: "update version docker client sync обновления версии",
+      onRun: () => {
+        setSettingsState({ open: true, section: "updates" })
+        refreshUpdateStatus(true).catch(() => {})
       },
     },
     {
@@ -690,9 +977,36 @@ export function App() {
             })}
         </nav>
 
-        {/* Connected Server, Notifications & PC Bridge Footer (adapts seamlessly to Icon Rail!) */}
+        {/* Bottom-left section: Plugins, Settings, Notifications, PC Bridge, Server Plate & Client Plate */}
         {navCollapsed ? (
-          <div className="p-2 border-t border-white/[0.06] flex flex-col items-center gap-2 bg-[#090a10]">
+          <div className="p-2 border-t border-white/[0.06] flex flex-col items-center gap-1.5 bg-[#090a10]">
+            <button
+              type="button"
+              onClick={() => switchTab("plugins")}
+              title="Плагины и скиллы"
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                tab === "plugins"
+                  ? "border-violet-500/45 bg-violet-500/20 text-violet-200"
+                  : "border-white/[0.08] bg-[#11121b] text-zinc-400 hover:text-zinc-100 hover:border-white/[0.16]"
+              }`}
+            >
+              <Puzzle className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsState({ open: true, section: "general" })}
+              title={`Настройки (${modSymbol},)`}
+              className={`relative w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                settingsState.open
+                  ? "border-violet-500/45 bg-violet-500/20 text-violet-200"
+                  : "border-white/[0.08] bg-[#11121b] text-zinc-400 hover:text-zinc-100 hover:border-white/[0.16]"
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+              {!versionsCompatible && (
+                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 shadow-[0_0_8px_#fbbf24]" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setNotificationsOpen((v) => !v)}
@@ -735,18 +1049,79 @@ export function App() {
             <button
               type="button"
               onClick={handleDisconnect}
-              title={`${activeProfile.name} (${activeProfile.url}) — нажмите, чтобы сменить сервер`}
-              className="w-9 h-9 rounded-xl border border-white/[0.08] bg-[#11121b] hover:border-violet-500/45 hover:bg-violet-500/15 flex items-center justify-center text-emerald-400 hover:text-violet-200 transition cursor-pointer"
+              title={`Сервер ${activeProfile.name} · v${serverVersionDisplay} (${activeProfile.url}) — нажмите, чтобы сменить сервер`}
+              className={`w-9 h-9 rounded-xl border bg-[#11121b] hover:border-violet-500/45 hover:bg-violet-500/15 flex flex-col items-center justify-center transition cursor-pointer ${
+                versionsCompatible
+                  ? "border-white/[0.08] text-emerald-400"
+                  : "border-amber-500/40 text-amber-300"
+              }`}
             >
-              <Server className="w-4 h-4" />
+              <Server className="w-3.5 h-3.5" />
+              <span className="text-[8px] font-mono leading-none mt-0.5 text-zinc-400">
+                v{serverVersionDisplay}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsState({ open: true, section: "updates" })}
+              title={`Клиент Lessgravity v${clientVersionDisplay} — нажмите для настроек версий и обновлений`}
+              className={`w-9 h-9 rounded-xl border bg-[#11121b] hover:border-violet-500/45 hover:bg-violet-500/15 flex flex-col items-center justify-center transition cursor-pointer ${
+                versionsCompatible
+                  ? "border-white/[0.08] text-violet-300"
+                  : "border-amber-500/40 text-amber-300"
+              }`}
+            >
+              <Laptop className="w-3.5 h-3.5" />
+              <span className="text-[8px] font-mono leading-none mt-0.5 text-zinc-400">
+                v{clientVersionDisplay}
+              </span>
             </button>
           </div>
         ) : (
-          <div className="p-3 border-t border-white/[0.06] space-y-2 bg-[#090a10]">
+          <div className="p-2.5 border-t border-white/[0.06] space-y-1.5 bg-[#090a10]">
+            {/* Plugins & Settings compact bottom-left row */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => switchTab("plugins")}
+                className={`rounded-xl border px-2.5 py-2 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                  tab === "plugins"
+                    ? "border-violet-500/45 bg-violet-600/25 text-white"
+                    : "border-white/[0.07] bg-[#11121b] hover:border-white/[0.15] text-zinc-300 hover:text-white"
+                }`}
+              >
+                <Puzzle
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    tab === "plugins" ? "text-violet-300" : "text-zinc-400"
+                  }`}
+                />
+                <span className="truncate">Плагины</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsState({ open: true, section: "general" })}
+                className={`relative rounded-xl border px-2.5 py-2 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                  settingsState.open
+                    ? "border-violet-500/45 bg-violet-600/25 text-white"
+                    : "border-white/[0.07] bg-[#11121b] hover:border-white/[0.15] text-zinc-300 hover:text-white"
+                }`}
+              >
+                <Settings
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    settingsState.open ? "text-violet-300" : "text-zinc-400"
+                  }`}
+                />
+                <span className="truncate">Настройки</span>
+                {!versionsCompatible && (
+                  <span className="ml-auto w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                )}
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setNotificationsOpen((v) => !v)}
-              className={`w-full rounded-xl border px-2.5 py-2 text-xs font-medium flex items-center justify-between gap-2 transition cursor-pointer ${
+              className={`w-full rounded-xl border px-2.5 py-1.5 text-xs font-medium flex items-center justify-between gap-2 transition cursor-pointer ${
                 notificationsOpen
                   ? "border-violet-500/45 bg-violet-500/18 text-white"
                   : "border-white/[0.07] bg-[#11121b] hover:border-white/[0.15] text-zinc-300 hover:text-white"
@@ -768,7 +1143,7 @@ export function App() {
             </button>
 
             <div
-              className={`rounded-xl border px-2.5 py-2 text-[11px] flex items-center justify-between gap-2 ${
+              className={`rounded-xl border px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 ${
                 effectivePcOnline
                   ? "border-cyan-500/30 bg-cyan-500/10 text-cyan-200"
                   : "border-white/[0.07] bg-[#11121b] text-zinc-400"
@@ -805,21 +1180,39 @@ export function App() {
               )}
             </div>
 
+            {/* Server Plate with 2-digit Server Version */}
             <button
               type="button"
               onClick={handleDisconnect}
               title="Нажмите, чтобы сменить сервер или выйти"
-              className="group w-full text-left rounded-xl border border-white/[0.07] bg-[#11121b] hover:border-violet-500/40 hover:bg-[#151726] p-2.5 space-y-1 transition cursor-pointer"
+              className={`group w-full text-left rounded-xl border bg-[#11121b] hover:border-violet-500/40 hover:bg-[#151726] p-2 space-y-1 transition cursor-pointer ${
+                versionsCompatible ? "border-white/[0.07]" : "border-amber-500/35"
+              }`}
             >
               <div className="flex items-center justify-between gap-1.5 text-[11px]">
                 <span className="flex items-center gap-1.5 text-zinc-200 font-medium truncate">
-                  <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <Server
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      versionsCompatible ? "text-emerald-400" : "text-amber-400"
+                    }`}
+                  />
                   <span className="truncate">{activeProfile.name}</span>
                 </span>
-                <LogOut className="w-3 h-3 text-zinc-500 group-hover:text-violet-300 shrink-0 transition" />
+                <span className="flex items-center gap-1 shrink-0">
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold ${
+                      versionsCompatible
+                        ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
+                        : "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                    }`}
+                  >
+                    v{serverVersionDisplay}
+                  </span>
+                  <LogOut className="w-3 h-3 text-zinc-500 group-hover:text-violet-300 shrink-0 transition" />
+                </span>
               </div>
               <div className="text-[10px] font-mono text-zinc-500 truncate">{activeProfile.url}</div>
-              <div className="flex items-center justify-between text-[10px] pt-1">
+              <div className="flex items-center justify-between text-[10px] pt-0.5">
                 <span
                   className={
                     isAdmin ? "text-violet-300 font-semibold" : "text-cyan-300 font-medium"
@@ -831,6 +1224,43 @@ export function App() {
                   @{auth.user.username}
                 </span>
               </div>
+            </button>
+
+            {/* Client Plate with 2-digit Client Version & Compatibility Indicator */}
+            <button
+              type="button"
+              onClick={() => setSettingsState({ open: true, section: "updates" })}
+              title="Версия клиента и управление обновлениями"
+              className={`w-full text-left rounded-xl border bg-[#11121b] hover:border-violet-500/40 hover:bg-[#151726] px-2.5 py-1.5 flex items-center justify-between gap-2 transition cursor-pointer ${
+                versionsCompatible ? "border-white/[0.07]" : "border-amber-500/40"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <Laptop
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    versionsCompatible ? "text-violet-400" : "text-amber-400"
+                  }`}
+                />
+                <span className="text-[11px] font-medium text-zinc-300 truncate">
+                  {isElectron ? "Клиент Desktop" : "Клиент Web"}
+                </span>
+              </span>
+              <span className="flex items-center gap-1 shrink-0">
+                <span
+                  className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold ${
+                    !versionsCompatible
+                      ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                      : hasMinorUpdate
+                        ? "bg-sky-500/15 text-sky-300 border border-sky-500/25"
+                        : "bg-violet-500/15 text-violet-300 border border-violet-500/25"
+                  }`}
+                >
+                  v{clientVersionDisplay}
+                </span>
+                {!versionsCompatible && (
+                  <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                )}
+              </span>
             </button>
           </div>
         )}
@@ -862,7 +1292,53 @@ export function App() {
       />
 
       {/* Main Persistent Views (stay mounted after first visit so tab switches never reset state!) */}
-      <main className="flex-1 min-w-0 h-full overflow-hidden relative">
+      <main className="flex-1 min-w-0 h-full overflow-hidden relative flex flex-col">
+        {!versionsCompatible && !updateBannerDismissed && (
+          <div className="shrink-0 px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 flex items-center justify-between gap-3 text-xs text-amber-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="truncate">
+                <strong>Несовместимые основные версии:</strong> клиент v{clientVersionDisplay} ↔ сервер v
+                {serverVersionDisplay}.
+                {updateStatus?.recommendedCommonVersion
+                  ? ` Последняя общая версия: v${updateStatus.recommendedCommonVersion}.`
+                  : " Первая цифра версии должна совпадать."}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {updateStatus?.recommendedCommonVersion && (
+                <button
+                  type="button"
+                  disabled={syncingMismatch}
+                  onClick={() => {
+                    handleSyncMismatchNow().catch(() => {})
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-semibold text-[11px] disabled:opacity-50 transition cursor-pointer"
+                >
+                  {syncingMismatch
+                    ? "Синхронизация..."
+                    : `Подтянуть до v${updateStatus.recommendedCommonVersion}`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSettingsState({ open: true, section: "updates" })}
+                className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-amber-100 text-[11px] transition cursor-pointer"
+              >
+                Настройки версий
+              </button>
+              <button
+                type="button"
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="p-1 rounded-lg text-amber-300/70 hover:text-amber-100 cursor-pointer"
+                title="Скрыть уведомление"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="flex-1 min-h-0 relative overflow-hidden">
         {mountedTabs.workspace && (
           <div className={tab === "workspace" ? "h-full w-full lg-fade-in" : "hidden"}>
             <WorkspaceView
@@ -904,6 +1380,17 @@ export function App() {
             <MonitorView client={client} />
           </div>
         )}
+        {mountedTabs.plugins && (
+          <div className={tab === "plugins" ? "h-full w-full lg-fade-in" : "hidden"}>
+            <PluginsView
+              client={client}
+              isAdmin={isAdmin}
+              onOpenPluginSettings={(pluginId) =>
+                setSettingsState({ open: true, section: `plugin:${pluginId}` })
+              }
+            />
+          </div>
+        )}
         {mountedTabs.admin && isAdmin && (
           <div className={tab === "admin" ? "h-full w-full lg-fade-in" : "hidden"}>
             <AdminView
@@ -912,6 +1399,7 @@ export function App() {
             />
           </div>
         )}
+        </div>
       </main>
 
       <CommandPalette
@@ -925,6 +1413,24 @@ export function App() {
         items={notificationHistory}
         anchorLeftPx={navCollapsed ? 62 : mainSidebar.width}
         onClose={() => setNotificationsOpen(false)}
+      />
+      <SettingsModal
+        open={settingsState.open}
+        initialSection={settingsState.section}
+        client={client}
+        auth={auth}
+        isAdmin={isAdmin}
+        isLocalDocker={Boolean(activeProfile.isLocalDocker || auth.server.isLocalDeploy)}
+        pcBridgeState={pcBridgeState}
+        updateStatus={updateStatus}
+        onTogglePcBridge={handleTogglePcBridge}
+        onOpenSessionImport={() => {
+          setSettingsState((prev) => ({ ...prev, open: false }))
+          switchTab("workspace")
+          setTimeout(() => dispatchWorkspaceAction("open_session_import"), 60)
+        }}
+        onRefreshUpdateStatus={refreshUpdateStatus}
+        onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
       />
     </div>
   )

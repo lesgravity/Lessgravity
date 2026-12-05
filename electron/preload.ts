@@ -12,6 +12,17 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
     ipcRenderer.invoke("docker:control", action),
   dockerLogs: (tail?: number) => ipcRenderer.invoke("docker:logs", tail),
   dockerDeployLogs: () => ipcRenderer.invoke("docker:deploy-logs"),
+  dockerUpdateVersion: (targetTag?: string) => ipcRenderer.invoke("docker:update-version", targetTag),
+  importerScanAiApps: () => ipcRenderer.invoke("importer:scan"),
+  importerReadSessions: (
+    targets: Array<{ externalKey: string; sourceApp: string; filePath: string; projectRootPath?: string }>
+  ) => ipcRenderer.invoke("importer:read-sessions", targets),
+  pluginsScanClaudeLocal: () => ipcRenderer.invoke("plugins:scan-claude-local"),
+  pluginsReadFolder: (folderPath: string) => ipcRenderer.invoke("plugins:read-folder", folderPath),
+  updaterGetConfig: () => ipcRenderer.invoke("updater:get-config"),
+  updaterSetConfig: (patch: Record<string, unknown>) => ipcRenderer.invoke("updater:set-config", patch),
+  updaterListReleases: () => ipcRenderer.invoke("updater:list-releases"),
+  updaterDownloadClient: (targetVersion?: string) => ipcRenderer.invoke("updater:download-client", targetVersion),
   pcBridgeGetState: () => ipcRenderer.invoke("pc-bridge:state"),
   pcBridgeConfigure: (cfg: { serverUrl: string | null; apiKey: string | null }) =>
     ipcRenderer.invoke("pc-bridge:configure", cfg),

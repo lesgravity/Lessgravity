@@ -1,12 +1,18 @@
-name: Prepare version
+name: Prepare 2-digit version
 description: >-
-  Derives the next release version from existing v* tags (patch bump) and writes it into
-  package.json so every platform builds artifacts with the same version number.
+  Computes the next 2-digit release version (MAJOR.MINOR) from package.json and existing
+  vMAJOR.* tags, updates package.json (MAJOR.MINOR.0 for electron-builder) and src/version.ts.
 
 outputs:
   version:
-    description: Computed version (without the leading "v")
+    description: Computed 2-digit version without leading "v" (e.g. 2.0, 2.1)
     value: ${{ steps.ver.outputs.version }}
+  semver:
+    description: 3-digit semver for npm/electron-builder (e.g. 2.0.0, 2.1.0)
+    value: ${{ steps.ver.outputs.semver }}
+  tag:
+    description: Git release tag (e.g. v2.0, v2.1)
+    value: ${{ steps.ver.outputs.tag }}
 
 runs:
   using: composite
@@ -14,17 +20,48 @@ runs:
     - id: ver
       shell: bash
       run: |
-        set -euo pipefail
-        BASE=$(node -p "require('./package.json').version")
-        LATEST=$(git tag --list 'v*' --sort=-v:refname | head -1 | sed 's/^v//')
-        if [ -z "$LATEST" ]; then
-          NEXT="$BASE"
-        else
-          IFS='.' read -r MAJ MIN PAT <<< "$LATEST"
-          PAT=${PAT%%-*}
-          if [ -z "${PAT:-}" ]; then PAT=0; fi
-          NEXT="$MAJ.$MIN.$((PAT+1))"
-        fi
-        echo "version=$NEXT" >> "$GITHUB_OUTPUT"
-        npm pkg set version="$NEXT"
-        echo "Building version $NEXT"
+        node -e '
+          const fs = require("node:fs");
+          const { execSync } = require("node:child_process");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const parts = String(pkg.version || "2.0.0").split(".");
+          const baseMaj = Math.max(0, Number.parseInt(parts[0] || "2", 10) || 2);
+          const baseMin = Math.max(0, Number.parseInt(parts[1] || "0", 10) || 0);
+
+          let rawTags = "";
+          try {
+            rawTags = execSync(`git tag --list "v${baseMaj}.*"`, { encoding: "utf8" });
+          } catch {}
+          const tags = rawTags.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          let maxMin = -1;
+          for (const t of tags) {
+            const m = t.match(/^v(\d+)\.(\d+)/);
+            if (!m) continue;
+            if (Number.parseInt(m[1], 10) !== baseMaj) continue;
+            const min = Number.parseInt(m[2], 10);
+            if (Number.isFinite(min) && min > maxMin) maxMin = min;
+          }
+
+          const nextMin = maxMin < 0 ? baseMin : Math.max(baseMin, maxMin + 1);
+          const twoDigit = `${baseMaj}.${nextMin}`;
+          const semver = `${twoDigit}.0`;
+          const tag = `v${twoDigit}`;
+
+          pkg.version = semver;
+          fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n", "utf8");
+
+          if (fs.existsSync("src/version.ts")) {
+            const src = fs.readFileSync("src/version.ts", "utf8");
+            const nextSrc = src.replace(
+              /export const CLIENT_VERSION\s*=\s*"[^"]+"/,
+              `export const CLIENT_VERSION = "${twoDigit}"`
+            );
+            fs.writeFileSync("src/version.ts", nextSrc, "utf8");
+          }
+
+          const out = process.env.GITHUB_OUTPUT;
+          if (out) {
+            fs.appendFileSync(out, `version=${twoDigit}\nsemver=${semver}\ntag=${tag}\n`);
+          }
+          console.log(`Prepared 2-digit version ${twoDigit} (semver ${semver}, tag ${tag})`);
+        '

@@ -1,0 +1,1342 @@
+import { useEffect, useMemo, useState } from "react"
+import {
+  AlertTriangle,
+  ArrowUpCircle,
+  Bot,
+  Check,
+  CheckCircle2,
+  Copy,
+  Database,
+  Download,
+  Eye,
+  EyeOff,
+  Globe,
+  Laptop,
+  Loader2,
+  Puzzle,
+  RefreshCw,
+  Save,
+  Search,
+  Server,
+  Settings,
+  Shield,
+  Sliders,
+  Sparkles,
+  Terminal,
+  X,
+} from "lucide-react"
+import {
+  loadDisplayCurrency,
+  saveDisplayCurrency,
+  type DisplayCurrency,
+  type EngineApiClient,
+} from "../api"
+import { toast } from "../toast"
+import type {
+  AuthMeResponse,
+  ClientUpdaterConfig,
+  InstalledPlugin,
+  PcBridgeState,
+  PluginSettingField,
+  ServerSettings,
+  UpdateStatusResponse,
+} from "../types"
+import { CLIENT_VERSION, formatTwoDigitVersion } from "../version"
+
+export type SettingsSectionId =
+  | "general"
+  | "agent"
+  | "sandbox"
+  | "import"
+  | "gateway"
+  | "updates"
+  | `plugin:${string}`
+
+interface SettingsModalProps {
+  open: boolean
+  initialSection?: SettingsSectionId
+  client: EngineApiClient
+  auth: AuthMeResponse
+  isAdmin: boolean
+  isLocalDocker: boolean
+  pcBridgeState: PcBridgeState | null
+  updateStatus: UpdateStatusResponse | null
+  onTogglePcBridge: (enabled: boolean) => void
+  onOpenSessionImport: () => void
+  onRefreshUpdateStatus: (force?: boolean) => Promise<void>
+  onClose: () => void
+}
+
+const CORE_SECTIONS: Array<{
+  id: Exclude<SettingsSectionId, `plugin:${string}`>
+  label: string
+  keywords: string
+  icon: typeof Settings
+}> = [
+  { id: "general", label: "Общие", keywords: "валюта тема анимации интерфейс общие currency", icon: Sliders },
+  { id: "agent", label: "Агент и контекст", keywords: "контекст сжатие ротация модели системный промпт effort", icon: Bot },
+  { id: "sandbox", label: "Терминалы и песочница", keywords: "песочница изоляция терминалы cli токены bridge безопасность", icon: Terminal },
+  { id: "import", label: "Импорт с ПК", keywords: "импорт claude codex antigravity gemini copilot zcode сессии проекты", icon: Download },
+  { id: "gateway", label: "Шлюз и PostgreSQL", keywords: "postgresql бд база прокси doh ipv4 квоты логи", icon: Database },
+  { id: "updates", label: "Обновления и версии", keywords: "версия автообновление docker клиент релиз update version", icon: ArrowUpCircle },
+]
+
+export function SettingsModal({
+  open,
+  initialSection = "general",
+  client,
+  auth,
+  isAdmin,
+  isLocalDocker,
+  pcBridgeState,
+  updateStatus,
+  onTogglePcBridge,
+  onOpenSessionImport,
+  onRefreshUpdateStatus,
+  onClose,
+}: SettingsModalProps) {
+  const [section, setSection] = useState<SettingsSectionId>(initialSection)
+  const [search, setSearch] = useState("")
+  const [loading, setLoading] = useState(false)
+  const [savingServer, setSavingServer] = useState(false)
+  const [serverSettings, setServerSettings] = useState<ServerSettings | null>(null)
+  const [dbInfo, setDbInfo] = useState<{ engine: string; mode: string; version: string; location: string } | null>(
+    auth.server.database || null
+  )
+
+  // Local client preferences
+  const [currency, setCurrency] = useState<DisplayCurrency>(() => loadDisplayCurrency())
+  const [defaultEffort, setDefaultEffort] = useState<string>(
+    () => localStorage.getItem("lg:reasoningEffort") || "medium"
+  )
+  const [reduceMotion, setReduceMotion] = useState<boolean>(
+    () => localStorage.getItem("lg:reduceMotion") === "1"
+  )
+  const [clientUpdaterCfg, setClientUpdaterCfg] = useState<ClientUpdaterConfig>({
+    clientAutoUpdateEnabled: localStorage.getItem("lg:clientAutoUpdate") !== "0",
+    pinnedClientVersion: "",
+    lastCheckedAt: null,
+  })
+
+  // Version switching / updating state
+  const [selectedClientVer, setSelectedClientVer] = useState("")
+  const [selectedServerVer, setSelectedServerVer] = useState("")
+  const [updatingClient, setUpdatingClient] = useState(false)
+  const [updatingServer, setUpdatingServer] = useState(false)
+  const [serverUpdateCommands, setServerUpdateCommands] = useState<string[] | null>(null)
+
+  // Dynamic plugin settings
+  const [plugins, setPlugins] = useState<InstalledPlugin[]>([])
+  const [pluginDrafts, setPluginDrafts] = useState<Record<string, Record<string, unknown>>>({})
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({})
+  const [savingPluginId, setSavingPluginId] = useState<string | null>(null)
+
+  const isElectron = Boolean(window.lessgravityDesktop)
+
+  useEffect(() => {
+    if (open) {
+      setSection(initialSection)
+    }
+  }, [open, initialSection])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setLoading(true)
+    Promise.all([
+      client
+        .get<{
+          settings: ServerSettings
+          database?: { engine: string; mode: string; version: string; location: string }
+        }>("/api/settings")
+        .catch(() => null),
+      client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null),
+      window.lessgravityDesktop?.updaterGetConfig?.().catch(() => null) ?? Promise.resolve(null),
+    ])
+      .then(([setRes, plgRes, updCfg]) => {
+        if (cancelled) return
+        if (setRes?.settings) setServerSettings(setRes.settings)
+        if (setRes?.database) setDbInfo(setRes.database)
+        if (plgRes?.plugins) {
+          setPlugins(plgRes.plugins)
+          const drafts: Record<string, Record<string, unknown>> = {}
+          for (const p of plgRes.plugins) {
+            drafts[p.id] = { ...(p.settingsValues || {}) }
+          }
+          setPluginDrafts(drafts)
+        }
+        if (updCfg) setClientUpdaterCfg(updCfg)
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, client])
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [open, onClose])
+
+  const filteredCore = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return CORE_SECTIONS
+    return CORE_SECTIONS.filter(
+      (s) => s.label.toLowerCase().includes(q) || s.keywords.toLowerCase().includes(q)
+    )
+  }, [search])
+
+  const filteredPlugins = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return plugins
+    return plugins.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.slug.toLowerCase().includes(q) ||
+        p.settingsSchema.some((f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q))
+    )
+  }, [plugins, search])
+
+  function patchServerField<K extends keyof ServerSettings>(key: K, value: ServerSettings[K]) {
+    setServerSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
+  }
+
+  async function saveServerSettings() {
+    if (!serverSettings || !isAdmin) return
+    setSavingServer(true)
+    try {
+      const res = await client.patch<{ settings: ServerSettings }>("/api/settings", serverSettings)
+      setServerSettings(res.settings)
+      toast.success("Настройки сервера сохранены")
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить настройки сервера")
+    } finally {
+      setSavingServer(false)
+    }
+  }
+
+  async function handleToggleClientAutoUpdate(next: boolean) {
+    localStorage.setItem("lg:clientAutoUpdate", next ? "1" : "0")
+    setClientUpdaterCfg((prev) => ({ ...prev, clientAutoUpdateEnabled: next }))
+    if (window.lessgravityDesktop?.updaterSetConfig) {
+      try {
+        const saved = await window.lessgravityDesktop.updaterSetConfig({ clientAutoUpdateEnabled: next })
+        setClientUpdaterCfg(saved)
+      } catch {
+        // ignore
+      }
+    }
+    toast.success(next ? "Автообновление клиента включено" : "Автообновление клиента отключено")
+  }
+
+  async function handleToggleServerAutoUpdate(next: boolean) {
+    if (!isAdmin) return
+    try {
+      await client.patch("/api/updates/config", { serverAutoUpdateEnabled: next })
+      patchServerField("serverAutoUpdateEnabled", next)
+      await onRefreshUpdateStatus(false)
+      toast.success(next ? "Автообновление сервера включено" : "Автообновление сервера отключено")
+    } catch (err) {
+      toast.error(err, "Не удалось обновить настройку сервера")
+    }
+  }
+
+  async function handleDownloadClientVersion(ver?: string) {
+    const target = ver || selectedClientVer || updateStatus?.recommendedClientVersion || ""
+    setUpdatingClient(true)
+    const tid = toast.loading(target ? `Загрузка клиента v${target}...` : "Загрузка новой версии клиента...")
+    try {
+      if (window.lessgravityDesktop?.updaterDownloadClient) {
+        const res = await window.lessgravityDesktop.updaterDownloadClient(target || undefined)
+        if (res.ok) {
+          toast.success(
+            res.downloadedPath ? `Установщик v${res.version} скачан и открыт` : `Открыта страница релиза v${res.version}`,
+            { id: tid }
+          )
+        } else {
+          toast.error(res.error || "Не удалось скачать релиз", { id: tid })
+        }
+      } else {
+        window.open("https://github.com/lesgravity/Lessgravity/releases", "_blank")
+        toast.info("Открыты релизы Lessgravity на GitHub", { id: tid })
+      }
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setUpdatingClient(false)
+    }
+  }
+
+  async function handleUpdateServerVersion(ver?: string) {
+    const target = (ver || selectedServerVer || updateStatus?.recommendedServerVersion || "latest").trim()
+    setUpdatingServer(true)
+    const tid = toast.loading(`Обновление сервера Docker до ${target}...`)
+    try {
+      if (isLocalDocker && window.lessgravityDesktop?.dockerUpdateVersion) {
+        const res = await window.lessgravityDesktop.dockerUpdateVersion(target)
+        if (res.ok) {
+          toast.success(`Локальный Docker обновлён до ${res.image}`, { id: tid })
+          await onRefreshUpdateStatus(true)
+        } else {
+          toast.error(res.error || "Ошибка обновления Docker", { id: tid })
+        }
+      } else if (isAdmin) {
+        const plan = await client.post<{ dockerCommands: string[]; image: string }>(
+          "/api/updates/plan-server",
+          { targetVersion: target }
+        )
+        setServerUpdateCommands(plan.dockerCommands || [])
+        toast.success(`Команда обновления до ${plan.image} готова ниже`, { id: tid })
+      } else {
+        toast.info("Изменять версию удалённого сервера может только администратор", { id: tid })
+      }
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setUpdatingServer(false)
+    }
+  }
+
+  async function handleSyncCommonRelease() {
+    if (!updateStatus) return
+    const targetClient = updateStatus.recommendedClientVersion || updateStatus.recommendedCommonVersion
+    const targetServer = updateStatus.recommendedServerVersion || updateStatus.recommendedCommonVersion
+    if (isAdmin || isLocalDocker) {
+      await handleUpdateServerVersion(targetServer)
+    }
+    await handleDownloadClientVersion(targetClient)
+  }
+
+  async function savePluginSettings(plugin: InstalledPlugin) {
+    setSavingPluginId(plugin.id)
+    try {
+      const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
+        settingsValues: pluginDrafts[plugin.id] || {},
+      })
+      setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? res.plugin : p)))
+      toast.success(`Настройки плагина «${plugin.name}» сохранены`)
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить настройки плагина")
+    } finally {
+      setSavingPluginId(null)
+    }
+  }
+
+  async function togglePluginFromSettings(plugin: InstalledPlugin) {
+    try {
+      const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
+        enabled: !plugin.enabled,
+      })
+      setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? res.plugin : p)))
+    } catch (err) {
+      toast.error(err, "Ошибка переключения плагина")
+    }
+  }
+
+  function renderPluginField(pluginId: string, field: PluginSettingField) {
+    const values = pluginDrafts[pluginId] || {}
+    const val = values[field.key] ?? field.default ?? ""
+    const updateVal = (next: unknown) => {
+      setPluginDrafts((prev) => ({
+        ...prev,
+        [pluginId]: { ...(prev[pluginId] || {}), [field.key]: next },
+      }))
+    }
+
+    if (field.type === "boolean") {
+      const checked = Boolean(val)
+      return (
+        <div
+          key={field.key}
+          className="flex items-center justify-between gap-4 py-2.5 border-b border-white/[0.05] last:border-b-0"
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-zinc-100">{field.label}</div>
+            {field.description && <div className="text-[11px] text-zinc-500 mt-0.5">{field.description}</div>}
+          </div>
+          <button
+            type="button"
+            onClick={() => updateVal(!checked)}
+            className={`w-10 h-5.5 rounded-full p-0.5 transition cursor-pointer shrink-0 ${
+              checked ? "bg-violet-600" : "bg-zinc-700"
+            }`}
+          >
+            <div
+              className={`w-4.5 h-4.5 rounded-full bg-white transition-transform ${
+                checked ? "translate-x-4.5" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+      )
+    }
+
+    if (field.type === "select") {
+      return (
+        <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+          <label className="text-xs font-medium text-zinc-200">{field.label}</label>
+          {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
+          <select
+            value={String(val)}
+            onChange={(e) => updateVal(e.target.value)}
+            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/50"
+          >
+            {(field.options || []).map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )
+    }
+
+    if (field.type === "textarea") {
+      return (
+        <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+          <label className="text-xs font-medium text-zinc-200">{field.label}</label>
+          {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
+          <textarea
+            rows={3}
+            value={String(val)}
+            placeholder={field.placeholder}
+            onChange={(e) => updateVal(e.target.value)}
+            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
+          />
+        </div>
+      )
+    }
+
+    if (field.type === "string_array") {
+      const arrText = Array.isArray(val) ? val.join("\n") : String(val || "")
+      return (
+        <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+          <label className="text-xs font-medium text-zinc-200">{field.label}</label>
+          {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
+          <textarea
+            rows={3}
+            value={arrText}
+            placeholder={field.placeholder || "Одно значение на строку"}
+            onChange={(e) =>
+              updateVal(
+                e.target.value
+                  .split(/\r?\n/)
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              )
+            }
+            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
+          />
+        </div>
+      )
+    }
+
+    if (field.type === "secret") {
+      const secretKey = `${pluginId}:${field.key}`
+      const shown = Boolean(revealedSecrets[secretKey])
+      return (
+        <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+          <label className="text-xs font-medium text-zinc-200">{field.label}</label>
+          {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
+          <div className="relative">
+            <input
+              type={shown ? "text" : "password"}
+              value={String(val)}
+              placeholder={field.placeholder || "••••••••"}
+              onChange={(e) => updateVal(e.target.value)}
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] pl-3 pr-9 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
+            />
+            <button
+              type="button"
+              onClick={() => setRevealedSecrets((prev) => ({ ...prev, [secretKey]: !shown }))}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+            >
+              {shown ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+        <label className="text-xs font-medium text-zinc-200">{field.label}</label>
+        {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
+        <input
+          type={field.type === "number" ? "number" : "text"}
+          min={field.min}
+          max={field.max}
+          step={field.step}
+          value={String(val)}
+          placeholder={field.placeholder}
+          onChange={(e) =>
+            updateVal(field.type === "number" ? Number(e.target.value) : e.target.value)
+          }
+          className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
+        />
+      </div>
+    )
+  }
+
+  if (!open) return null
+
+  const activePlugin = section.startsWith("plugin:")
+    ? plugins.find((p) => p.id === section.slice("plugin:".length)) || null
+    : null
+  const serverVersionDisplay = formatTwoDigitVersion(auth.server.version)
+  const clientVersionDisplay = CLIENT_VERSION
+  const versionsCompatible = updateStatus ? updateStatus.compatible : true
+
+  const ToggleRow = ({
+    label,
+    desc,
+    checked,
+    disabled,
+    onChange,
+  }: {
+    label: string
+    desc?: string
+    checked: boolean
+    disabled?: boolean
+    onChange: (next: boolean) => void
+  }) => (
+    <div className="flex items-center justify-between gap-4 py-2.5 border-b border-white/[0.05] last:border-b-0">
+      <div className="min-w-0">
+        <div className="text-xs font-medium text-zinc-100">{label}</div>
+        {desc && <div className="text-[11px] text-zinc-500 mt-0.5">{desc}</div>}
+      </div>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={`w-10 h-5.5 rounded-full p-0.5 transition shrink-0 ${
+          disabled ? "opacity-45 cursor-not-allowed" : "cursor-pointer"
+        } ${checked ? "bg-violet-600" : "bg-zinc-700"}`}
+      >
+        <div
+          className={`w-4.5 h-4.5 rounded-full bg-white transition-transform ${
+            checked ? "translate-x-4.5" : "translate-x-0"
+          }`}
+        />
+      </button>
+    </div>
+  )
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 lg-fade-in"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-5xl h-[84vh] rounded-2xl border border-white/[0.1] bg-[#0d0f17] shadow-2xl flex overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Left Harness Settings Navigation Sidebar */}
+        <aside className="w-64 shrink-0 border-r border-white/[0.07] bg-[#0a0b11] flex flex-col">
+          <div className="p-3.5 border-b border-white/[0.06] space-y-2.5">
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <Settings className="w-4 h-4 text-violet-400" />
+              <span>Настройки</span>
+            </div>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Поиск по настройкам..."
+                className="w-full rounded-xl bg-[#11131d] border border-white/[0.08] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
+              />
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
+            {/* Core Application & Engine Categories */}
+            <div className="space-y-0.5">
+              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Приложение и движок
+              </div>
+              {filteredCore.map((item) => {
+                const Icon = item.icon
+                const active = section === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSection(item.id)}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                      active
+                        ? "bg-violet-600/25 border border-violet-500/40 text-white"
+                        : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] border border-transparent"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? "text-violet-300" : "text-zinc-500"}`} />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.id === "updates" && !versionsCompatible && (
+                      <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* Dedicated Plugins Section — Dynamic per-plugin settings tabs */}
+            <div className="space-y-0.5">
+              <div className="px-2.5 pb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                <span className="flex items-center gap-1.5">
+                  <Puzzle className="w-3 h-3 text-violet-400" />
+                  <span>Плагины</span>
+                </span>
+                <span className="font-mono">{plugins.length}</span>
+              </div>
+              {filteredPlugins.length === 0 ? (
+                <div className="px-2.5 py-2 text-[11px] text-zinc-600">Нет плагинов</div>
+              ) : (
+                filteredPlugins.map((p) => {
+                  const sid: SettingsSectionId = `plugin:${p.id}`
+                  const active = section === sid
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSection(sid)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs transition cursor-pointer ${
+                        active
+                          ? "bg-violet-600/25 border border-violet-500/40 text-white font-medium"
+                          : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] border border-transparent"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            p.enabled ? "bg-emerald-400" : "bg-zinc-600"
+                          }`}
+                        />
+                        <span className="truncate">{p.name}</span>
+                      </span>
+                      {p.settingsSchema.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9px] font-mono text-zinc-400 shrink-0">
+                          {p.settingsSchema.length}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Version summary footer inside Settings sidebar */}
+          <div className="p-3 border-t border-white/[0.06] text-[10px] text-zinc-500 flex items-center justify-between font-mono">
+            <span>Клиент v{clientVersionDisplay}</span>
+            <span>Сервер v{serverVersionDisplay}</span>
+          </div>
+        </aside>
+
+        {/* Right Content Pane */}
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Header */}
+          <div className="px-6 py-3.5 border-b border-white/[0.07] flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-white truncate">
+                {activePlugin
+                  ? `Плагин: ${activePlugin.name}`
+                  : CORE_SECTIONS.find((c) => c.id === section)?.label || "Настройки"}
+              </h2>
+              {!isAdmin && (section === "agent" || section === "sandbox" || section === "gateway") && (
+                <p className="text-[11px] text-amber-300/80 mt-0.5">
+                  Серверные параметры доступны только для просмотра (требуется роль Admin).
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {isAdmin && serverSettings && (section === "agent" || section === "sandbox" || section === "gateway") && (
+                <button
+                  type="button"
+                  disabled={savingServer}
+                  onClick={saveServerSettings}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                >
+                  {savingServer ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>Сохранить</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-6 space-y-5">
+            {loading && !serverSettings ? (
+              <div className="py-20 flex flex-col items-center gap-2 text-zinc-400">
+                <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
+                <span className="text-xs">Загрузка конфигурации...</span>
+              </div>
+            ) : (
+              <>
+                {/* 1. GENERAL */}
+                {section === "general" && (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                      <div className="text-xs font-semibold text-white">Интерфейс и отображение</div>
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div>
+                          <div className="text-xs font-medium text-zinc-100">Валюта отображения расходов</div>
+                          <div className="text-[11px] text-zinc-500">
+                            Автоматическая конвертация через актуальные курсы FX (USD, RUB, CNY, EUR)
+                          </div>
+                        </div>
+                        <select
+                          value={currency}
+                          onChange={(e) => {
+                            const next = e.target.value as DisplayCurrency
+                            setCurrency(next)
+                            saveDisplayCurrency(next)
+                            toast.success(`Валюта отображения: ${next}`)
+                          }}
+                          className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
+                        >
+                          <option value="USD">USD ($)</option>
+                          <option value="RUB">RUB (₽)</option>
+                          <option value="CNY">CNY (¥)</option>
+                          <option value="EUR">EUR (€)</option>
+                        </select>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div>
+                          <div className="text-xs font-medium text-zinc-100">Уровень рассуждений по умолчанию (Effort)</div>
+                          <div className="text-[11px] text-zinc-500">Используется для новых сессий и профилей</div>
+                        </div>
+                        <select
+                          value={defaultEffort}
+                          onChange={(e) => {
+                            setDefaultEffort(e.target.value)
+                            localStorage.setItem("lg:reasoningEffort", e.target.value)
+                            toast.success(`Effort по умолчанию: ${e.target.value}`)
+                          }}
+                          className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
+                        >
+                          <option value="minimal">Minimal</option>
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                          <option value="xhigh">XHigh</option>
+                        </select>
+                      </div>
+
+                      <ToggleRow
+                        label="Уменьшить анимации интерфейса"
+                        desc="Отключает плавные переходы для максимальной скорости отклика"
+                        checked={reduceMotion}
+                        onChange={(next) => {
+                          setReduceMotion(next)
+                          localStorage.setItem("lg:reduceMotion", next ? "1" : "0")
+                          document.documentElement.classList.toggle("lg-reduce-motion", next)
+                        }}
+                      />
+                    </div>
+
+                    {isElectron && (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                          <Laptop className="w-3.5 h-3.5 text-cyan-400" />
+                          <span>Локальный PC Bridge</span>
+                        </div>
+                        <ToggleRow
+                          label="Подключение ПК к серверу (PC Bridge)"
+                          desc={
+                            pcBridgeState?.connected
+                              ? `Подключён как ${pcBridgeState.hostname} (${pcBridgeState.platform}/${pcBridgeState.arch})`
+                              : "Позволяет агенту работать с файлами и терминалами на вашем ПК с вашим подтверждением"
+                          }
+                          checked={Boolean(pcBridgeState?.enabled)}
+                          onChange={(next) => onTogglePcBridge(next)}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 2. AGENT & CONTEXT */}
+                {section === "agent" && serverSettings && (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="text-xs font-semibold text-white mb-1">Контекстное окно и память</div>
+                      <ToggleRow
+                        label="Автоматическое сжатие контекста"
+                        desc="При заполнении окна модели история сворачивается в сводку без потери важных фактов"
+                        checked={serverSettings.autoCompactEnabled !== false}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("autoCompactEnabled", v)}
+                      />
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div>
+                          <div className="text-xs font-medium text-zinc-100">Порог автосжатия (%)</div>
+                          <div className="text-[11px] text-zinc-500">От 50% до 95% заполнения окна модели</div>
+                        </div>
+                        <input
+                          type="number"
+                          min={50}
+                          max={95}
+                          disabled={!isAdmin}
+                          value={Math.round((serverSettings.autoCompactAtPct ?? 0.8) * 100)}
+                          onChange={(e) =>
+                            patchServerField(
+                              "autoCompactAtPct",
+                              Math.max(0.5, Math.min(0.95, Number(e.target.value) / 100))
+                            )
+                          }
+                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
+                        />
+                      </div>
+                      <div className="space-y-1.5 pt-2">
+                        <label className="text-xs font-medium text-zinc-200">
+                          Глобальный системный префикс (для всех сессий)
+                        </label>
+                        <textarea
+                          rows={3}
+                          disabled={!isAdmin}
+                          value={serverSettings.customSystemPromptPrefix || ""}
+                          onChange={(e) => patchServerField("customSystemPromptPrefix", e.target.value)}
+                          placeholder="Дополнительные инструкции для всех агентов сервера..."
+                          className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 disabled:opacity-50"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="text-xs font-semibold text-white mb-1">Маршрутизация и устойчивость API</div>
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div className="text-xs font-medium text-zinc-100">Стратегия ротации аккаунтов</div>
+                        <select
+                          disabled={!isAdmin}
+                          value={serverSettings.rotationStrategy}
+                          onChange={(e) =>
+                            patchServerField("rotationStrategy", e.target.value as ServerSettings["rotationStrategy"])
+                          }
+                          className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 disabled:opacity-50"
+                        >
+                          <option value="highest_quota">Максимальная квота</option>
+                          <option value="tiered_priority">Приоритет тарифа</option>
+                          <option value="round_robin">Round Robin</option>
+                          <option value="lowest_latency">Минимальная задержка</option>
+                        </select>
+                      </div>
+                      <ToggleRow
+                        label="Авторотация при 429 (Rate Limit)"
+                        checked={serverSettings.autoRotateOn429}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("autoRotateOn429", v)}
+                      />
+                      <ToggleRow
+                        label="Автообновление OAuth токена при 401"
+                        checked={serverSettings.autoRefreshOn401}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("autoRefreshOn401", v)}
+                      />
+                      <ToggleRow
+                        label="Пропускать аккаунт при 403 Forbidden"
+                        checked={serverSettings.autoSkipOn403}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("autoSkipOn403", v)}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. SANDBOX & TERMINALS */}
+                {section === "sandbox" && serverSettings && (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.05] p-4 flex items-start gap-3">
+                      <Shield className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-zinc-300 leading-relaxed">
+                        <div className="font-semibold text-emerald-200 mb-0.5">
+                          Строгая изоляция серверной песочницы
+                        </div>
+                        Агент на сервере имеет доступ исключительно к своей песочнице. Блокируются выходы по
+                        симлинкам, доступ к <code>/data</code>, <code>/app</code>, <code>/etc/shadow</code>, переменным
+                        окружения сервера и другим сессиям. В Docker дополнительно применяется mount-namespace через{" "}
+                        <code>bubblewrap</code>. Доступ к ПК осуществляется отдельно через PC Bridge.
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="text-xs font-semibold text-white mb-1">Оптимизация CLI и терминалы</div>
+                      <ToggleRow
+                        label="Строгая изоляция песочницы (Sandbox Jail)"
+                        desc="Запрещает любые команды и симлинки, выходящие за пределы рабочей директории сессии"
+                        checked={serverSettings.sandboxStrictIsolation !== false}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("sandboxStrictIsolation", v)}
+                      />
+                      <ToggleRow
+                        label="Компактный вывод терминала (экономия токенов)"
+                        desc="Удаляет ANSI-коды, сворачивает прогресс-бары и повторяющиеся строки, отдаёт инкрементальные дельты"
+                        checked={serverSettings.terminalCompactOutput !== false}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("terminalCompactOutput", v)}
+                      />
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div>
+                          <div className="text-xs font-medium text-zinc-100">Макс. активных терминалов в сессии</div>
+                          <div className="text-[11px] text-zinc-500">Агент может держать несколько параллельных терминалов (dev-сервер + тесты)</div>
+                        </div>
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          disabled={!isAdmin}
+                          value={serverSettings.maxTerminalsPerSession ?? 8}
+                          onChange={(e) => patchServerField("maxTerminalsPerSession", Number(e.target.value))}
+                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div className="text-xs font-medium text-zinc-100">Таймаут команды песочницы (сек)</div>
+                        <input
+                          type="number"
+                          min={10}
+                          max={300}
+                          disabled={!isAdmin}
+                          value={serverSettings.sandboxCommandTimeoutSec}
+                          onChange={(e) => patchServerField("sandboxCommandTimeoutSec", Number(e.target.value))}
+                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div className="text-xs font-medium text-zinc-100">Лимит вывода команды (КБ)</div>
+                        <input
+                          type="number"
+                          min={32}
+                          max={1024}
+                          disabled={!isAdmin}
+                          value={serverSettings.sandboxMaxOutputKb}
+                          onChange={(e) => patchServerField("sandboxMaxOutputKb", Number(e.target.value))}
+                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
+                        />
+                      </div>
+                      <ToggleRow
+                        label="Разрешить PC Bridge на сервере"
+                        checked={serverSettings.allowPcBridge}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("allowPcBridge", v)}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. IMPORT FROM PC */}
+                {section === "import" && (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-violet-500/25 bg-[#11131d] p-5 space-y-3">
+                      <div className="flex items-center gap-2.5">
+                        <Download className="w-5 h-5 text-violet-400" />
+                        <div>
+                          <div className="text-sm font-semibold text-white">
+                            Импорт всех сессий и проектов со всех ИИ-приложений на ПК
+                          </div>
+                          <div className="text-xs text-zinc-400">
+                            Автоматически находит переписки и проекты в Claude Code, OpenAI Codex CLI, Antigravity IDE,
+                            Gemini CLI, GitHub Copilot (VS Code) и ZCode.
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose()
+                          onOpenSessionImport()
+                        }}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Открыть мастер импорта сессий и проектов</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 5. GATEWAY & POSTGRESQL */}
+                {section === "gateway" && serverSettings && (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-cyan-500/25 bg-cyan-500/[0.05] p-4 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Database className="w-5 h-5 text-cyan-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white flex items-center gap-2">
+                            <span>База данных: PostgreSQL</span>
+                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-mono text-[10px]">
+                              {dbInfo?.mode === "external" ? "External Server" : "Embedded PGlite"}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-zinc-400 truncate mt-0.5 font-mono">
+                            {dbInfo ? `${dbInfo.version} · ${dbInfo.location}` : "PostgreSQL active"}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-white mb-1">
+                        <Globe className="w-3.5 h-3.5 text-violet-400" />
+                        <span>Сеть, DoH и обслуживание</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div className="text-xs font-medium text-zinc-100">Имя сервера</div>
+                        <input
+                          disabled={!isAdmin}
+                          value={serverSettings.serverName}
+                          onChange={(e) => patchServerField("serverName", e.target.value)}
+                          className="w-60 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 disabled:opacity-50"
+                        />
+                      </div>
+                      <ToggleRow
+                        label="DNS over HTTPS (DoH)"
+                        checked={serverSettings.dohEnabled}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("dohEnabled", v)}
+                      />
+                      <ToggleRow
+                        label="Принудительно IPv4"
+                        checked={serverSettings.forceIpv4}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("forceIpv4", v)}
+                      />
+                      <ToggleRow
+                        label="Автообновление квот аккаунтов в фоне"
+                        checked={serverSettings.autoQuotaRefreshEnabled !== false}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("autoQuotaRefreshEnabled", v)}
+                      />
+                      <div className="flex items-center justify-between gap-4 py-2">
+                        <div className="text-xs font-medium text-zinc-100">Хранение логов запросов (дней)</div>
+                        <input
+                          type="number"
+                          min={1}
+                          max={365}
+                          disabled={!isAdmin}
+                          value={serverSettings.logRetentionDays}
+                          onChange={(e) => patchServerField("logRetentionDays", Number(e.target.value))}
+                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 6. UPDATES & 2-DIGIT VERSIONING */}
+                {section === "updates" && (
+                  <div className="space-y-4">
+                    {/* Compatibility Banner */}
+                    <div
+                      className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                        versionsCompatible
+                          ? "border-emerald-500/30 bg-emerald-500/[0.07]"
+                          : "border-amber-500/40 bg-amber-500/[0.1]"
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        {versionsCompatible ? (
+                          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white">
+                            {versionsCompatible
+                              ? "Версии клиента и сервера полностью совместимы"
+                              : "Обнаружено несоответствие основной версии (MAJOR)"}
+                          </div>
+                          <p className="text-[11px] text-zinc-300 mt-0.5">
+                            {updateStatus?.reason ||
+                              "Совместимость проверяется по первой цифре версии (MAJOR.MINOR). Вторая цифра — минорные улучшения без обязательного обновления."}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onRefreshUpdateStatus(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs text-zinc-100 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Проверить</span>
+                        </button>
+                        {!versionsCompatible && (
+                          <button
+                            type="button"
+                            disabled={updatingClient || updatingServer}
+                            onClick={handleSyncCommonRelease}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-zinc-950 cursor-pointer"
+                          >
+                            <ArrowUpCircle className="w-3.5 h-3.5" />
+                            <span>
+                              Синхронизировать до v{updateStatus?.recommendedCommonVersion || serverVersionDisplay}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Side-by-Side Client & Server Version Plates */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                      {/* Client Card */}
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                            <Laptop className="w-4 h-4 text-cyan-400" />
+                            <span>Клиент (Desktop / Web)</span>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-500/30 font-mono text-xs font-bold text-cyan-200">
+                            v{clientVersionDisplay}
+                          </span>
+                        </div>
+                        <ToggleRow
+                          label="Автообновление клиента"
+                          desc="Подтягивать клиент при несовпадении MAJOR версии с сервером"
+                          checked={clientUpdaterCfg.clientAutoUpdateEnabled}
+                          onChange={handleToggleClientAutoUpdate}
+                        />
+                        <div className="space-y-1.5 pt-1">
+                          <label className="text-[11px] text-zinc-400">Выбрать / сменить версию клиента</label>
+                          <div className="flex gap-2">
+                            <select
+                              value={selectedClientVer}
+                              onChange={(e) => setSelectedClientVer(e.target.value)}
+                              className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono"
+                            >
+                              <option value="">
+                                Последняя ({updateStatus?.latestDesktop?.version ? `v${updateStatus.latestDesktop.version}` : `v${clientVersionDisplay}`})
+                              </option>
+                              {(updateStatus?.availableDesktopVersions || []).map((r) => (
+                                <option key={r.tag} value={r.version}>
+                                  v{r.version} ({r.tag})
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={updatingClient}
+                              onClick={() => handleDownloadClientVersion()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+                            >
+                              {updatingClient ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              <span>Скачать</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Server Docker Card */}
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                            <Server className="w-4 h-4 text-emerald-400" />
+                            <span>Сервер (Docker Engine)</span>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 font-mono text-xs font-bold text-emerald-200">
+                            v{serverVersionDisplay}
+                          </span>
+                        </div>
+                        <ToggleRow
+                          label="Автообновление сервера (админ)"
+                          desc="Разрешить автоматическую синхронизацию Docker-образа при смене MAJOR"
+                          checked={
+                            serverSettings?.serverAutoUpdateEnabled ??
+                            updateStatus?.serverAutoUpdateEnabled ??
+                            true
+                          }
+                          disabled={!isAdmin}
+                          onChange={handleToggleServerAutoUpdate}
+                        />
+                        <div className="space-y-1.5 pt-1">
+                          <label className="text-[11px] text-zinc-400">Выбрать / сменить тег Docker-образа</label>
+                          <div className="flex gap-2">
+                            <select
+                              disabled={!isAdmin && !isLocalDocker}
+                              value={selectedServerVer}
+                              onChange={(e) => setSelectedServerVer(e.target.value)}
+                              className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
+                            >
+                              <option value="latest">
+                                latest ({updateStatus?.latestEngine?.version ? `v${updateStatus.latestEngine.version}` : `v${serverVersionDisplay}`})
+                              </option>
+                              {(updateStatus?.availableEngineVersions || []).map((r) => (
+                                <option key={r.tag} value={r.version}>
+                                  v{r.version} ({r.tag})
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={updatingServer || (!isAdmin && !isLocalDocker)}
+                              onClick={() => handleUpdateServerVersion()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+                            >
+                              {updatingServer ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <ArrowUpCircle className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isLocalDocker ? "Обновить" : "План"}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {serverUpdateCommands && serverUpdateCommands.length > 0 && (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#0a0c12] p-4 space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-zinc-200">Команды обновления для удалённого Docker-хоста</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(serverUpdateCommands.join(" && "))
+                              toast.success("Команда скопирована")
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Копировать</span>
+                          </button>
+                        </div>
+                        <pre className="text-[11px] font-mono text-emerald-300 bg-black/40 rounded-xl p-3 overflow-x-auto">
+                          {serverUpdateCommands.join("\n")}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 7. DYNAMIC PER-PLUGIN SETTINGS PANEL */}
+                {activePlugin && (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Puzzle className="w-4 h-4 text-violet-400" />
+                          <span className="text-sm font-semibold text-white">{activePlugin.name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[10px] text-zinc-300">
+                            v{activePlugin.version}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-200 text-[10px]">
+                            {activePlugin.format === "claude-code" ? "Claude Code" : "Lessgravity"}
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-400 mt-1">{activePlugin.description}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => togglePluginFromSettings(activePlugin)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer border ${
+                          activePlugin.enabled
+                            ? "bg-emerald-500/20 border-emerald-500/35 text-emerald-200"
+                            : "bg-zinc-800 border-white/[0.08] text-zinc-400"
+                        }`}
+                      >
+                        {activePlugin.enabled ? "Плагин включён" : "Плагин выключен"}
+                      </button>
+                    </div>
+
+                    {activePlugin.settingsSchema.length > 0 ? (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="text-xs font-semibold text-white">Параметры плагина</div>
+                          <button
+                            type="button"
+                            disabled={savingPluginId === activePlugin.id}
+                            onClick={() => savePluginSettings(activePlugin)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                          >
+                            {savingPluginId === activePlugin.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            <span>Сохранить настройки плагина</span>
+                          </button>
+                        </div>
+
+                        {(() => {
+                          const groups = new Map<string, PluginSettingField[]>()
+                          for (const field of activePlugin.settingsSchema) {
+                            const g = field.section || "Основные параметры"
+                            const list = groups.get(g) || []
+                            list.push(field)
+                            groups.set(g, list)
+                          }
+                          return Array.from(groups.entries()).map(([groupName, fields]) => (
+                            <div key={groupName} className="space-y-1 pt-2 first:pt-0">
+                              <div className="text-[10px] font-semibold uppercase tracking-wider text-violet-300/80">
+                                {groupName}
+                              </div>
+                              <div>{fields.map((f) => renderPluginField(activePlugin.id, f))}</div>
+                            </div>
+                          ))
+                        })()}
+                      </div>
+                    ) : (
+                      <div className="rounded-2xl border border-dashed border-white/[0.09] bg-white/[0.01] p-6 text-center text-xs text-zinc-500">
+                        У этого плагина нет дополнительных пользовательских полей (<code>settingsSchema</code>).
+                      </div>
+                    )}
+
+                    {/* Plugin Skills & Rules Overview */}
+                    {(activePlugin.skills.length > 0 || activePlugin.rules.length > 0) && (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                        <div className="text-xs font-semibold text-white">
+                          Компоненты плагина ({activePlugin.skills.length} скиллов · {activePlugin.rules.length} правил)
+                        </div>
+                        <div className="space-y-1.5">
+                          {activePlugin.skills.map((s) => (
+                            <div
+                              key={s.id}
+                              className="px-3 py-2 rounded-xl bg-[#090a10] border border-white/[0.05] flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-medium text-zinc-100">{s.name}</span>
+                                {s.command && (
+                                  <span className="ml-2 font-mono text-[10px] text-cyan-300">{s.command}</span>
+                                )}
+                                <div className="text-[11px] text-zinc-500 truncate">{s.description}</div>
+                              </div>
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                                  s.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-800 text-zinc-500"
+                                }`}
+                              >
+                                {s.enabled ? "Активен" : "Выкл"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

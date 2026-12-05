@@ -1,10 +1,12 @@
 name: CI & Release Desktop
 
 # Runs on every push to main, every PR and on demand.
-# - verify: typecheck + production build must pass (the "tests" gate)
-# - build:  Windows / Linux / macOS artifacts are produced natively
-# - release: on main (or manual dispatch with release=true) the artifacts are published to GitHub
-#            Releases under an auto-incremented patch tag (vX.Y.Z)
+# - verify: typecheck + production build must pass
+# - notify-docker-web: dispatches `web-updated` to lesgravity/lessgravity-engine so the
+#                      Docker image automatically rebuilds with the latest Web UI
+# - build:  Windows / Linux / macOS artifacts are produced natively with 2-digit versioning (MAJOR.MINOR)
+# - release: on main (or manual dispatch with release=true) artifacts are published to GitHub
+#            Releases under a clean 2-digit tag (v2.0, v2.1, ...)
 on:
   push:
     branches: [main]
@@ -48,6 +50,31 @@ jobs:
           test -f dist/index.html
           test -f dist-electron/main.cjs
           test -f dist-electron/preload.cjs
+
+  notify-docker-web:
+    name: Trigger Engine Docker Web UI Rebuild
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Dispatch web-updated to lesgravity/lessgravity-engine
+        env:
+          DISPATCH_TOKEN: ${{ secrets.ENGINE_DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          STATUS=$(curl -sS -o /tmp/dispatch_resp.txt -w "%{http_code}" \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${DISPATCH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/lesgravity/lessgravity-engine/dispatches" \
+            -d "{\"event_type\":\"web-updated\",\"client_payload\":{\"ref\":\"main\",\"sha\":\"${GITHUB_SHA}\"}}")
+          echo "Dispatch HTTP status: ${STATUS}"
+          cat /tmp/dispatch_resp.txt || true
+          if [ "${STATUS}" != "204" ]; then
+            echo "::notice::Cross-repo dispatch returned HTTP ${STATUS}. Add ENGINE_DISPATCH_TOKEN secret with repo scope to auto-trigger Docker rebuilds on frontend push."
+          fi
 
   build-windows:
     name: Build Windows (.exe)
@@ -136,24 +163,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Compute version
+      - name: Compute 2-digit version
         id: ver
-        run: |
-          BASE=$(node -p "require('./package.json').version")
-          LATEST=$(git tag --list 'v*' --sort=-v:refname | head -1 | sed 's/^v//')
-          if [ -z "$LATEST" ]; then
-            NEXT="$BASE"
-          else
-            IFS='.' read -r MAJ MIN PAT <<< "$LATEST"
-            PAT=${PAT%%-*}
-            NEXT="$MAJ.$MIN.$((PAT+1))"
-          fi
-          echo "version=$NEXT" >> "$GITHUB_OUTPUT"
-          if git rev-parse "v$NEXT" >/dev/null 2>&1; then
-            echo "tag=v$NEXT-build.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=v$NEXT" >> "$GITHUB_OUTPUT"
-          fi
+        uses: ./.github/actions/prepare-version
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -163,9 +175,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: Lessgravity ${{ steps.ver.outputs.version }}
+          name: Lessgravity v${{ steps.ver.outputs.version }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          make_latest: true
           fail_on_unmatched_files: true
           files: |
             artifacts/**/*.exe

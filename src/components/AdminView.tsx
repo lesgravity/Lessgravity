@@ -370,6 +370,9 @@ export function AdminView({
                       ["forceIpv4", "Приоритет IPv4 над IPv6 (как в AI Unlocker)"],
                       ["allowPcBridge", "Разрешить Local PC Bridge (туннель к ПК)"],
                       ["requireManualPcApproval", "Строгое ручное подтверждение каждого вызова на ПК"],
+                      ["sandboxStrictIsolation", "Строгая изоляция песочницы сервера (jail)"],
+                      ["terminalCompactOutput", "Сжатие вывода терминалов (экономия выходных токенов)"],
+                      ["serverAutoUpdateEnabled", "Автообновление сервера (при несовместимой основной версии)"],
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key} className="flex items-center gap-2 text-zinc-300 cursor-pointer">
@@ -426,6 +429,40 @@ export function AdminView({
                         setSettings({ ...settings, canaryProbeIntervalSec: Number(e.target.value) || 300 })
                       }
                       className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 font-mono text-zinc-100"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Макс. терминалов на сессию
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={settings.maxTerminalsPerSession ?? 8}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          maxTerminalsPerSession: Math.max(1, Math.min(20, Number(e.target.value) || 8)),
+                        })
+                      }
+                      className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 font-mono text-zinc-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Закреплённая версия сервера
+                    </label>
+                    <input
+                      value={settings.pinnedServerVersion ?? ""}
+                      onChange={(e) =>
+                        setSettings({ ...settings, pinnedServerVersion: e.target.value })
+                      }
+                      placeholder="пусто = latest (напр. 2.0)"
+                      className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 font-mono text-zinc-100 placeholder:text-zinc-600"
                     />
                   </div>
                 </div>

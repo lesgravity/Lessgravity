@@ -42,6 +42,7 @@ import { MessageQueueBar } from "./workspace/MessageQueueBar"
 import { PlanTrackerWidget } from "./workspace/PlanTrackerWidget"
 import { PromptComposer } from "./workspace/PromptComposer"
 import { SandboxInspector } from "./workspace/SandboxInspector"
+import { SessionImportModal } from "./workspace/SessionImportModal"
 import { SessionsSidebar } from "./workspace/SessionsSidebar"
 import { SessionResourcesModal } from "./workspace/SessionResourcesModal"
 import {
@@ -70,6 +71,7 @@ import type {
   QueuedSessionMessage,
   SessionMessage,
   SessionPlan,
+  SessionTerminalInfo,
   UnifiedModel,
 } from "../types"
 
@@ -98,6 +100,8 @@ export function WorkspaceView({
   }>({ open: false, project: null })
   const [settingsSession, setSettingsSession] = useState<AgentSession | null>(null)
   const [resourcesOpen, setResourcesOpen] = useState(false)
+  const [importModalOpen, setImportModalOpen] = useState(false)
+  const [terminals, setTerminals] = useState<SessionTerminalInfo[]>([])
   const [activeTempDir, setActiveTempDir] = useState<{
     path: string
     location: "pc_appdata" | "server_appdata"
@@ -279,12 +283,14 @@ export function WorkspaceView({
         pendingApprovals: PcApproval[]
         pendingQuestion?: AgentQuestionPrompt | null
         queue?: QueuedSessionMessage[]
+        terminals?: SessionTerminalInfo[]
         tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
         context?: SessionContextStatus
       }>(`/api/sessions/${sessionId}`),
       client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`),
     ])
     setMessages(detail.messages || [])
+    setTerminals(Array.isArray(detail.terminals) ? detail.terminals : [])
     setContextStatus(detail.context || null)
     setActiveTempDir(detail.tempDir || null)
     setPendingQuestion(detail.pendingQuestion || null)
@@ -379,12 +385,14 @@ export function WorkspaceView({
       setPendingQuestion(null)
       setPreviewFile(null)
       setContextStatus(null)
+      setTerminals([])
       loadSessionDetails(activeSessionId).catch(() => {})
     } else {
       setActivePlan(null)
       setQueuedMessages([])
       setPendingQuestion(null)
       setContextStatus(null)
+      setTerminals([])
     }
   }, [activeSessionId])
 
@@ -460,6 +468,11 @@ export function WorkspaceView({
       } else if (event.type === "session.question_resolved" && event.sessionId === activeSessionId) {
         const qId = String(event.payload?.questionId || "")
         setPendingQuestion((prev) => (!qId || prev?.id === qId ? null : prev))
+      } else if (event.type === "session.terminal" && event.sessionId === activeSessionId) {
+        const list = event.payload?.terminals
+        if (Array.isArray(list)) {
+          setTerminals(list as SessionTerminalInfo[])
+        }
       } else if (event.type === "session.message" && event.sessionId === activeSessionId) {
         const msg = event.payload?.message as SessionMessage | undefined
         if (msg) {
@@ -547,6 +560,8 @@ export function WorkspaceView({
         toggleSandboxPane(!showSandboxPane)
       } else if (detail.type === "export_markdown" && activeSession) {
         exportSessionToMarkdown(activeSession, activeProject, messages)
+      } else if (detail.type === "open_session_import") {
+        setImportModalOpen(true)
       }
     }
     const onEsc = (e: KeyboardEvent) => {
@@ -1324,6 +1339,7 @@ export function WorkspaceView({
             onDeleteSession={(id) => {
               handleDeleteSession(id).catch(() => {})
             }}
+            onOpenImport={() => setImportModalOpen(true)}
             onClose={() => setShowSessionsPane(false)}
           />
           <ResizeHandle
@@ -1944,13 +1960,17 @@ export function WorkspaceView({
           />
           <SandboxInspector
             width={sandboxPanel.width}
+            client={client}
             activeSessionId={activeSessionId}
             sandboxFiles={sandboxFiles}
+            terminals={terminals}
+            pcOnline={serverPcOnline}
             previewFile={previewFile}
             editableDraft={editableDraft}
             savingDraft={savingDraft}
             syncingFollowg={syncingFollowg}
             onClose={() => toggleSandboxPane(false)}
+            onTerminalsChange={setTerminals}
             onOpenFile={(path) => {
               openSandboxFile(path).catch(() => {})
             }}
@@ -2011,6 +2031,15 @@ export function WorkspaceView({
           onDelete={handleDeleteSession}
         />
       )}
+
+      <SessionImportModal
+        open={importModalOpen}
+        client={client}
+        onClose={() => setImportModalOpen(false)}
+        onImported={() => {
+          loadSessionsAndModels().catch(() => {})
+        }}
+      />
 
       {lightboxImage && (
         <div

@@ -2,22 +2,28 @@ appId: dev.lessgravity.desktop
 productName: Lessgravity
 directories:
   output: release
+  buildResources: build
 files:
   - dist/**/*
   - dist-electron/**/*
+  - build/icon.png
   - package.json
 mac:
+  icon: build/icon.icns
   category: public.app-category.developer-tools
   identity: null
   target:
     - dmg
     - zip
 win:
+  icon: build/icon.ico
   target:
     - portable
 linux:
+  icon: build/icon.png
   target:
     - AppImage
+    - deb
   category: Development
   maintainer: Lessgravity <dev@lessgravity.dev>
 protocols:

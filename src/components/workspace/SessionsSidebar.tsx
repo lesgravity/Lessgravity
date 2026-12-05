@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Cloud,
   Copy as CopyIcon,
+  Download,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -139,6 +140,7 @@ interface SessionsSidebarProps {
   onSelectSession: (sessionId: string) => void
   onOpenSessionSettings: (session: AgentSession) => void
   onDeleteSession: (sessionId: string) => void
+  onOpenImport?: () => void
   onClose: () => void
 }
 
@@ -159,6 +161,7 @@ export function SessionsSidebar({
   onSelectSession,
   onOpenSessionSettings,
   onDeleteSession,
+  onOpenImport,
   onClose,
 }: SessionsSidebarProps) {
   const validProjIds = new Set(projects.map((p) => p.id))
@@ -175,6 +178,16 @@ export function SessionsSidebar({
           <span className="text-xs font-semibold text-zinc-200 truncate">Проекты и сессии</span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {onOpenImport && (
+            <button
+              type="button"
+              onClick={onOpenImport}
+              className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
+              title="Импорт сессий и проектов из ИИ-приложений на ПК"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenProjectModal(null)}
@@ -228,8 +241,18 @@ export function SessionsSidebar({
 
       <div className="flex-1 overflow-y-auto p-2 space-y-2">
         {projects.length === 0 && sessions.length === 0 ? (
-          <div className="px-3 py-8 text-center text-xs text-zinc-500 space-y-2">
+          <div className="px-3 py-8 text-center text-xs text-zinc-500 space-y-3">
             <div>Нажмите «+» для новой сессии или создайте проект с рабочей папкой</div>
+            {onOpenImport && (
+              <button
+                type="button"
+                onClick={onOpenImport}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Импорт с ПК
+              </button>
+            )}
           </div>
         ) : (
           <>

@@ -4,19 +4,42 @@ import type { AccountBillingState, QuotaGroup } from "../types"
 
 export function LessgravityLogo({ size = 28 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <svg width={size} height={size} viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
       <defs>
-        <linearGradient id="lg-grad" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+        <linearGradient id="lg-ui-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#191b31" />
+          <stop offset="52%" stopColor="#101222" />
+          <stop offset="100%" stopColor="#090a13" />
+        </linearGradient>
+        <radialGradient id="lg-ui-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(342 158) rotate(135) scale(310)">
+          <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.30" />
+          <stop offset="48%" stopColor="#8b5cf6" stopOpacity="0.18" />
+          <stop offset="100%" stopColor="#090a13" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="lg-ui-border" x1="12" y1="12" x2="500" y2="500" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#a78bfa" stopOpacity="0.78" />
+          <stop offset="55%" stopColor="#6366f1" stopOpacity="0.55" />
+          <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.78" />
+        </linearGradient>
+        <linearGradient id="lg-ui-arc" x1="138" y1="354" x2="358" y2="154" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#8b5cf6" />
           <stop offset="55%" stopColor="#6366f1" />
-          <stop offset="100%" stopColor="#06b6d4" />
+          <stop offset="100%" stopColor="#22d3ee" />
+        </linearGradient>
+        <linearGradient id="lg-ui-base" x1="164" y1="364" x2="372" y2="364" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#f4f4f5" />
+          <stop offset="100%" stopColor="#c4b5fd" />
         </linearGradient>
       </defs>
-      <rect x="2" y="2" width="32" height="32" rx="10" fill="url(#lg-grad)" fillOpacity="0.16" stroke="url(#lg-grad)" strokeWidth="1.5" />
-      <path d="M11 23.5C11 16.6 15.8 11.5 23.5 11.5" stroke="url(#lg-grad)" strokeWidth="2.4" strokeLinecap="round" />
-      <path d="M12.5 24.5H24.5" stroke="#e4e4e7" strokeWidth="2.2" strokeLinecap="round" />
-      <circle cx="23.5" cy="11.5" r="3" fill="#22d3ee" />
-      <circle cx="13" cy="14" r="1.5" fill="#a78bfa" />
+      <rect x="0" y="0" width="512" height="512" rx="116" fill="url(#lg-ui-bg)" />
+      <rect x="0" y="0" width="512" height="512" rx="116" fill="url(#lg-ui-glow)" />
+      <rect x="6" y="6" width="500" height="500" rx="110" stroke="url(#lg-ui-border)" strokeWidth="14" />
+      <circle cx="256" cy="256" r="168" stroke="#ffffff" strokeOpacity="0.08" strokeWidth="4" strokeDasharray="8 12" />
+      <path d="M142 344 C142 230 222 154 350 154" stroke="url(#lg-ui-arc)" strokeWidth="38" strokeLinecap="round" />
+      <path d="M164 364 H364" stroke="url(#lg-ui-base)" strokeWidth="34" strokeLinecap="round" />
+      <circle cx="350" cy="154" r="46" fill="#22d3ee" />
+      <circle cx="337" cy="141" r="14" fill="#cffafe" fillOpacity="0.78" />
+      <circle cx="172" cy="192" r="24" fill="#a78bfa" />
     </svg>
   )
 }
