@@ -161,6 +161,57 @@ export class DockerDeployManager {
     return match ? Number(match[1]) : 8787
   }
 
+  private async inspectContainerEnv(name: string): Promise<Record<string, string> | null> {
+    try {
+      const { stdout } = await execFileAsync(
+        "docker",
+        ["inspect", "--format", "{{json .Config.Env}}", name],
+        { timeout: 5000, env: buildDockerEnv() }
+      )
+      const list = JSON.parse(stdout.trim() || "[]") as string[]
+      const map: Record<string, string> = {}
+      for (const entry of list) {
+        const idx = entry.indexOf("=")
+        if (idx > 0) map[entry.slice(0, idx)] = entry.slice(idx + 1)
+      }
+      return map
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * When upgrading an existing standalone `lessgravity-engine` container (sharing the `lessgravity_data`
+   * volume), preserve its original `LESSGRAVITY_ADMIN_KEY` and `LESSGRAVITY_ENCRYPTION_SECRET` so the
+   * encrypted vault (accounts, proxies) and saved client profiles continue working seamlessly!
+   */
+  private async adoptLegacyContainerEnvIfNeeded(
+    fallbackPort = 8787
+  ): Promise<{ adminApiKey: string; port: number } | null> {
+    const legacyEnv = await this.inspectContainerEnv("lessgravity-engine")
+    if (!legacyEnv || !legacyEnv.LESSGRAVITY_ADMIN_KEY?.trim()) return null
+
+    const adminApiKey = legacyEnv.LESSGRAVITY_ADMIN_KEY.trim()
+    const encSecret = legacyEnv.LESSGRAVITY_ENCRYPTION_SECRET?.trim() || ""
+    const parsedPort = Number(legacyEnv.PORT || fallbackPort)
+    const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : fallbackPort
+
+    const lines = [
+      "# Preserved from existing lessgravity-engine container to keep encrypted vault & admin access intact",
+      `LESSGRAVITY_ADMIN_KEY=${adminApiKey}`,
+      ...(encSecret ? [`LESSGRAVITY_ENCRYPTION_SECRET=${encSecret}`] : []),
+      `PORT=${port}`,
+      "HOST=0.0.0.0",
+      `PUBLIC_URL=http://127.0.0.1:${port}`,
+      "LESSGRAVITY_LOCAL_DEPLOY=true",
+      "FORCE_IPV4=true",
+      "MAX_BODY_MB=100",
+      "",
+    ]
+    writeFileSync(this.envPath, lines.join("\n"), { mode: 0o600 })
+    return { adminApiKey, port }
+  }
+
   private ensureEnvFile(port = 8787): { adminApiKey: string; port: number } {
     const existing = this.readLocalAdminKey()
     if (existing) {
@@ -233,6 +284,7 @@ ${serviceBlock}
     volumes:
       - lessgravity_data:/data
       - lessgravity_workspaces:/data/workspaces
+      - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${options.port}/health"]
       interval: 10s
@@ -647,9 +699,12 @@ ${dataVolBlock}
           return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
         }
 
-        const { port } = this.ensureEnvFile(this.readLocalPort())
-        const url = `http://127.0.0.1:${port}`
         const reuseExternalDataVolume = await this.hasDockerVolume("lessgravity_data")
+        const adopted = reuseExternalDataVolume
+          ? await this.adoptLegacyContainerEnvIfNeeded(this.readLocalPort())
+          : null
+        const { port } = adopted || this.ensureEnvFile(this.readLocalPort())
+        const url = `http://127.0.0.1:${port}`
         const detectedLocalEngine =
           this.localRepoHint && existsSync(join(this.localRepoHint, "Dockerfile"))
             ? resolve(this.localRepoHint)

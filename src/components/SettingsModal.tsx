@@ -40,6 +40,7 @@ import type {
   InstalledPlugin,
   PcBridgeState,
   PluginSettingField,
+  ServerSelfUpdateProgress,
   ServerSettings,
   UpdateStatusResponse,
 } from "../types"
@@ -66,6 +67,8 @@ interface SettingsModalProps {
   runtimeClientVersion?: string
   clientUpdateProgress?: ClientUpdateProgress | null
   dockerUpdateProgress?: DockerUpdateProgress | null
+  serverSelfUpdateProgress?: ServerSelfUpdateProgress | null
+  onTriggerServerSelfUpdate?: (targetVersion: string) => Promise<{ ok: boolean; error?: string }>
   onTogglePcBridge: (enabled: boolean) => void
   onOpenSessionImport: () => void
   onRefreshUpdateStatus: (force?: boolean) => Promise<void>
@@ -98,6 +101,8 @@ export function SettingsModal({
   runtimeClientVersion,
   clientUpdateProgress,
   dockerUpdateProgress,
+  serverSelfUpdateProgress,
+  onTriggerServerSelfUpdate,
   onTogglePcBridge,
   onOpenSessionImport,
   onRefreshUpdateStatus,
@@ -274,11 +279,17 @@ export function SettingsModal({
   const serverBusy =
     updatingServer ||
     Boolean(
-      dockerUpdateProgress &&
+      (dockerUpdateProgress &&
         ["pulling", "building", "recreating", "waiting_health"].includes(
           dockerUpdateProgress.status
-        )
+        )) ||
+        (serverSelfUpdateProgress &&
+          ["pulling", "preparing", "restarting"].includes(serverSelfUpdateProgress.status))
     )
+  const canApplyServerDirectly = Boolean(
+    (updateStatus?.selfUpdateSupported && isAdmin) ||
+      (isLocalDocker && Boolean(window.lessgravityDesktop?.dockerUpdateVersion))
+  )
 
   async function handleDownloadClientVersion(ver?: string) {
     if (clientBusy) {
@@ -321,26 +332,33 @@ export function SettingsModal({
 
   async function handleUpdateServerVersion(ver?: string) {
     if (serverBusy) {
-      toast.info("Обновление Docker-сервера уже выполняется", { id: "lg:docker-update" })
+      toast.info("Обновление сервера уже выполняется", { id: "lg:docker-update" })
       return
     }
     const raw = (ver || selectedServerVer || updateStatus?.recommendedServerVersion || "latest").trim()
     const target = raw === "latest" || !raw ? "latest" : formatTwoDigitVersion(raw)
     setUpdatingServer(true)
-    const tid = toast.loading(
-      `Обновление сервера Docker до ${target === "latest" ? "последней версии" : `v${target}`}...`,
-      { id: "lg:docker-update" }
-    )
     try {
+      // Priority 1: Server updates itself directly (works on VPS, Web & Desktop!)
+      if (updateStatus?.selfUpdateSupported && isAdmin && onTriggerServerSelfUpdate) {
+        await onTriggerServerSelfUpdate(target)
+        return
+      }
+      // Priority 2: Local Docker Engine managed by Desktop app (e.g. upgrading from v1.0)
       if (isLocalDocker && window.lessgravityDesktop?.dockerUpdateVersion) {
+        const tid = toast.loading(
+          `Обновление сервера до ${target === "latest" ? "последней версии" : `v${target}`}...`,
+          { id: "lg:docker-update" }
+        )
         const res = await window.lessgravityDesktop.dockerUpdateVersion(target)
         if (res.ok) {
-          toast.success(`Локальный Docker обновлён (${res.image})`, { id: tid })
+          toast.success(`Сервер обновлён (${res.image})`, { id: tid })
           await onRefreshUpdateStatus(true)
         } else {
-          toast.error(res.error || "Ошибка обновления Docker", { id: tid })
+          toast.error(res.error || "Ошибка обновления сервера", { id: tid })
         }
       } else if (isAdmin) {
+        const tid = toast.loading("Подготовка команд обновления...", { id: "lg:docker-update" })
         const plan = await client.post<{ dockerCommands: string[]; image: string }>(
           "/api/updates/plan-server",
           { targetVersion: target }
@@ -348,10 +366,10 @@ export function SettingsModal({
         setServerUpdateCommands(plan.dockerCommands || [])
         toast.success(`Команда обновления до ${plan.image} готова ниже`, { id: tid })
       } else {
-        toast.info("Изменять версию удалённого сервера может только администратор", { id: tid })
+        toast.info("Изменять версию сервера может только администратор", { id: "lg:docker-update" })
       }
     } catch (err) {
-      toast.error(err, { id: tid })
+      toast.error(err, { id: "lg:docker-update" })
     } finally {
       setUpdatingServer(false)
     }
@@ -1383,8 +1401,11 @@ export function SettingsModal({
                               )}
                               <span>
                                 {serverBusy
-                                  ? "Обновление..."
-                                  : isLocalDocker
+                                  ? serverSelfUpdateProgress?.status === "pulling" &&
+                                    serverSelfUpdateProgress.percent > 0
+                                    ? `${serverSelfUpdateProgress.percent}%`
+                                    : "Обновление..."
+                                  : canApplyServerDirectly
                                     ? "Обновить"
                                     : "План"}
                               </span>
@@ -1392,29 +1413,60 @@ export function SettingsModal({
                           </div>
                         </div>
 
-                        {dockerUpdateProgress && dockerUpdateProgress.status !== "idle" && (
-                          <div
-                            className={`rounded-xl border p-2.5 space-y-1 text-[11px] ${
-                              dockerUpdateProgress.status === "done"
-                                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
-                                : dockerUpdateProgress.status === "error"
-                                  ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
-                                  : "border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-100"
-                            }`}
-                          >
-                            <div className="flex items-center gap-2">
-                              {serverBusy && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
-                              <span className="leading-snug">
-                                {dockerUpdateProgress.error || dockerUpdateProgress.message}
-                              </span>
-                            </div>
-                            {dockerUpdateProgress.image && (
-                              <div className="text-[10px] font-mono opacity-75 truncate">
-                                {dockerUpdateProgress.image}
+                        {(() => {
+                          const activeProg =
+                            serverSelfUpdateProgress && serverSelfUpdateProgress.status !== "idle"
+                              ? {
+                                  status: serverSelfUpdateProgress.status,
+                                  message: serverSelfUpdateProgress.error || serverSelfUpdateProgress.message,
+                                  image: serverSelfUpdateProgress.image,
+                                  percent: serverSelfUpdateProgress.percent,
+                                  isRunning: ["pulling", "preparing", "restarting"].includes(
+                                    serverSelfUpdateProgress.status
+                                  ),
+                                }
+                              : dockerUpdateProgress && dockerUpdateProgress.status !== "idle"
+                                ? {
+                                    status: dockerUpdateProgress.status,
+                                    message: dockerUpdateProgress.error || dockerUpdateProgress.message,
+                                    image: dockerUpdateProgress.image,
+                                    percent: 0,
+                                    isRunning: ["pulling", "building", "recreating", "waiting_health"].includes(
+                                      dockerUpdateProgress.status
+                                    ),
+                                  }
+                                : null
+                          if (!activeProg) return null
+                          return (
+                            <div
+                              className={`rounded-xl border p-2.5 space-y-1.5 text-[11px] ${
+                                activeProg.status === "done"
+                                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                                  : activeProg.status === "error"
+                                    ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
+                                    : "border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-100"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2">
+                                {activeProg.isRunning && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                                <span className="leading-snug">{activeProg.message}</span>
                               </div>
-                            )}
-                          </div>
-                        )}
+                              {activeProg.isRunning && activeProg.percent > 0 && (
+                                <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
+                                  <div
+                                    className="h-full bg-emerald-400 transition-[width] duration-200"
+                                    style={{ width: `${Math.min(100, activeProg.percent)}%` }}
+                                  />
+                                </div>
+                              )}
+                              {activeProg.image && (
+                                <div className="text-[10px] font-mono opacity-75 truncate">
+                                  {activeProg.image}
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })()}
                       </div>
                     </div>
 

@@ -778,6 +778,16 @@ export interface DesktopReleaseInfo {
   platformAsset?: { name: string; downloadUrl: string; size: number } | null
 }
 
+export interface ServerSelfUpdateProgress {
+  status: "idle" | "pulling" | "preparing" | "restarting" | "done" | "error"
+  targetTag: string
+  image: string
+  percent: number
+  message: string
+  error?: string
+  updatedAt?: string
+}
+
 export interface UpdateStatusResponse {
   serverVersion: string
   serverMajor: number
@@ -799,6 +809,8 @@ export interface UpdateStatusResponse {
   pinnedServerVersion: string
   dockerImage: string
   isLocalDeploy: boolean
+  selfUpdateSupported?: boolean
+  serverUpdateProgress?: ServerSelfUpdateProgress
   checkedAt: string
   fetchError: string | null
 }

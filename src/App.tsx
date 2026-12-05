@@ -54,6 +54,7 @@ import type {
   NavTab,
   PcBridgeState,
   ServerProfile,
+  ServerSelfUpdateProgress,
   UpdateStatusResponse,
 } from "./types"
 import {
@@ -144,6 +145,9 @@ export function App() {
   )
   const [clientUpdateProgress, setClientUpdateProgress] = useState<ClientUpdateProgress | null>(null)
   const [dockerUpdateProgress, setDockerUpdateProgress] = useState<DockerUpdateProgress | null>(null)
+  const [serverSelfUpdateProgress, setServerSelfUpdateProgress] =
+    useState<ServerSelfUpdateProgress | null>(null)
+  const serverSelfPollActiveRef = useRef(false)
   const autoUpdateTriggeredRef = useRef<string | null>(null)
   const [notificationHistory, setNotificationHistory] = useState<NotificationHistoryItem[]>([])
 
@@ -343,6 +347,9 @@ export function App() {
         `/api/updates/status?clientVersion=${encodeURIComponent(runtimeClientVersion)}${force ? "&force=1" : ""}`
       )
       setUpdateStatus(res)
+      if (res.serverUpdateProgress && res.serverUpdateProgress.status !== "idle") {
+        setServerSelfUpdateProgress(res.serverUpdateProgress)
+      }
     } catch {
       // Fallback when connected to an older server that doesn't expose /api/updates/status yet:
       // query public GitHub releases directly so we still recommend upgrading to the latest common release!
@@ -418,6 +425,141 @@ export function App() {
     refreshUpdateStatus(false).catch(() => {})
   }, [client, auth?.server.version, runtimeClientVersion])
 
+  async function triggerServerSelfUpdate(
+    targetTagRaw: string
+  ): Promise<{ ok: boolean; restarted?: boolean; error?: string }> {
+    if (!client) return { ok: false, error: "Нет подключения к серверу" }
+    if (serverSelfPollActiveRef.current) {
+      return { ok: true }
+    }
+    const cleanTarget =
+      targetTagRaw === "latest" || !targetTagRaw ? "latest" : formatTwoDigitVersion(targetTagRaw)
+    const tid = toast.loading(
+      `Сервер обновляется до ${cleanTarget === "latest" ? "последней версии" : `v${cleanTarget}`}...`,
+      { id: "lg:docker-update" }
+    )
+    serverSelfPollActiveRef.current = true
+    try {
+      const startRes = await client.post<{
+        ok: boolean
+        image?: string
+        progress?: ServerSelfUpdateProgress
+        error?: string
+      }>("/api/updates/apply-server", { targetVersion: cleanTarget })
+      if (!startRes.ok) {
+        const err = startRes.error || "Сервер не смог начать самообновление"
+        setServerSelfUpdateProgress({
+          status: "error",
+          targetTag: cleanTarget,
+          image: startRes.image || "",
+          percent: 0,
+          message: err,
+          error: err,
+        })
+        toast.error(err, { id: tid })
+        return { ok: false, error: err }
+      }
+      if (startRes.progress) setServerSelfUpdateProgress(startRes.progress)
+
+      const deadline = Date.now() + 180_000
+      let sawRestarting = false
+      let sawDisconnect = false
+      const beforeVersion = formatTwoDigitVersion(updateStatus?.serverVersion || auth?.server.version || "0.0")
+
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1400))
+        try {
+          const poll = await client.get<{ supported: boolean; progress: ServerSelfUpdateProgress }>(
+            "/api/updates/server-progress"
+          )
+          const prog = poll.progress
+          if (sawDisconnect || (sawRestarting && prog.status === "idle")) {
+            // Container restarted and came back online!
+            await refreshUpdateStatus(true)
+            const freshMe = await client.get<AuthMeResponse>("/api/auth/me").catch(() => null)
+            if (freshMe?.server) setAuth(freshMe)
+            const newVer = formatTwoDigitVersion(freshMe?.server.version || cleanTarget)
+            const doneMsg = `Сервер успешно обновлён до v${newVer}`
+            setServerSelfUpdateProgress({
+              status: "done",
+              targetTag: newVer,
+              image: startRes.image || "",
+              percent: 100,
+              message: doneMsg,
+            })
+            toast.success(doneMsg, { id: tid })
+            return { ok: true, restarted: true }
+          }
+          setServerSelfUpdateProgress(prog)
+          if (prog.status === "restarting") {
+            sawRestarting = true
+          } else if (prog.status === "error") {
+            toast.error(prog.error || prog.message || "Ошибка обновления сервера", { id: tid })
+            return { ok: false, error: prog.error || prog.message }
+          } else if (prog.status === "done") {
+            await refreshUpdateStatus(true)
+            toast.success(prog.message || "Сервер обновлён", { id: tid })
+            return { ok: true, restarted: true }
+          } else if (prog.status === "idle" && cleanTarget !== "latest" && beforeVersion !== cleanTarget) {
+            // Check if server already came back on the new version quickly
+            const freshMe = await client.get<AuthMeResponse>("/api/auth/me").catch(() => null)
+            if (freshMe?.server && formatTwoDigitVersion(freshMe.server.version) === cleanTarget) {
+              setAuth(freshMe)
+              await refreshUpdateStatus(true)
+              const doneMsg = `Сервер успешно обновлён до v${cleanTarget}`
+              setServerSelfUpdateProgress({
+                status: "done",
+                targetTag: cleanTarget,
+                image: startRes.image || "",
+                percent: 100,
+                message: doneMsg,
+              })
+              toast.success(doneMsg, { id: tid })
+              return { ok: true, restarted: true }
+            }
+          }
+        } catch {
+          // Server is momentarily unreachable while swapping containers
+          sawDisconnect = true
+          sawRestarting = true
+          setServerSelfUpdateProgress((prev) => ({
+            status: "restarting",
+            targetTag: cleanTarget,
+            image: prev?.image || startRes.image || "",
+            percent: 100,
+            message: "Перезапуск сервера, ожидание запуска...",
+          }))
+        }
+      }
+
+      const timeoutErr = "Сервер не ответил после перезапуска за 3 минуты."
+      setServerSelfUpdateProgress({
+        status: "error",
+        targetTag: cleanTarget,
+        image: startRes.image || "",
+        percent: 0,
+        message: timeoutErr,
+        error: timeoutErr,
+      })
+      toast.error(timeoutErr, { id: tid })
+      return { ok: false, error: timeoutErr }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setServerSelfUpdateProgress({
+        status: "error",
+        targetTag: cleanTarget,
+        image: "",
+        percent: 0,
+        message: msg,
+        error: msg,
+      })
+      toast.error(msg, { id: tid })
+      return { ok: false, error: msg }
+    } finally {
+      serverSelfPollActiveRef.current = false
+    }
+  }
+
   // Check compatibility automatically and sync to latest common version when auto-update is enabled
   useEffect(() => {
     if (!updateStatus || updateStatus.compatible || !activeProfile || !auth) return
@@ -438,8 +580,9 @@ export function App() {
 
     let cancelled = false
     const runAutoSync = async () => {
-      if (!window.lessgravityDesktop) return
-      const cfg = await window.lessgravityDesktop.updaterGetConfig().catch(() => null)
+      const cfg = window.lessgravityDesktop
+        ? await window.lessgravityDesktop.updaterGetConfig().catch(() => null)
+        : null
       const clientAutoOn = cfg
         ? cfg.clientAutoUpdateEnabled
         : localStorage.getItem("lg:clientAutoUpdate") !== "0"
@@ -456,7 +599,9 @@ export function App() {
           !areVersionsCompatible(updateStatus.serverVersion, updateStatus.recommendedServerVersion)
       )
 
-      const curClientProg = await window.lessgravityDesktop.updaterGetProgress?.().catch(() => null)
+      const curClientProg = window.lessgravityDesktop
+        ? await window.lessgravityDesktop.updaterGetProgress?.().catch(() => null)
+        : null
       const clientAlreadyWorking = Boolean(
         curClientProg &&
           ["checking", "downloading", "installing", "ready_to_relaunch"].includes(curClientProg.status)
@@ -464,6 +609,7 @@ export function App() {
 
       if (
         !cancelled &&
+        window.lessgravityDesktop &&
         clientAutoOn &&
         clientNeedsSync &&
         !clientAlreadyWorking &&
@@ -497,37 +643,43 @@ export function App() {
       const isLocalTarget = Boolean(
         activeProfile.isLocalDocker || auth.server.isLocalDeploy || isLocalUrl
       )
+      const canAdminServer = Boolean(auth.user.role === "admin" || isLocalTarget)
       const curDockerProg = await window.lessgravityDesktop
-        .dockerGetUpdateProgress?.()
+        ?.dockerGetUpdateProgress?.()
         .catch(() => null)
       const dockerAlreadyWorking = Boolean(
-        curDockerProg &&
-          ["pulling", "building", "recreating", "waiting_health"].includes(curDockerProg.status)
+        serverSelfPollActiveRef.current ||
+          (curDockerProg &&
+            ["pulling", "building", "recreating", "waiting_health"].includes(curDockerProg.status))
       )
 
       if (
         !cancelled &&
-        isLocalTarget &&
+        canAdminServer &&
         updateStatus.serverAutoUpdateEnabled &&
         serverNeedsSync &&
         !dockerAlreadyWorking &&
         updateStatus.recommendedServerVersion
       ) {
         const targetSrv = formatTwoDigitVersion(updateStatus.recommendedServerVersion)
-        const tid = toast.loading(
-          `Автообновление локального Docker-сервера до v${targetSrv}...`,
-          { id: "lg:docker-update" }
-        )
-        const res = await window.lessgravityDesktop
-          .dockerUpdateVersion(targetSrv)
-          .catch(() => ({ ok: false, error: "Ошибка обновления Docker", image: targetSrv, logs: "" }))
-        if (res.ok) {
-          toast.success(`Docker-сервер обновлён до v${targetSrv}`, {
-            id: tid,
-          })
-          refreshUpdateStatus(true).catch(() => {})
-        } else {
-          toast.error(res.error || "Не удалось обновить локальный Docker-сервер", { id: tid })
+        if (updateStatus.selfUpdateSupported) {
+          await triggerServerSelfUpdate(targetSrv)
+        } else if (isLocalTarget && window.lessgravityDesktop?.dockerUpdateVersion) {
+          const tid = toast.loading(
+            `Автообновление локального Docker-сервера до v${targetSrv}...`,
+            { id: "lg:docker-update" }
+          )
+          const res = await window.lessgravityDesktop
+            .dockerUpdateVersion(targetSrv)
+            .catch(() => ({ ok: false, error: "Ошибка обновления Docker", image: targetSrv, logs: "" }))
+          if (res.ok) {
+            toast.success(`Docker-сервер обновлён до v${targetSrv}`, {
+              id: tid,
+            })
+            refreshUpdateStatus(true).catch(() => {})
+          } else {
+            toast.error(res.error || "Не удалось обновить локальный Docker-сервер", { id: tid })
+          }
         }
       }
     }
@@ -578,7 +730,9 @@ export function App() {
       if (serverNeedsSync && updateStatus.recommendedServerVersion) {
         const targetSrv = formatTwoDigitVersion(updateStatus.recommendedServerVersion)
         const isLocalUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeProfile?.url || "")
-        if (
+        if (updateStatus.selfUpdateSupported && (auth?.user.role === "admin" || activeProfile?.isLocalDocker || auth?.server.isLocalDeploy)) {
+          await triggerServerSelfUpdate(targetSrv)
+        } else if (
           (activeProfile?.isLocalDocker || auth?.server.isLocalDeploy || isLocalUrl) &&
           window.lessgravityDesktop?.dockerUpdateVersion
         ) {
@@ -867,8 +1021,10 @@ export function App() {
   )
   const isClientReadyToRelaunch = clientUpdateProgress?.status === "ready_to_relaunch"
   const isDockerUpdateBusy = Boolean(
-    dockerUpdateProgress &&
-      ["pulling", "building", "recreating", "waiting_health"].includes(dockerUpdateProgress.status)
+    (dockerUpdateProgress &&
+      ["pulling", "building", "recreating", "waiting_health"].includes(dockerUpdateProgress.status)) ||
+      (serverSelfUpdateProgress &&
+        ["pulling", "preparing", "restarting"].includes(serverSelfUpdateProgress.status))
   )
   const versionsCompatible = updateStatus
     ? updateStatus.compatible
@@ -1634,6 +1790,8 @@ export function App() {
         runtimeClientVersion={runtimeClientVersion}
         clientUpdateProgress={clientUpdateProgress}
         dockerUpdateProgress={dockerUpdateProgress}
+        serverSelfUpdateProgress={serverSelfUpdateProgress}
+        onTriggerServerSelfUpdate={triggerServerSelfUpdate}
         onTogglePcBridge={handleTogglePcBridge}
         onOpenSessionImport={() => {
           setSettingsState((prev) => ({ ...prev, open: false }))
