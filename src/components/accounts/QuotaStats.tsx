@@ -18,7 +18,7 @@ import {
   X,
   Zap,
 } from "lucide-react"
-import { formatMoney, formatUsd } from "../../api"
+import { formatAmountInDisplayCurrency, formatUsd, useDisplayCurrency } from "../../api"
 import type { AccountBillingState, FxRatesSnapshot } from "../../types"
 import type { ModelBreakdownItem, ProviderBreakdownItem } from "../quota/QuotaCharts"
 import { formatCurrencyBalance, HealthBadge, isApiKeyAccount, ProviderBadge, QuotaRing } from "../Logo"
@@ -307,6 +307,7 @@ export function AccountsStatsStrip({
   onToggleAutoRefresh: (enabled: boolean) => void
   onChangeInterval: (seconds: number) => void
 }) {
+  useDisplayCurrency()
   const autoEnabled = stats?.settings.autoQuotaRefreshEnabled ?? true
   const intervalSec = stats?.settings.quotaPollIntervalSec ?? 300
   const totals = stats?.totals
@@ -451,6 +452,7 @@ export function QuotaStatsModal({
   onRefreshNow: () => void
   refreshing: boolean
 }) {
+  useDisplayCurrency()
   const [sortBy, setSortBy] = useState<"quota" | "usage" | "name">("quota")
   const [now, setNow] = useState(Date.now())
 
@@ -623,8 +625,11 @@ export function QuotaStatsModal({
                     </div>
                     {isApi && typeof account.billing?.balanceAmount === "number" ? (
                       <div className="text-right shrink-0">
-                        <div className="text-[15px] font-mono font-semibold text-emerald-300 tabular-nums leading-none">
-                          {formatCurrencyBalance(account.billing.balanceAmount, nativeCur)}
+                        <div
+                          className="text-[15px] font-mono font-semibold text-emerald-300 tabular-nums leading-none"
+                          title={`Оригинал API: ${formatCurrencyBalance(account.billing.balanceAmount, nativeCur)}`}
+                        >
+                          {formatAmountInDisplayCurrency(account.billing.balanceAmount, nativeCur)}
                         </div>
                         <div className="text-[9.5px] text-zinc-500 mt-0.5">баланс API</div>
                       </div>
@@ -757,12 +762,12 @@ export function QuotaStatsModal({
                       label="Стоимость 24ч"
                       value={
                         useNative
-                          ? formatMoney(account.stats.costNative24h ?? 0, nativeCur)
+                          ? formatAmountInDisplayCurrency(account.stats.costNative24h ?? 0, nativeCur)
                           : formatUsd(account.stats.costUsd24h)
                       }
                       hint={
                         useNative
-                          ? `${formatMoney(account.stats.costNative7d ?? 0, nativeCur)} / 7д · ≈${formatUsd(account.stats.costUsd24h)}`
+                          ? `${formatAmountInDisplayCurrency(account.stats.costNative7d ?? 0, nativeCur)} / 7д`
                           : `${formatUsd(account.stats.costUsd7d)} / 7д`
                       }
                       tone="emerald"

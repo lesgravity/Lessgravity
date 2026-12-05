@@ -372,7 +372,7 @@ export function AdminView({
                       ["requireManualPcApproval", "Строгое ручное подтверждение каждого вызова на ПК"],
                       ["sandboxStrictIsolation", "Строгая изоляция песочницы сервера (jail)"],
                       ["terminalCompactOutput", "Сжатие вывода терминалов (экономия выходных токенов)"],
-                      ["serverAutoUpdateEnabled", "Автообновление сервера (при несовместимой основной версии)"],
+                      ["serverAutoUpdateEnabled", "Автообновление сервера при несовместимой версии"],
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key} className="flex items-center gap-2 text-zinc-300 cursor-pointer">

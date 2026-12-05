@@ -16,7 +16,7 @@ import {
   X,
   Zap,
 } from "lucide-react"
-import { formatUsd, type EngineApiClient } from "../../api"
+import { formatMoney, formatUsd, useDisplayCurrency, type EngineApiClient } from "../../api"
 import { formatTokenCount, type SessionContextStatus } from "./workspace-utils"
 
 export interface SessionUsageStats {
@@ -142,6 +142,7 @@ export function SessionResourcesModal({
   context,
   onClose,
 }: SessionResourcesModalProps) {
+  const { currency } = useDisplayCurrency()
   const [usage, setUsage] = useState<SessionUsageStats | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -281,7 +282,7 @@ export function SessionResourcesModal({
                   Стоимость
                 </div>
                 <div className="mt-1 text-2xl font-semibold text-emerald-300 tabular-nums leading-none">
-                  {subscription ? "$0.000" : formatUsd(costUsd)}
+                  {subscription ? formatMoney(0, currency) : formatUsd(costUsd)}
                 </div>
                 <div className="mt-1 text-[10px] text-zinc-500">
                   {subscription ? "включено в подписку" : "оценка по тарифу модели"}

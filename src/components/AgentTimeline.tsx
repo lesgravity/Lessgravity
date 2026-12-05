@@ -26,7 +26,7 @@ import {
   Undo2,
   XCircle,
 } from "lucide-react"
-import { formatTokens, formatUsd, splitModelEffort } from "../api"
+import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency } from "../api"
 import type { SessionMessage } from "../types"
 import { copyText, downloadFromSrc, openContextMenu } from "./ContextMenu"
 import { MarkdownContent } from "./MarkdownContent"
@@ -1018,6 +1018,7 @@ export function AgentTurnCard({
   onRevert,
   onOpenFile,
 }: AgentTurnCardProps) {
+  useDisplayCurrency()
   const hasToolSteps = turn.steps.some((s) => s.kind === "tool" || s.kind === "note")
   const hasThinkingOnly = turn.steps.length > 0 && !hasToolSteps
   // Expanded while actively running; ALWAYS auto-collapsed once finished (user can click to expand anytime)

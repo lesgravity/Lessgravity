@@ -26,7 +26,7 @@ import {
   Shield,
   X,
 } from "lucide-react"
-import { EngineApiClient } from "./api"
+import { EngineApiClient, updateGlobalFxRates } from "./api"
 import {
   subscribeNotificationHistory,
   toast,
@@ -48,6 +48,7 @@ import { SettingsModal, type SettingsSectionId } from "./components/SettingsModa
 import { WorkspaceView } from "./components/WorkspaceView"
 import type {
   AuthMeResponse,
+  DesktopReleaseInfo,
   NavTab,
   PcBridgeState,
   ServerProfile,
@@ -56,9 +57,46 @@ import type {
 import {
   areVersionsCompatible,
   CLIENT_VERSION,
+  compareTwoDigitVersions,
+  findLatestCommonRelease,
   formatTwoDigitVersion,
   parseTwoDigitVersion,
 } from "./version"
+
+async function fetchPublicGitHubReleases(repo: string): Promise<DesktopReleaseInfo[]> {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=20`, {
+      headers: { Accept: "application/vnd.github+json" },
+    })
+    if (!res.ok) return []
+    const items = (await res.json()) as Array<{
+      tag_name?: string
+      html_url?: string
+      published_at?: string
+      draft?: boolean
+      prerelease?: boolean
+      body?: string
+    }>
+    const out: DesktopReleaseInfo[] = []
+    for (const r of items) {
+      if (r.draft || r.prerelease || !r.tag_name) continue
+      const p = parseTwoDigitVersion(r.tag_name)
+      if (p.major <= 0) continue
+      out.push({
+        tag: r.tag_name,
+        version: p.display,
+        major: p.major,
+        minor: p.minor,
+        publishedAt: r.published_at || "",
+        url: r.html_url || `https://github.com/${repo}/releases/tag/${r.tag_name}`,
+        notes: (r.body || "").slice(0, 1000),
+      })
+    }
+    return out.sort((a, b) => compareTwoDigitVersions(b.version, a.version))
+  } catch {
+    return []
+  }
+}
 
 const PROFILES_STORAGE_KEY = "lessgravity:profiles:v1"
 const LAST_PROFILE_ID_KEY = "lg:lastProfileId"
@@ -259,11 +297,23 @@ export function App() {
       )
       setUpdateStatus(res)
     } catch {
-      // Non-fatal if an older server doesn't implement /api/updates/status yet
+      // Fallback when connected to an older server that doesn't expose /api/updates/status yet:
+      // query public GitHub releases directly so we still recommend upgrading to the latest common release!
       if (auth) {
         const sv = formatTwoDigitVersion(auth.server.version)
         const parsedServer = parseTwoDigitVersion(sv)
         const compatible = areVersionsCompatible(CLIENT_VERSION, sv)
+        const [desktopReleases, engineReleases] = await Promise.all([
+          fetchPublicGitHubReleases("lesgravity/Lessgravity"),
+          fetchPublicGitHubReleases("lesgravity/lessgravity-engine"),
+        ])
+        const latestDesktop = desktopReleases[0] || null
+        const latestEngine = engineReleases[0] || null
+        const common = findLatestCommonRelease(
+          desktopReleases.map((r) => r.version),
+          engineReleases.map((r) => r.version)
+        )
+        const targetCommon = common?.serverVersion || latestEngine?.version || CLIENT_VERSION
         setUpdateStatus({
           serverVersion: sv,
           serverMajor: parsedServer.major,
@@ -271,16 +321,22 @@ export function App() {
           clientVersion: CLIENT_VERSION,
           compatible,
           requiresSyncUpdate: !compatible,
-          reason: compatible ? "Совместимые основные версии" : "Основные версии отличаются",
-          recommendedCommonVersion: "",
-          recommendedClientVersion: "",
-          recommendedServerVersion: "",
-          latestDesktop: null,
-          latestEngine: null,
-          clientUpdateAvailable: false,
-          serverUpdateAvailable: false,
-          availableDesktopVersions: [],
-          availableEngineVersions: [],
+          reason: compatible
+            ? "Версии клиента и сервера совместимы."
+            : `Клиент v${CLIENT_VERSION} и сервер v${sv} несовместимы. Обновитесь до общей версии v${targetCommon}.`,
+          recommendedCommonVersion: targetCommon,
+          recommendedClientVersion: common?.clientVersion || latestDesktop?.version || CLIENT_VERSION,
+          recommendedServerVersion: common?.serverVersion || latestEngine?.version || targetCommon,
+          latestDesktop,
+          latestEngine,
+          clientUpdateAvailable: Boolean(
+            latestDesktop && compareTwoDigitVersions(latestDesktop.version, CLIENT_VERSION) > 0
+          ),
+          serverUpdateAvailable: Boolean(
+            latestEngine && compareTwoDigitVersions(latestEngine.version, sv) > 0
+          ),
+          availableDesktopVersions: desktopReleases.slice(0, 15),
+          availableEngineVersions: engineReleases.slice(0, 15),
           serverAutoUpdateEnabled: true,
           pinnedServerVersion: "",
           dockerImage: "ghcr.io/lesgravity/lessgravity-engine",
@@ -291,6 +347,17 @@ export function App() {
       }
     }
   }
+
+  // Hydrate global live FX rates once per server connection so currency switching works across the entire app
+  useEffect(() => {
+    if (!client) return
+    client
+      .get<{ rates?: Record<string, number> }>("/api/pricing/fx")
+      .then((res) => {
+        if (res?.rates) updateGlobalFxRates(res.rates)
+      })
+      .catch(() => {})
+  }, [client])
 
   useEffect(() => {
     if (!client || !auth) {
@@ -303,7 +370,7 @@ export function App() {
     refreshUpdateStatus(false).catch(() => {})
   }, [client, auth?.server.version])
 
-  // Check first-digit (MAJOR) compatibility automatically and sync to latest common version when auto-update is enabled
+  // Check compatibility automatically and sync to latest common version when auto-update is enabled
   useEffect(() => {
     if (!updateStatus || updateStatus.compatible || !activeProfile || !auth) return
     const key = `${updateStatus.clientVersion}->${updateStatus.serverVersion}->${updateStatus.recommendedCommonVersion || "none"}`
@@ -314,8 +381,8 @@ export function App() {
       `Несовместимые версии: клиент v${updateStatus.clientVersion} ↔ сервер v${updateStatus.serverVersion}`,
       {
         description: updateStatus.recommendedCommonVersion
-          ? `Рекомендуемая общая версия: v${updateStatus.recommendedCommonVersion}`
-          : "Основные версии (первая цифра) отличаются — обновите клиент и/или сервер.",
+          ? `Рекомендуется обновиться до общей версии v${updateStatus.recommendedCommonVersion}`
+          : "Обновите клиент и/или сервер до совместимой версии.",
         durationMs: 9000,
       }
     )
@@ -424,7 +491,11 @@ export function App() {
         }
       }
       if (serverNeedsSync && updateStatus.recommendedServerVersion) {
-        if (activeProfile?.isLocalDocker && window.lessgravityDesktop?.dockerUpdateVersion) {
+        const isLocalUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeProfile?.url || "")
+        if (
+          (activeProfile?.isLocalDocker || auth?.server.isLocalDeploy || isLocalUrl) &&
+          window.lessgravityDesktop?.dockerUpdateVersion
+        ) {
           const tid = toast.loading(
             `Обновление локального Docker до v${updateStatus.recommendedServerVersion}...`
           )
@@ -694,6 +765,10 @@ export function App() {
   }
 
   const isElectron = Boolean(window.lessgravityDesktop)
+  const isLocalEngineUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeProfile.url)
+  const isLocalDockerServer = Boolean(
+    activeProfile.isLocalDocker || auth.server.isLocalDeploy || (isElectron && isLocalEngineUrl)
+  )
   const isAdmin = auth.user.role === "admin" || activeProfile.isLocalDocker || auth.server.isLocalDeploy
   const effectivePcOnline = pcBridgeState ? pcBridgeState.connected : auth.server.pcOnline
   const serverVersionDisplay = formatTwoDigitVersion(updateStatus?.serverVersion || auth.server.version)
@@ -1024,28 +1099,6 @@ export function App() {
                 </span>
               )}
             </button>
-            {isElectron && (
-              <button
-                type="button"
-                onClick={() => handleTogglePcBridge(!pcBridgeState?.enabled)}
-                title={
-                  effectivePcOnline
-                    ? `ПК Bridge Online (${pcBridgeState?.hostname || "ПК"}) — нажмите чтобы выключить`
-                    : "ПК Bridge выключен — нажмите чтобы включить"
-                }
-                className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
-                  effectivePcOnline
-                    ? "border-cyan-500/35 bg-cyan-500/15 text-cyan-300"
-                    : "border-white/[0.08] bg-[#11121b] text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                <span
-                  className={`w-2.5 h-2.5 rounded-full ${
-                    effectivePcOnline ? "bg-emerald-400 shadow-[0_0_8px_#34d399]" : "bg-zinc-600"
-                  }`}
-                />
-              </button>
-            )}
             <button
               type="button"
               onClick={handleDisconnect}
@@ -1064,17 +1117,37 @@ export function App() {
             <button
               type="button"
               onClick={() => setSettingsState({ open: true, section: "updates" })}
-              title={`Клиент Lessgravity v${clientVersionDisplay} — нажмите для настроек версий и обновлений`}
-              className={`w-9 h-9 rounded-xl border bg-[#11121b] hover:border-violet-500/45 hover:bg-violet-500/15 flex flex-col items-center justify-center transition cursor-pointer ${
-                versionsCompatible
-                  ? "border-white/[0.08] text-violet-300"
-                  : "border-amber-500/40 text-amber-300"
+              onContextMenu={(e) => {
+                if (!isElectron) return
+                e.preventDefault()
+                handleTogglePcBridge(!pcBridgeState?.enabled)
+              }}
+              title={
+                isElectron
+                  ? `Клиент Desktop v${clientVersionDisplay} · ПК Bridge ${
+                      effectivePcOnline ? `Online (${pcBridgeState?.hostname || "ПК"})` : "выкл."
+                    } — ЛКМ: версии, ПКМ: вкл/выкл Bridge`
+                  : `Клиент Web v${clientVersionDisplay} — настройки и версии`
+              }
+              className={`relative w-9 h-9 rounded-xl border bg-[#11121b] hover:border-violet-500/45 hover:bg-violet-500/15 flex flex-col items-center justify-center transition cursor-pointer ${
+                !versionsCompatible
+                  ? "border-amber-500/40 text-amber-300"
+                  : effectivePcOnline
+                    ? "border-cyan-500/35 text-cyan-300"
+                    : "border-white/[0.08] text-violet-300"
               }`}
             >
               <Laptop className="w-3.5 h-3.5" />
               <span className="text-[8px] font-mono leading-none mt-0.5 text-zinc-400">
                 v{clientVersionDisplay}
               </span>
+              {isElectron && (
+                <span
+                  className={`absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full border border-[#090a10] ${
+                    effectivePcOnline ? "bg-emerald-400 shadow-[0_0_6px_#34d399]" : "bg-zinc-600"
+                  }`}
+                />
+              )}
             </button>
           </div>
         ) : (
@@ -1142,44 +1215,6 @@ export function App() {
               ) : null}
             </button>
 
-            <div
-              className={`rounded-xl border px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 ${
-                effectivePcOnline
-                  ? "border-cyan-500/30 bg-cyan-500/10 text-cyan-200"
-                  : "border-white/[0.07] bg-[#11121b] text-zinc-400"
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="font-medium truncate">
-                  {effectivePcOnline
-                    ? "ПК Online (Bridge)"
-                    : isElectron
-                      ? "ПК Bridge выкл."
-                      : "Веб-режим (браузер)"}
-                </div>
-                <div className="text-[10px] text-zinc-500 truncate">
-                  {effectivePcOnline
-                    ? pcBridgeState?.hostname || "Manual Approval"
-                    : isElectron
-                      ? pcBridgeState?.lastError || "Нажмите чтобы включить"
-                      : "Откройте Desktop App для ПК"}
-                </div>
-              </div>
-              {isElectron && (
-                <button
-                  type="button"
-                  onClick={() => handleTogglePcBridge(!pcBridgeState?.enabled)}
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer ${
-                    pcBridgeState?.enabled
-                      ? "bg-cyan-500/25 text-cyan-200"
-                      : "bg-zinc-700/50 text-zinc-300"
-                  }`}
-                >
-                  {pcBridgeState?.enabled ? "ON" : "OFF"}
-                </button>
-              )}
-            </div>
-
             {/* Server Plate with 2-digit Server Version */}
             <button
               type="button"
@@ -1226,42 +1261,94 @@ export function App() {
               </div>
             </button>
 
-            {/* Client Plate with 2-digit Client Version & Compatibility Indicator */}
-            <button
-              type="button"
+            {/* Unified Client + PC Bridge Plate */}
+            <div
+              role="button"
+              tabIndex={0}
               onClick={() => setSettingsState({ open: true, section: "updates" })}
-              title="Версия клиента и управление обновлениями"
-              className={`w-full text-left rounded-xl border bg-[#11121b] hover:border-violet-500/40 hover:bg-[#151726] px-2.5 py-1.5 flex items-center justify-between gap-2 transition cursor-pointer ${
-                versionsCompatible ? "border-white/[0.07]" : "border-amber-500/40"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault()
+                  setSettingsState({ open: true, section: "updates" })
+                }
+              }}
+              title="Клиент, статус PC Bridge и управление обновлениями"
+              className={`w-full text-left rounded-xl border p-2 space-y-1 transition cursor-pointer ${
+                !versionsCompatible
+                  ? "border-amber-500/40 bg-[#11121b] hover:border-amber-400/60 hover:bg-[#151726]"
+                  : effectivePcOnline
+                    ? "border-cyan-500/30 bg-cyan-500/[0.08] hover:border-cyan-400/50 hover:bg-cyan-500/[0.12]"
+                    : "border-white/[0.07] bg-[#11121b] hover:border-violet-500/40 hover:bg-[#151726]"
               }`}
             >
-              <span className="flex items-center gap-1.5 min-w-0">
-                <Laptop
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    versionsCompatible ? "text-violet-400" : "text-amber-400"
+              <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <Laptop
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      !versionsCompatible
+                        ? "text-amber-400"
+                        : effectivePcOnline
+                          ? "text-cyan-400"
+                          : "text-violet-400"
+                    }`}
+                  />
+                  <span className="font-medium text-zinc-100 truncate">
+                    {isElectron ? "Клиент Desktop" : "Клиент Web"}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1 shrink-0">
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold ${
+                      !versionsCompatible
+                        ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                        : hasMinorUpdate
+                          ? "bg-sky-500/15 text-sky-300 border border-sky-500/25"
+                          : "bg-violet-500/15 text-violet-300 border border-violet-500/25"
+                    }`}
+                  >
+                    v{clientVersionDisplay}
+                  </span>
+                  {!versionsCompatible && (
+                    <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                  )}
+                  {isElectron && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleTogglePcBridge(!pcBridgeState?.enabled)
+                      }}
+                      title={
+                        pcBridgeState?.enabled
+                          ? "Выключить PC Bridge"
+                          : "Включить PC Bridge"
+                      }
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-semibold cursor-pointer transition ${
+                        pcBridgeState?.enabled
+                          ? "bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-200 border border-cyan-500/30"
+                          : "bg-zinc-700/60 hover:bg-zinc-600/70 text-zinc-300"
+                      }`}
+                    >
+                      {pcBridgeState?.enabled ? "ON" : "OFF"}
+                    </button>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 min-w-0">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    effectivePcOnline ? "bg-emerald-400 shadow-[0_0_6px_#34d399]" : "bg-zinc-600"
                   }`}
                 />
-                <span className="text-[11px] font-medium text-zinc-300 truncate">
-                  {isElectron ? "Клиент Desktop" : "Клиент Web"}
+                <span className="truncate">
+                  {effectivePcOnline
+                    ? `ПК Bridge · ${pcBridgeState?.hostname || "Online"}`
+                    : isElectron
+                      ? pcBridgeState?.lastError || "ПК Bridge выключен"
+                      : "Веб-режим (браузер)"}
                 </span>
-              </span>
-              <span className="flex items-center gap-1 shrink-0">
-                <span
-                  className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold ${
-                    !versionsCompatible
-                      ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
-                      : hasMinorUpdate
-                        ? "bg-sky-500/15 text-sky-300 border border-sky-500/25"
-                        : "bg-violet-500/15 text-violet-300 border border-violet-500/25"
-                  }`}
-                >
-                  v{clientVersionDisplay}
-                </span>
-                {!versionsCompatible && (
-                  <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
-                )}
-              </span>
-            </button>
+              </div>
+            </div>
           </div>
         )}
       </aside>
@@ -1298,11 +1385,11 @@ export function App() {
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span className="truncate">
-                <strong>Несовместимые основные версии:</strong> клиент v{clientVersionDisplay} ↔ сервер v
+                <strong>Несовместимые версии:</strong> клиент v{clientVersionDisplay} ↔ сервер v
                 {serverVersionDisplay}.
                 {updateStatus?.recommendedCommonVersion
-                  ? ` Последняя общая версия: v${updateStatus.recommendedCommonVersion}.`
-                  : " Первая цифра версии должна совпадать."}
+                  ? ` Доступна общая версия v${updateStatus.recommendedCommonVersion}.`
+                  : ""}
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -1316,8 +1403,8 @@ export function App() {
                   className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-semibold text-[11px] disabled:opacity-50 transition cursor-pointer"
                 >
                   {syncingMismatch
-                    ? "Синхронизация..."
-                    : `Подтянуть до v${updateStatus.recommendedCommonVersion}`}
+                    ? "Обновление..."
+                    : `Обновить до v${updateStatus.recommendedCommonVersion}`}
                 </button>
               )}
               <button
@@ -1420,7 +1507,7 @@ export function App() {
         client={client}
         auth={auth}
         isAdmin={isAdmin}
-        isLocalDocker={Boolean(activeProfile.isLocalDocker || auth.server.isLocalDeploy)}
+        isLocalDocker={isLocalDockerServer}
         pcBridgeState={pcBridgeState}
         updateStatus={updateStatus}
         onTogglePcBridge={handleTogglePcBridge}

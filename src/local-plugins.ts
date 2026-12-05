@@ -1,0 +1,576 @@
+import type {
+  InstalledPlugin,
+  PluginRule,
+  PluginSettingField,
+  PluginSkill,
+} from "./types"
+
+const LOCAL_PLUGINS_STORAGE_KEY = "lessgravity:local-plugins:v1"
+const localPluginListeners = new Set<() => void>()
+
+export interface GitHubPluginHit {
+  fullName: string
+  name: string
+  description: string
+  stars: number
+  url: string
+  topics: string[]
+  updatedAt: string
+  author: string
+}
+
+function emitLocalPluginsChanged(): void {
+  for (const fn of Array.from(localPluginListeners)) {
+    try {
+      fn()
+    } catch {
+      // isolate listener errors
+    }
+  }
+}
+
+export function subscribeLocalPlugins(listener: () => void): () => void {
+  localPluginListeners.add(listener)
+  return () => {
+    localPluginListeners.delete(listener)
+  }
+}
+
+export function slugifyClientPluginName(raw: string): string {
+  const base = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  return base || `plugin-${Date.now().toString(36)}`
+}
+
+function parseMarkdownFrontmatter(raw: string): {
+  frontmatter: Record<string, unknown>
+  body: string
+} {
+  const normalized = String(raw || "").replace(/\r\n/g, "\n")
+  if (!normalized.startsWith("---\n")) {
+    return { frontmatter: {}, body: normalized.trim() }
+  }
+  const endIdx = normalized.indexOf("\n---", 4)
+  if (endIdx < 0) {
+    return { frontmatter: {}, body: normalized.trim() }
+  }
+  const fmBlock = normalized.slice(4, endIdx)
+  const body = normalized.slice(endIdx + 4).replace(/^\s*\n/, "").trim()
+  const fm: Record<string, unknown> = {}
+  let currentListKey: string | null = null
+  for (const rawLine of fmBlock.split("\n")) {
+    const trimmed = rawLine.trim()
+    if (!trimmed || trimmed.startsWith("#")) continue
+    if (currentListKey && /^\s*-\s+/.test(rawLine)) {
+      const item = rawLine.replace(/^\s*-\s+/, "").trim().replace(/^["']|["']$/g, "")
+      const existing = fm[currentListKey]
+      if (Array.isArray(existing)) existing.push(item)
+      continue
+    }
+    currentListKey = null
+    const colon = trimmed.indexOf(":")
+    if (colon <= 0) continue
+    const key = trimmed.slice(0, colon).trim()
+    const valRaw = trimmed.slice(colon + 1).trim()
+    if (!valRaw) {
+      fm[key] = []
+      currentListKey = key
+      continue
+    }
+    if (valRaw.startsWith("[") && valRaw.endsWith("]")) {
+      fm[key] = valRaw
+        .slice(1, -1)
+        .split(",")
+        .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+        .filter(Boolean)
+      continue
+    }
+    if (valRaw === "true") fm[key] = true
+    else if (valRaw === "false") fm[key] = false
+    else if (/^-?\d+(?:\.\d+)?$/.test(valRaw)) fm[key] = Number(valRaw)
+    else fm[key] = valRaw.replace(/^["']|["']$/g, "")
+  }
+  return { frontmatter: fm, body }
+}
+
+function buildDefaultSettingsValues(
+  schema: PluginSettingField[],
+  existing?: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(existing || {}) }
+  for (const field of schema) {
+    if (out[field.key] === undefined) {
+      if (field.default !== undefined) out[field.key] = field.default
+      else if (field.type === "boolean") out[field.key] = false
+      else if (field.type === "number") out[field.key] = field.min ?? 0
+      else if (field.type === "string_array") out[field.key] = []
+      else out[field.key] = ""
+    }
+  }
+  return out
+}
+
+function normalizeSettingSchema(raw: unknown): PluginSettingField[] {
+  if (!Array.isArray(raw)) return []
+  const validTypes = new Set(["string", "secret", "number", "boolean", "select", "textarea", "string_array"])
+  const out: PluginSettingField[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue
+    const f = item as Record<string, unknown>
+    const key = String(f.key || "").trim()
+    if (!key) continue
+    const type = validTypes.has(String(f.type)) ? (String(f.type) as PluginSettingField["type"]) : "string"
+    out.push({
+      key,
+      label: String(f.label || key),
+      type,
+      description: typeof f.description === "string" ? f.description : undefined,
+      placeholder: typeof f.placeholder === "string" ? f.placeholder : undefined,
+      default: f.default as PluginSettingField["default"],
+      required: Boolean(f.required),
+      min: typeof f.min === "number" ? f.min : undefined,
+      max: typeof f.max === "number" ? f.max : undefined,
+      step: typeof f.step === "number" ? f.step : undefined,
+      options: Array.isArray(f.options)
+        ? f.options
+            .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
+            .map((o) => ({ value: String(o.value ?? ""), label: String(o.label ?? o.value ?? "") }))
+        : undefined,
+      section: typeof f.section === "string" ? f.section : undefined,
+    })
+  }
+  return out
+}
+
+/**
+ * Parses a directory/repo map of files (Lessgravity or Claude Code format) into an InstalledPlugin
+ * ready to be stored locally on the user's PC.
+ */
+export function parseClientPluginFiles(
+  files: Record<string, string>,
+  opts?: {
+    slug?: string
+    name?: string
+    description?: string
+    source?: InstalledPlugin["source"]
+    sourceUrl?: string
+  }
+): InstalledPlugin {
+  const norm = new Map<string, string>()
+  for (const [k, v] of Object.entries(files || {})) {
+    const clean = k.replace(/\\/g, "/").replace(/^\.?\//, "")
+    if (clean && typeof v === "string") norm.set(clean, v)
+  }
+
+  let format: "lessgravity" | "claude-code" = "lessgravity"
+  let rawManifest: Record<string, unknown> = {}
+  const lgRaw = norm.get("lessgravity-plugin.json") || norm.get("plugin.json")
+  const claudeRaw = norm.get(".claude-plugin/plugin.json")
+  if (lgRaw) {
+    format = "lessgravity"
+    try {
+      rawManifest = JSON.parse(lgRaw) as Record<string, unknown>
+    } catch {
+      rawManifest = {}
+    }
+  } else if (claudeRaw) {
+    format = "claude-code"
+    try {
+      rawManifest = JSON.parse(claudeRaw) as Record<string, unknown>
+    } catch {
+      rawManifest = {}
+    }
+  } else {
+    for (const k of norm.keys()) {
+      if (/(^|\/)SKILL\.md$/i.test(k) || k.startsWith("commands/") || k === ".mcp.json" || k === "CLAUDE.md") {
+        format = "claude-code"
+        break
+      }
+    }
+  }
+
+  const skills: PluginSkill[] = []
+  const rules: PluginRule[] = []
+  const agents: InstalledPlugin["agents"] = []
+  const mcpServers: InstalledPlugin["mcpServers"] = []
+  const hooks: InstalledPlugin["hooks"] = []
+
+  for (const [path, content] of norm.entries()) {
+    if (/(^|\/)SKILL\.md$/i.test(path)) {
+      const { frontmatter, body } = parseMarkdownFrontmatter(content)
+      const dirParts = path.split("/")
+      const folderName = dirParts.length >= 2 ? dirParts[dirParts.length - 2] : opts?.name || "skill"
+      const name = String(frontmatter.name || folderName).trim()
+      const desc = String(frontmatter.description || body.split("\n")[0] || name).trim().slice(0, 300)
+      skills.push({
+        id: slugifyClientPluginName(name),
+        name,
+        description: desc,
+        content: body || content,
+        command: typeof frontmatter.command === "string" ? frontmatter.command : undefined,
+        tags: Array.isArray(frontmatter.tags) ? frontmatter.tags.map(String) : undefined,
+        sourcePath: path,
+        enabled: true,
+      })
+    } else if (/^commands\/[^/]+\.md$/i.test(path)) {
+      const { frontmatter, body } = parseMarkdownFrontmatter(content)
+      const base = path.replace(/^commands\//i, "").replace(/\.md$/i, "")
+      const name = String(frontmatter.name || base).trim()
+      skills.push({
+        id: slugifyClientPluginName(`cmd-${name}`),
+        name,
+        description: String(frontmatter.description || `Команда /${base}`).trim(),
+        content: body || content,
+        command: `/${base}`,
+        sourcePath: path,
+        enabled: true,
+      })
+    } else if (/^agents\/[^/]+\.md$/i.test(path)) {
+      const { frontmatter, body } = parseMarkdownFrontmatter(content)
+      const base = path.replace(/^agents\//i, "").replace(/\.md$/i, "")
+      const name = String(frontmatter.name || base).trim()
+      agents.push({
+        id: slugifyClientPluginName(name),
+        name,
+        description: String(frontmatter.description || `Agent ${name}`).trim(),
+        systemPrompt: body || content,
+        model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
+      })
+    } else if (/^rules\/[^/]+\.md$/i.test(path) || path === "CLAUDE.md" || path === "AGENTS.md") {
+      const { frontmatter, body } = parseMarkdownFrontmatter(content)
+      const title = String(frontmatter.title || path.replace(/^rules\//i, "").replace(/\.md$/i, "")).trim()
+      rules.push({
+        id: slugifyClientPluginName(title),
+        title,
+        content: body || content,
+        globs: Array.isArray(frontmatter.globs) ? frontmatter.globs.map(String) : undefined,
+        alwaysApply: frontmatter.alwaysApply !== false,
+      })
+    }
+  }
+
+  const mcpRaw = norm.get(".mcp.json") || norm.get("mcp.json")
+  if (mcpRaw) {
+    try {
+      const parsed = JSON.parse(mcpRaw) as { mcpServers?: Record<string, Record<string, unknown>> }
+      const map = parsed.mcpServers || (parsed as Record<string, Record<string, unknown>>)
+      if (map && typeof map === "object") {
+        for (const [name, cfg] of Object.entries(map)) {
+          if (!cfg || typeof cfg !== "object") continue
+          mcpServers.push({
+            name,
+            command: typeof cfg.command === "string" ? cfg.command : undefined,
+            args: Array.isArray(cfg.args) ? cfg.args.map(String) : undefined,
+            url: typeof cfg.url === "string" ? cfg.url : undefined,
+          })
+        }
+      }
+    } catch {
+      // ignore malformed .mcp.json
+    }
+  }
+
+  const hooksRaw = norm.get("hooks/hooks.json")
+  if (hooksRaw) {
+    try {
+      const parsed = JSON.parse(hooksRaw) as { hooks?: Record<string, unknown[]> }
+      const map = parsed.hooks || (parsed as Record<string, unknown[]>)
+      if (map && typeof map === "object") {
+        for (const [event, entries] of Object.entries(map)) {
+          if (!Array.isArray(entries)) continue
+          for (const item of entries) {
+            if (!item || typeof item !== "object") continue
+            const h = item as Record<string, unknown>
+            const inner = Array.isArray(h.hooks) ? (h.hooks as Array<Record<string, unknown>>) : [h]
+            for (const ih of inner) {
+              hooks.push({
+                event,
+                matcher: typeof h.matcher === "string" ? h.matcher : undefined,
+                command: typeof ih.command === "string" ? ih.command : undefined,
+                description: typeof ih.description === "string" ? ih.description : undefined,
+              })
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore malformed hooks.json
+    }
+  }
+
+  const settingsSchema = normalizeSettingSchema(rawManifest.settingsSchema)
+  const name = String(opts?.name || rawManifest.name || skills[0]?.name || "Local Plugin").trim()
+  const slug = slugifyClientPluginName(opts?.slug || String(rawManifest.id || rawManifest.name || name))
+  const authorObj = rawManifest.author as string | { name?: string } | undefined
+  const author =
+    typeof authorObj === "string"
+      ? authorObj
+      : authorObj && typeof authorObj === "object"
+        ? String(authorObj.name || "")
+        : ""
+  const now = new Date().toISOString()
+
+  return {
+    id: `local_${slug}`,
+    installScope: "local",
+    ownerUserId: null,
+    isShared: false,
+    slug,
+    name,
+    version: String(rawManifest.version || "1.0"),
+    description: String(opts?.description || rawManifest.description || skills[0]?.description || "").trim(),
+    author,
+    format,
+    source: opts?.source || "local",
+    sourceUrl: opts?.sourceUrl || "",
+    enabled: true,
+    skills,
+    rules,
+    agents,
+    mcpServers,
+    hooks,
+    settingsSchema,
+    settingsValues: buildDefaultSettingsValues(settingsSchema),
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+export async function listLocalPlugins(): Promise<InstalledPlugin[]> {
+  let raw: InstalledPlugin[] = []
+  if (window.lessgravityDesktop?.pluginsReadLocalStore) {
+    try {
+      raw = await window.lessgravityDesktop.pluginsReadLocalStore()
+    } catch {
+      raw = []
+    }
+  } else {
+    try {
+      const saved = localStorage.getItem(LOCAL_PLUGINS_STORAGE_KEY)
+      raw = saved ? (JSON.parse(saved) as InstalledPlugin[]) : []
+    } catch {
+      raw = []
+    }
+  }
+  return (Array.isArray(raw) ? raw : []).map((p) => ({
+    ...p,
+    installScope: "local" as const,
+    skills: Array.isArray(p.skills) ? p.skills : [],
+    rules: Array.isArray(p.rules) ? p.rules : [],
+    agents: Array.isArray(p.agents) ? p.agents : [],
+    mcpServers: Array.isArray(p.mcpServers) ? p.mcpServers : [],
+    hooks: Array.isArray(p.hooks) ? p.hooks : [],
+    settingsSchema: Array.isArray(p.settingsSchema) ? p.settingsSchema : [],
+    settingsValues: p.settingsValues || {},
+  }))
+}
+
+async function persistLocalPlugins(list: InstalledPlugin[]): Promise<void> {
+  const normalized = list.map((p) => ({ ...p, installScope: "local" as const }))
+  if (window.lessgravityDesktop?.pluginsWriteLocalStore) {
+    await window.lessgravityDesktop.pluginsWriteLocalStore(normalized)
+  } else {
+    try {
+      localStorage.setItem(LOCAL_PLUGINS_STORAGE_KEY, JSON.stringify(normalized))
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  emitLocalPluginsChanged()
+}
+
+export async function upsertLocalPlugin(plugin: InstalledPlugin): Promise<InstalledPlugin> {
+  const list = await listLocalPlugins()
+  const now = new Date().toISOString()
+  const idx = list.findIndex((p) => p.id === plugin.id || p.slug === plugin.slug)
+  const existing = idx >= 0 ? list[idx] : null
+  const saved: InstalledPlugin = {
+    ...plugin,
+    id: existing ? existing.id : plugin.id.startsWith("local_") ? plugin.id : `local_${plugin.slug}`,
+    installScope: "local",
+    isShared: false,
+    settingsValues: buildDefaultSettingsValues(plugin.settingsSchema || [], {
+      ...(existing?.settingsValues || {}),
+      ...(plugin.settingsValues || {}),
+    }),
+    createdAt: existing?.createdAt || plugin.createdAt || now,
+    updatedAt: now,
+  }
+  if (idx >= 0) list[idx] = saved
+  else list.unshift(saved)
+  await persistLocalPlugins(list)
+  return saved
+}
+
+export async function updateLocalPlugin(
+  id: string,
+  patch: Partial<Pick<InstalledPlugin, "enabled" | "skills" | "rules" | "settingsValues" | "name" | "description">>
+): Promise<InstalledPlugin | null> {
+  const list = await listLocalPlugins()
+  const idx = list.findIndex((p) => p.id === id)
+  if (idx < 0) return null
+  const updated: InstalledPlugin = {
+    ...list[idx],
+    ...patch,
+    installScope: "local",
+    updatedAt: new Date().toISOString(),
+  }
+  list[idx] = updated
+  await persistLocalPlugins(list)
+  return updated
+}
+
+export async function deleteLocalPlugin(id: string): Promise<void> {
+  const list = await listLocalPlugins()
+  await persistLocalPlugins(list.filter((p) => p.id !== id))
+}
+
+/**
+ * Returns enabled local PC plugins stripped of any `secret` setting values,
+ * ready to be attached to the user's own session requests so their local plugins
+ * work seamlessly with the agent without being stored on the server.
+ */
+export async function getActiveLocalPluginsForAgent(): Promise<InstalledPlugin[]> {
+  const list = await listLocalPlugins()
+  return list
+    .filter((p) => p.enabled)
+    .map((p) => {
+      const secretKeys = new Set(p.settingsSchema.filter((f) => f.type === "secret").map((f) => f.key))
+      const safeValues: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(p.settingsValues || {})) {
+        if (!secretKeys.has(k)) safeValues[k] = v
+      }
+      return {
+        ...p,
+        settingsValues: safeValues,
+      }
+    })
+}
+
+async function runGitHubRepoQuery(searchQuery: string): Promise<GitHubPluginHit[]> {
+  const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(searchQuery)}&sort=stars&order=desc&per_page=20`
+  const res = await fetch(url, {
+    headers: { Accept: "application/vnd.github+json" },
+  })
+  if (!res.ok) {
+    if (res.status === 403 || res.status === 429) {
+      throw new Error("Достигнут лимит запросов GitHub API. Попробуйте снова через минуту или укажите owner/repo вручную.")
+    }
+    throw new Error(`GitHub Search API вернул HTTP ${res.status}`)
+  }
+  const json = (await res.json()) as {
+    items?: Array<{
+      full_name: string
+      name: string
+      description: string | null
+      stargazers_count: number
+      html_url: string
+      topics?: string[]
+      updated_at: string
+      owner?: { login?: string }
+    }>
+  }
+  return (json.items || []).map((item) => ({
+    fullName: item.full_name,
+    name: item.name,
+    description: item.description || "",
+    stars: item.stargazers_count || 0,
+    url: item.html_url,
+    topics: item.topics || [],
+    updatedAt: item.updated_at,
+    author: item.owner?.login || "",
+  }))
+}
+
+/**
+ * Searches public GitHub repositories for Lessgravity and Claude Code compatible plugins & skills.
+ * Works directly from the client even when the connected server is older.
+ */
+export async function searchGitHubPluginsDirect(query: string): Promise<GitHubPluginHit[]> {
+  const q = String(query || "").trim()
+  const primary = q
+    ? `${q} (topic:lessgravity-plugin OR topic:claude-code-plugin OR topic:claude-skills OR topic:agent-skills OR topic:claude-code)`
+    : "topic:lessgravity-plugin OR topic:claude-code-plugin OR topic:claude-skills OR topic:agent-skills"
+  let results = await runGitHubRepoQuery(primary)
+  if (results.length === 0) {
+    const fallback = q
+      ? `${q} ("claude code" OR "SKILL.md" OR "claude skill" OR "lessgravity") in:name,description,readme`
+      : '"claude-code" skills in:name,description'
+    results = await runGitHubRepoQuery(fallback)
+  }
+  return results
+}
+
+/**
+ * Imports a Lessgravity or Claude Code plugin directly from a public GitHub repository
+ * into the user's local PC plugin store (`installScope: "local"`).
+ */
+export async function importGitHubPluginLocally(
+  repoInput: string,
+  refOverride?: string
+): Promise<InstalledPlugin> {
+  const m = /(?:github\.com\/)?([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+?)(?:\.git)?(?:\/|$)/i.exec(repoInput.trim())
+  if (!m) {
+    throw new Error("Укажите корректный GitHub URL или формат owner/repo")
+  }
+  const owner = m[1]
+  const repo = m[2]
+  const ref = (refOverride || "").trim() || "HEAD"
+
+  const treeRes = await fetch(
+    `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+    { headers: { Accept: "application/vnd.github+json" } }
+  )
+  if (!treeRes.ok) {
+    throw new Error(`Не удалось загрузить репозиторий ${owner}/${repo} с GitHub (HTTP ${treeRes.status})`)
+  }
+  const treeJson = (await treeRes.json()) as {
+    sha?: string
+    tree?: Array<{ path: string; type: string; size?: number }>
+  }
+  const wantedPaths = (treeJson.tree || [])
+    .filter((e) => e.type === "blob" && (e.size || 0) <= 256 * 1024)
+    .map((e) => e.path)
+    .filter(
+      (p) =>
+        p === "lessgravity-plugin.json" ||
+        p === ".claude-plugin/plugin.json" ||
+        p === "plugin.json" ||
+        p === ".mcp.json" ||
+        p === "hooks/hooks.json" ||
+        p === "CLAUDE.md" ||
+        p === "AGENTS.md" ||
+        /(^|\/)SKILL\.md$/i.test(p) ||
+        /^commands\/[^/]+\.md$/i.test(p) ||
+        /^agents\/[^/]+\.md$/i.test(p) ||
+        /^rules\/[^/]+\.md$/i.test(p)
+    )
+    .slice(0, 40)
+
+  if (wantedPaths.length === 0) {
+    throw new Error(
+      `В репозитории ${owner}/${repo} не найдено манифестов Lessgravity (lessgravity-plugin.json) или Claude Code (.claude-plugin/plugin.json, SKILL.md, commands/*.md)`
+    )
+  }
+
+  const branch = ref === "HEAD" ? treeJson.sha || "main" : ref
+  const files: Record<string, string> = {}
+  await Promise.all(
+    wantedPaths.map(async (relPath) => {
+      const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/${relPath}`
+      const r = await fetch(rawUrl)
+      if (r.ok) files[relPath] = await r.text()
+    })
+  )
+
+  const parsed = parseClientPluginFiles(files, {
+    slug: slugifyClientPluginName(`${owner}-${repo}`),
+    name: repo,
+    source: "github",
+    sourceUrl: `https://github.com/${owner}/${repo}`,
+  })
+  return await upsertLocalPlugin(parsed)
+}

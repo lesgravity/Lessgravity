@@ -26,11 +26,11 @@ import {
   X,
 } from "lucide-react"
 import {
-  loadDisplayCurrency,
-  saveDisplayCurrency,
+  useDisplayCurrency,
   type DisplayCurrency,
   type EngineApiClient,
 } from "../api"
+import { listLocalPlugins, subscribeLocalPlugins, updateLocalPlugin } from "../local-plugins"
 import { toast } from "../toast"
 import type {
   AuthMeResponse,
@@ -105,7 +105,7 @@ export function SettingsModal({
   )
 
   // Local client preferences
-  const [currency, setCurrency] = useState<DisplayCurrency>(() => loadDisplayCurrency())
+  const { currency, setCurrency } = useDisplayCurrency()
   const [defaultEffort, setDefaultEffort] = useState<string>(
     () => localStorage.getItem("lg:reasoningEffort") || "medium"
   )
@@ -143,35 +143,44 @@ export function SettingsModal({
     if (!open) return
     let cancelled = false
     setLoading(true)
-    Promise.all([
-      client
-        .get<{
-          settings: ServerSettings
-          database?: { engine: string; mode: string; version: string; location: string }
-        }>("/api/settings")
-        .catch(() => null),
-      client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null),
-      window.lessgravityDesktop?.updaterGetConfig?.().catch(() => null) ?? Promise.resolve(null),
-    ])
-      .then(([setRes, plgRes, updCfg]) => {
-        if (cancelled) return
-        if (setRes?.settings) setServerSettings(setRes.settings)
-        if (setRes?.database) setDbInfo(setRes.database)
-        if (plgRes?.plugins) {
-          setPlugins(plgRes.plugins)
-          const drafts: Record<string, Record<string, unknown>> = {}
-          for (const p of plgRes.plugins) {
-            drafts[p.id] = { ...(p.settingsValues || {}) }
-          }
-          setPluginDrafts(drafts)
-        }
-        if (updCfg) setClientUpdaterCfg(updCfg)
-      })
+    const loadAll = async () => {
+      const [setRes, plgRes, localList, updCfg] = await Promise.all([
+        client
+          .get<{
+            settings: ServerSettings
+            database?: { engine: string; mode: string; version: string; location: string }
+          }>("/api/settings")
+          .catch(() => null),
+        client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null),
+        listLocalPlugins().catch(() => [] as InstalledPlugin[]),
+        window.lessgravityDesktop?.updaterGetConfig?.().catch(() => null) ?? Promise.resolve(null),
+      ])
+      if (cancelled) return
+      if (setRes?.settings) setServerSettings(setRes.settings)
+      if (setRes?.database) setDbInfo(setRes.database)
+      const combinedPlugins: InstalledPlugin[] = [
+        ...(plgRes?.plugins || []).map((p) => ({ ...p, installScope: "server" as const })),
+        ...localList.map((p) => ({ ...p, installScope: "local" as const })),
+      ]
+      setPlugins(combinedPlugins)
+      const drafts: Record<string, Record<string, unknown>> = {}
+      for (const p of combinedPlugins) {
+        drafts[p.id] = { ...(p.settingsValues || {}) }
+      }
+      setPluginDrafts(drafts)
+      if (updCfg) setClientUpdaterCfg(updCfg)
+    }
+    loadAll()
+      .catch(() => {})
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
+    const unsubLocal = subscribeLocalPlugins(() => {
+      loadAll().catch(() => {})
+    })
     return () => {
       cancelled = true
+      unsubLocal()
     }
   }, [open, client])
 
@@ -307,19 +316,39 @@ export function SettingsModal({
     if (!updateStatus) return
     const targetClient = updateStatus.recommendedClientVersion || updateStatus.recommendedCommonVersion
     const targetServer = updateStatus.recommendedServerVersion || updateStatus.recommendedCommonVersion
-    if (isAdmin || isLocalDocker) {
+    const serverNeeds =
+      Boolean(targetServer) && formatTwoDigitVersion(targetServer) !== formatTwoDigitVersion(serverVersionDisplay)
+    const clientNeeds =
+      Boolean(targetClient) && formatTwoDigitVersion(targetClient) !== formatTwoDigitVersion(clientVersionDisplay)
+    if (serverNeeds && (isAdmin || isLocalDocker)) {
       await handleUpdateServerVersion(targetServer)
     }
-    await handleDownloadClientVersion(targetClient)
+    if (clientNeeds) {
+      await handleDownloadClientVersion(targetClient)
+    }
+    if (!serverNeeds && !clientNeeds) {
+      await onRefreshUpdateStatus(true)
+    }
   }
 
   async function savePluginSettings(plugin: InstalledPlugin) {
     setSavingPluginId(plugin.id)
     try {
-      const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
-        settingsValues: pluginDrafts[plugin.id] || {},
-      })
-      setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? res.plugin : p)))
+      if (plugin.installScope === "local") {
+        const updated = await updateLocalPlugin(plugin.id, {
+          settingsValues: pluginDrafts[plugin.id] || {},
+        })
+        if (updated) {
+          setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? updated : p)))
+        }
+      } else {
+        const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
+          settingsValues: pluginDrafts[plugin.id] || {},
+        })
+        setPlugins((prev) =>
+          prev.map((p) => (p.id === plugin.id ? { ...res.plugin, installScope: "server" as const } : p))
+        )
+      }
       toast.success(`Настройки плагина «${plugin.name}» сохранены`)
     } catch (err) {
       toast.error(err, "Не удалось сохранить настройки плагина")
@@ -330,10 +359,19 @@ export function SettingsModal({
 
   async function togglePluginFromSettings(plugin: InstalledPlugin) {
     try {
-      const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
-        enabled: !plugin.enabled,
-      })
-      setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? res.plugin : p)))
+      if (plugin.installScope === "local") {
+        const updated = await updateLocalPlugin(plugin.id, { enabled: !plugin.enabled })
+        if (updated) {
+          setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? updated : p)))
+        }
+      } else {
+        const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
+          enabled: !plugin.enabled,
+        })
+        setPlugins((prev) =>
+          prev.map((p) => (p.id === plugin.id ? { ...res.plugin, installScope: "server" as const } : p))
+        )
+      }
     } catch (err) {
       toast.error(err, "Ошибка переключения плагина")
     }
@@ -621,11 +659,22 @@ export function SettingsModal({
                         />
                         <span className="truncate">{p.name}</span>
                       </span>
-                      {p.settingsSchema.length > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9px] font-mono text-zinc-400 shrink-0">
-                          {p.settingsSchema.length}
+                      <span className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`px-1 py-0.5 rounded text-[8.5px] font-medium ${
+                            p.installScope === "local"
+                              ? "bg-cyan-500/15 text-cyan-300"
+                              : "bg-emerald-500/15 text-emerald-300"
+                          }`}
+                        >
+                          {p.installScope === "local" ? "ПК" : "Сервер"}
                         </span>
-                      )}
+                        {p.settingsSchema.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9px] font-mono text-zinc-400">
+                            {p.settingsSchema.length}
+                          </span>
+                        )}
+                      </span>
                     </button>
                   )
                 })
@@ -703,7 +752,6 @@ export function SettingsModal({
                           onChange={(e) => {
                             const next = e.target.value as DisplayCurrency
                             setCurrency(next)
-                            saveDisplayCurrency(next)
                             toast.success(`Валюта отображения: ${next}`)
                           }}
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
@@ -1058,11 +1106,11 @@ export function SettingsModal({
                           <div className="text-xs font-semibold text-white">
                             {versionsCompatible
                               ? "Версии клиента и сервера полностью совместимы"
-                              : "Обнаружено несоответствие основной версии (MAJOR)"}
+                              : "Несовместимые версии клиента и сервера"}
                           </div>
                           <p className="text-[11px] text-zinc-300 mt-0.5">
                             {updateStatus?.reason ||
-                              "Совместимость проверяется по первой цифре версии (MAJOR.MINOR). Вторая цифра — минорные улучшения без обязательного обновления."}
+                              "Минорные обновления не нарушают совместимость и не требуют обязательного обновления."}
                           </p>
                         </div>
                       </div>
@@ -1084,7 +1132,9 @@ export function SettingsModal({
                           >
                             <ArrowUpCircle className="w-3.5 h-3.5" />
                             <span>
-                              Синхронизировать до v{updateStatus?.recommendedCommonVersion || serverVersionDisplay}
+                              {updateStatus?.recommendedCommonVersion
+                                ? `Обновить до v${updateStatus.recommendedCommonVersion}`
+                                : `Обновить до v${clientVersionDisplay}`}
                             </span>
                           </button>
                         )}
@@ -1106,7 +1156,7 @@ export function SettingsModal({
                         </div>
                         <ToggleRow
                           label="Автообновление клиента"
-                          desc="Подтягивать клиент при несовпадении MAJOR версии с сервером"
+                          desc="Подтягивать клиент автоматически при несовместимости версий с сервером"
                           checked={clientUpdaterCfg.clientAutoUpdateEnabled}
                           onChange={handleToggleClientAutoUpdate}
                         />
@@ -1157,7 +1207,7 @@ export function SettingsModal({
                         </div>
                         <ToggleRow
                           label="Автообновление сервера (админ)"
-                          desc="Разрешить автоматическую синхронизацию Docker-образа при смене MAJOR"
+                          desc="Разрешить автоматическое обновление Docker-образа при несовместимости версий"
                           checked={
                             serverSettings?.serverAutoUpdateEnabled ??
                             updateStatus?.serverAutoUpdateEnabled ??
@@ -1167,7 +1217,7 @@ export function SettingsModal({
                           onChange={handleToggleServerAutoUpdate}
                         />
                         <div className="space-y-1.5 pt-1">
-                          <label className="text-[11px] text-zinc-400">Выбрать / сменить тег Docker-образа</label>
+                          <label className="text-[11px] text-zinc-400">Выбрать / сменить версию сервера</label>
                           <div className="flex gap-2">
                             <select
                               disabled={!isAdmin && !isLocalDocker}
@@ -1176,7 +1226,7 @@ export function SettingsModal({
                               className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
                             >
                               <option value="latest">
-                                latest ({updateStatus?.latestEngine?.version ? `v${updateStatus.latestEngine.version}` : `v${serverVersionDisplay}`})
+                                Последняя ({updateStatus?.latestEngine?.version ? `v${updateStatus.latestEngine.version}` : `v${serverVersionDisplay}`})
                               </option>
                               {(updateStatus?.availableEngineVersions || []).map((r) => (
                                 <option key={r.tag} value={r.version}>

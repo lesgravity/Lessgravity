@@ -199,6 +199,24 @@ app.whenReady().then(() => {
   )
   ipcMain.handle("plugins:scan-claude-local", () => scanLocalClaudePlugins())
   ipcMain.handle("plugins:read-folder", (_e, folderPath: string) => readPluginDirectoryFiles(folderPath))
+  const localPluginsPath = join(app.getPath("userData"), "local-plugins.json")
+  ipcMain.handle("plugins:read-local-store", () => {
+    if (!existsSync(localPluginsPath)) return []
+    try {
+      const parsed = JSON.parse(readFileSync(localPluginsPath, "utf8"))
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  })
+  ipcMain.handle("plugins:write-local-store", (_e, plugins: unknown[]) => {
+    try {
+      writeFileSync(localPluginsPath, JSON.stringify(Array.isArray(plugins) ? plugins : [], null, 2), "utf8")
+      return true
+    } catch {
+      return false
+    }
+  })
 
   // Desktop 2-digit Version Auto-Updater
   ipcMain.handle("updater:get-config", () => desktopUpdater.getConfig())

@@ -25,11 +25,12 @@ import {
   Zap,
 } from "lucide-react"
 import {
+  formatAmountInDisplayCurrency,
   formatConvertedUsd,
   formatMoney,
   formatTokens,
-  loadDisplayCurrency,
-  saveDisplayCurrency,
+  updateGlobalFxRates,
+  useDisplayCurrency,
   type DisplayCurrency,
   type EngineApiClient,
 } from "../api"
@@ -200,7 +201,7 @@ export function DashboardView({
   const [loading, setLoading] = useState(true)
   const [refreshingAll, setRefreshingAll] = useState(false)
 
-  const [currency, setCurrency] = useState<DisplayCurrency>(() => loadDisplayCurrency())
+  const { currency, setCurrency } = useDisplayCurrency()
   const [period, setPeriod] = useState<"24h" | "7d" | "14d">("24h")
   const [chartMetric, setChartMetric] = useState<ChartMetric>("tokens")
   const [donutMetric, setDonutMetric] = useState<"tokens" | "cost" | "requests">("tokens")
@@ -209,7 +210,6 @@ export function DashboardView({
 
   function handleChangeCurrency(next: DisplayCurrency) {
     setCurrency(next)
-    saveDisplayCurrency(next)
   }
 
   async function load() {
@@ -221,6 +221,7 @@ export function DashboardView({
       ])
       setOverview(ov)
       setStats(st)
+      if (st?.fxRates?.rates) updateGlobalFxRates(st.fxRates.rates)
     } finally {
       setLoading(false)
     }
@@ -551,11 +552,6 @@ export function DashboardView({
                       7д: {formatConvertedUsd(stats?.totals.costUsd7d, currency, fxRates)}
                     </span>
                   )}
-                  {currency !== "USD" && periodTotals.costUsd > 0 && (
-                    <span className="text-zinc-500 font-mono tabular-nums">
-                      (≈ {formatMoney(periodTotals.costUsd, "USD")})
-                    </span>
-                  )}
                 </div>
               </div>
             </div>
@@ -593,10 +589,17 @@ export function DashboardView({
                 <div className="text-[9.5px] uppercase tracking-wider text-zinc-500 flex items-center gap-1">
                   <Wallet className="w-2.5 h-2.5 text-emerald-300" /> Балансы API
                 </div>
-                <div className="text-xs font-mono font-semibold text-emerald-300 tabular-nums mt-1 truncate">
+                <div
+                  className="text-xs font-mono font-semibold text-emerald-300 tabular-nums mt-1 truncate"
+                  title={
+                    liveBalancesByCurrency.length > 0
+                      ? liveBalancesByCurrency.map((b) => formatCurrencyBalance(b.amount, b.cur)).join(" · ")
+                      : undefined
+                  }
+                >
                   {liveBalancesByCurrency.length > 0
                     ? liveBalancesByCurrency
-                        .map((b) => formatCurrencyBalance(b.amount, b.cur))
+                        .map((b) => formatAmountInDisplayCurrency(b.amount, b.cur))
                         .join(" · ")
                     : "—"}
                 </div>
@@ -614,7 +617,7 @@ export function DashboardView({
                 )}
                 {subReqs > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-violet-500/12 border border-violet-500/25 text-violet-300 tabular-nums">
-                    Подписка ($0): {subReqs}
+                    Подписка ({formatMoney(0, currency, { decimals: 0 })}): {subReqs}
                   </span>
                 )}
                 {estReqs > 0 && (
@@ -890,10 +893,17 @@ export function DashboardView({
                         <span className="text-zinc-400">
                           {typeof st.balanceAmount === "number" ? "Баланс" : "API PAYG"}
                         </span>
-                        <span className="font-mono font-semibold text-emerald-300">
+                        <span
+                          className="font-mono font-semibold text-emerald-300"
+                          title={
+                            typeof st.balanceAmount === "number"
+                              ? `Оригинал: ${formatCurrencyBalance(st.balanceAmount, cur)}`
+                              : undefined
+                          }
+                        >
                           {typeof st.balanceAmount === "number"
-                            ? formatCurrencyBalance(st.balanceAmount, cur)
-                            : formatMoney(nativeSpent, cur)}
+                            ? formatAmountInDisplayCurrency(st.balanceAmount, cur)
+                            : formatAmountInDisplayCurrency(nativeSpent, cur)}
                         </span>
                       </div>
                     ) : (
@@ -902,7 +912,7 @@ export function DashboardView({
                     <div className="flex items-center justify-between text-[10.5px] text-zinc-500 tabular-nums">
                       <span className="truncate">
                         {st.isApiOnly
-                          ? `Расход: ${formatMoney(nativeSpent, cur)} · ${formatTokens(st.totalTokens)}`
+                          ? `Расход: ${formatAmountInDisplayCurrency(nativeSpent, cur)} · ${formatTokens(st.totalTokens)}`
                           : `Токенов: ${formatTokens(st.totalTokens)}`}
                       </span>
                       <span className="shrink-0">

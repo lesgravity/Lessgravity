@@ -17,7 +17,13 @@ import {
   Trash2,
   Upload,
 } from "lucide-react"
-import { formatTokens, formatUsd, type EngineApiClient } from "../api"
+import {
+  formatAmountInDisplayCurrency,
+  formatTokens,
+  formatUsd,
+  useDisplayCurrency,
+  type EngineApiClient,
+} from "../api"
 import { toast } from "../toast"
 import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy } from "../types"
 import {
@@ -59,6 +65,7 @@ export function AccountsView({
   client: EngineApiClient
   isAdmin: boolean
 }) {
+  useDisplayCurrency()
   const [accounts, setAccounts] = useState<SanitizedAccount[]>([])
   const [recommendedId, setRecommendedId] = useState<string | null>(null)
   const [proxies, setProxies] = useState<SanitizedProxy[]>([])
@@ -183,7 +190,7 @@ export function AccountsView({
       const refreshedBilling = res.account?.billing || res.account?.quota?.billing
       const balanceHint =
         res.account && isApiKeyAccount(res.account) && typeof refreshedBilling?.balanceAmount === "number"
-          ? ` · баланс ${formatCurrencyBalance(refreshedBilling.balanceAmount, refreshedBilling.balanceCurrency)}`
+          ? ` · баланс ${formatAmountInDisplayCurrency(refreshedBilling.balanceAmount, refreshedBilling.balanceCurrency || "USD")}`
           : ""
       if (res.ok) {
         toast.success(
@@ -672,9 +679,14 @@ export function AccountsView({
                                     ? "text-emerald-300"
                                     : "text-zinc-300"
                               }`}
+                              title={
+                                hasBalance
+                                  ? `Исходный баланс: ${formatCurrencyBalance(billing!.balanceAmount as number, billing?.balanceCurrency)}`
+                                  : undefined
+                              }
                             >
                               {hasBalance
-                                ? formatCurrencyBalance(billing!.balanceAmount as number, billing?.balanceCurrency)
+                                ? formatAmountInDisplayCurrency(billing!.balanceAmount as number, billing?.balanceCurrency || "USD")
                                 : "PAYG"}
                             </div>
                             <div className="text-[10px] text-zinc-500">{formatUsd(billing?.spentUsd ?? 0)} всего</div>

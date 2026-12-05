@@ -6,11 +6,14 @@ import {
   ExternalLink,
   FolderOpen,
   GitBranch,
+  Info,
+  Laptop,
   Loader2,
   Plus,
   Puzzle,
   RefreshCw,
   Search,
+  Server,
   Settings2,
   Sparkles,
   Star,
@@ -19,8 +22,20 @@ import {
   Wand2,
 } from "lucide-react"
 import type { EngineApiClient } from "../api"
+import {
+  deleteLocalPlugin,
+  importGitHubPluginLocally,
+  listLocalPlugins,
+  parseClientPluginFiles,
+  searchGitHubPluginsDirect,
+  slugifyClientPluginName,
+  subscribeLocalPlugins,
+  updateLocalPlugin,
+  upsertLocalPlugin,
+  type GitHubPluginHit,
+} from "../local-plugins"
 import { toast } from "../toast"
-import type { InstalledPlugin, ScannedLocalPluginBundle } from "../types"
+import type { InstalledPlugin, PluginSettingField, ScannedLocalPluginBundle } from "../types"
 
 interface PluginsViewProps {
   client: EngineApiClient
@@ -30,20 +45,12 @@ interface PluginsViewProps {
 
 type PluginTab = "installed" | "skills" | "import" | "github"
 
-interface GitHubPluginHit {
-  fullName: string
-  name: string
-  description: string
-  stars: number
-  url: string
-  topics: string[]
-  updatedAt: string
-  author: string
-}
-
 export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsViewProps) {
   const [subTab, setSubTab] = useState<PluginTab>("installed")
-  const [plugins, setPlugins] = useState<InstalledPlugin[]>([])
+  const [serverPlugins, setServerPlugins] = useState<InstalledPlugin[]>([])
+  const [localPlugins, setLocalPlugins] = useState<InstalledPlugin[]>([])
+  const [serverSupported, setServerSupported] = useState(true)
+  const [installTarget, setInstallTarget] = useState<"server" | "local">(isAdmin ? "server" : "local")
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -60,6 +67,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const [ghSearching, setGhSearching] = useState(false)
   const [ghResults, setGhResults] = useState<GitHubPluginHit[]>([])
   const [ghSearchedOnce, setGhSearchedOnce] = useState(false)
+  const [ghError, setGhError] = useState<string | null>(null)
 
   // Manual plugin / skill creator
   const [newName, setNewName] = useState("")
@@ -77,14 +85,46 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const [selectedSkillKey, setSelectedSkillKey] = useState<string | null>(null)
 
   const isElectron = Boolean(window.lessgravityDesktop)
+  const effectiveTarget: "server" | "local" = isAdmin && serverSupported ? installTarget : "local"
+
+  useEffect(() => {
+    setInstallTarget(isAdmin && serverSupported ? "server" : "local")
+  }, [isAdmin, serverSupported])
+
+  const plugins = useMemo(() => {
+    const merged: InstalledPlugin[] = [
+      ...serverPlugins.map((p) => ({ ...p, installScope: "server" as const })),
+      ...localPlugins.map((p) => ({ ...p, installScope: "local" as const })),
+    ]
+    return merged
+  }, [serverPlugins, localPlugins])
 
   async function loadPlugins() {
     setLoading(true)
     try {
-      const res = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins")
-      setPlugins(res.plugins || [])
-    } catch (err) {
-      toast.error(err, "Не удалось загрузить плагины")
+      const [localList, serverRes] = await Promise.all([
+        listLocalPlugins(),
+        client
+          .get<{ plugins: InstalledPlugin[] }>("/api/plugins")
+          .then((r) => ({ ok: true as const, plugins: r.plugins || [] }))
+          .catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err)
+            const notSupported = /route not found|404/i.test(msg)
+            return { ok: false as const, notSupported, err }
+          }),
+      ])
+      setLocalPlugins(localList)
+      if (serverRes.ok) {
+        setServerSupported(true)
+        setServerPlugins(serverRes.plugins)
+      } else {
+        setServerPlugins([])
+        if (serverRes.notSupported) {
+          setServerSupported(false)
+        } else {
+          toast.error(serverRes.err, "Не удалось загрузить серверные плагины")
+        }
+      }
     } finally {
       setLoading(false)
     }
@@ -92,12 +132,26 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
 
   useEffect(() => {
     loadPlugins()
-    return client.subscribeEvents((ev) => {
+    const unsubEvents = client.subscribeEvents((ev) => {
       if (ev.type === "plugins.updated") {
         loadPlugins()
       }
     })
+    const unsubLocal = subscribeLocalPlugins(() => {
+      listLocalPlugins().then(setLocalPlugins).catch(() => {})
+    })
+    return () => {
+      unsubEvents()
+      unsubLocal()
+    }
   }, [client])
+
+  // Auto-load popular compatible plugins/skills the first time the user opens the GitHub Search tab
+  useEffect(() => {
+    if (subTab === "github" && !ghSearchedOnce && !ghSearching) {
+      handleSearchGitHub("").catch(() => {})
+    }
+  }, [subTab])
 
   const filteredPlugins = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -133,8 +187,13 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   async function togglePluginEnabled(p: InstalledPlugin) {
     setBusyId(p.id)
     try {
-      await client.patch(`/api/plugins/${p.id}`, { enabled: !p.enabled })
-      setPlugins((prev) => prev.map((x) => (x.id === p.id ? { ...x, enabled: !p.enabled } : x)))
+      if (p.installScope === "local") {
+        await updateLocalPlugin(p.id, { enabled: !p.enabled })
+        setLocalPlugins((prev) => prev.map((x) => (x.id === p.id ? { ...x, enabled: !p.enabled } : x)))
+      } else {
+        await client.patch(`/api/plugins/${p.id}`, { enabled: !p.enabled })
+        setServerPlugins((prev) => prev.map((x) => (x.id === p.id ? { ...x, enabled: !p.enabled } : x)))
+      }
     } catch (err) {
       toast.error(err, "Не удалось переключить плагин")
     } finally {
@@ -145,8 +204,13 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   async function toggleSkillEnabled(p: InstalledPlugin, skillId: string) {
     const nextSkills = p.skills.map((s) => (s.id === skillId ? { ...s, enabled: !s.enabled } : s))
     try {
-      await client.patch(`/api/plugins/${p.id}`, { skills: nextSkills })
-      setPlugins((prev) => prev.map((x) => (x.id === p.id ? { ...x, skills: nextSkills } : x)))
+      if (p.installScope === "local") {
+        await updateLocalPlugin(p.id, { skills: nextSkills })
+        setLocalPlugins((prev) => prev.map((x) => (x.id === p.id ? { ...x, skills: nextSkills } : x)))
+      } else {
+        await client.patch(`/api/plugins/${p.id}`, { skills: nextSkills })
+        setServerPlugins((prev) => prev.map((x) => (x.id === p.id ? { ...x, skills: nextSkills } : x)))
+      }
     } catch (err) {
       toast.error(err, "Не удалось переключить скилл")
     }
@@ -156,8 +220,13 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     if (!window.confirm(`Удалить плагин «${p.name}»?`)) return
     setBusyId(p.id)
     try {
-      await client.del(`/api/plugins/${p.id}`)
-      setPlugins((prev) => prev.filter((x) => x.id !== p.id))
+      if (p.installScope === "local") {
+        await deleteLocalPlugin(p.id)
+        setLocalPlugins((prev) => prev.filter((x) => x.id !== p.id))
+      } else {
+        await client.del(`/api/plugins/${p.id}`)
+        setServerPlugins((prev) => prev.filter((x) => x.id !== p.id))
+      }
       toast.success(`Плагин «${p.name}» удалён`)
     } catch (err) {
       toast.error(err, "Не удалось удалить плагин")
@@ -187,16 +256,27 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   async function handleInstallLocalBundle(b: ScannedLocalPluginBundle) {
     setBusyId(b.slug)
     try {
-      await client.post("/api/plugins", {
-        slug: b.slug,
-        name: b.name,
-        format: b.format,
-        source: b.source,
-        sourceUrl: b.path,
-        files: b.files,
-        isShared: isAdmin,
-      })
-      toast.success(`Плагин «${b.name}» импортирован`)
+      if (effectiveTarget === "local") {
+        const parsed = parseClientPluginFiles(b.files, {
+          slug: b.slug,
+          name: b.name,
+          source: b.source,
+          sourceUrl: b.path,
+        })
+        await upsertLocalPlugin(parsed)
+        toast.success(`Плагин «${parsed.name}» установлен на этот ПК`)
+      } else {
+        await client.post("/api/plugins", {
+          slug: b.slug,
+          name: b.name,
+          format: b.format,
+          source: b.source,
+          sourceUrl: b.path,
+          files: b.files,
+          isShared: true,
+        })
+        toast.success(`Плагин «${b.name}» установлен на сервер`)
+      }
       await loadPlugins()
     } catch (err) {
       toast.error(err, "Ошибка импорта плагина")
@@ -222,14 +302,24 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
         return
       }
       const folderName = folder.split(/[/\\]/).filter(Boolean).pop() || "Local Plugin"
-      const res = await client.post<{ plugin: InstalledPlugin }>("/api/plugins", {
-        name: folderName,
-        source: "local",
-        sourceUrl: folder,
-        files,
-        isShared: isAdmin,
-      })
-      toast.success(`Импортирован плагин «${res.plugin.name}» (${res.plugin.skills.length} скиллов)`, { id: tid })
+      if (effectiveTarget === "local") {
+        const parsed = parseClientPluginFiles(files, {
+          name: folderName,
+          source: "local",
+          sourceUrl: folder,
+        })
+        await upsertLocalPlugin(parsed)
+        toast.success(`Установлен на ПК: «${parsed.name}» (${parsed.skills.length} скиллов)`, { id: tid })
+      } else {
+        const res = await client.post<{ plugin: InstalledPlugin }>("/api/plugins", {
+          name: folderName,
+          source: "local",
+          sourceUrl: folder,
+          files,
+          isShared: true,
+        })
+        toast.success(`Установлен на сервер: «${res.plugin.name}» (${res.plugin.skills.length} скиллов)`, { id: tid })
+      }
       await loadPlugins()
       setSubTab("installed")
     } catch (err) {
@@ -244,14 +334,20 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
       return
     }
     setImportingRepo(true)
-    const tid = toast.loading(`Загрузка плагина ${target} с GitHub...`)
+    const destLabel = effectiveTarget === "local" ? "на этот ПК" : "на сервер"
+    const tid = toast.loading(`Установка ${target} (${destLabel})...`)
     try {
-      const res = await client.post<{ plugin: InstalledPlugin }>("/api/plugins/import-github", {
-        repoUrl: target,
-        ref: repoRef.trim() || undefined,
-        isShared: isAdmin,
-      })
-      toast.success(`Установлен «${res.plugin.name}» (${res.plugin.skills.length} скиллов)`, { id: tid })
+      if (effectiveTarget === "local") {
+        const saved = await importGitHubPluginLocally(target, repoRef.trim() || undefined)
+        toast.success(`Установлен на ПК: «${saved.name}» (${saved.skills.length} скиллов)`, { id: tid })
+      } else {
+        const res = await client.post<{ plugin: InstalledPlugin }>("/api/plugins/import-github", {
+          repoUrl: target,
+          ref: repoRef.trim() || undefined,
+          isShared: true,
+        })
+        toast.success(`Установлен на сервер: «${res.plugin.name}» (${res.plugin.skills.length} скиллов)`, { id: tid })
+      }
       setRepoInput("")
       setRepoRef("")
       await loadPlugins()
@@ -263,16 +359,31 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     }
   }
 
-  async function handleSearchGitHub() {
+  async function handleSearchGitHub(queryOverride?: string) {
+    const q = (queryOverride !== undefined ? queryOverride : ghQuery).trim()
     setGhSearching(true)
     setGhSearchedOnce(true)
+    setGhError(null)
     try {
-      const res = await client.get<{ results: GitHubPluginHit[] }>(
-        `/api/plugins/github-search?q=${encodeURIComponent(ghQuery.trim())}`
-      )
-      setGhResults(res.results || [])
+      let hits: GitHubPluginHit[] = []
+      if (serverSupported) {
+        try {
+          const res = await client.get<{ results: GitHubPluginHit[] }>(
+            `/api/plugins/github-search?q=${encodeURIComponent(q)}`
+          )
+          hits = res.results || []
+        } catch {
+          // Fall back to direct GitHub search from client
+        }
+      }
+      if (hits.length === 0) {
+        hits = await searchGitHubPluginsDirect(q)
+      }
+      setGhResults(hits)
     } catch (err) {
-      toast.error(err, "Ошибка поиска на GitHub")
+      const msg = err instanceof Error ? err.message : String(err)
+      setGhError(msg)
+      toast.error(msg, "Ошибка поиска на GitHub")
     } finally {
       setGhSearching(false)
     }
@@ -284,14 +395,15 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
       toast.info("Укажите название плагина")
       return
     }
-    let parsedSchema: unknown = undefined
+    let parsedSchema: PluginSettingField[] | undefined
     if (newSchemaJson.trim()) {
       try {
-        parsedSchema = JSON.parse(newSchemaJson)
-        if (!Array.isArray(parsedSchema)) {
+        const parsed = JSON.parse(newSchemaJson)
+        if (!Array.isArray(parsed)) {
           toast.error("settingsSchema должен быть JSON-массивом полей")
           return
         }
+        parsedSchema = parsed as PluginSettingField[]
       } catch (err) {
         toast.error(err, "Некорректный JSON в settingsSchema")
         return
@@ -299,29 +411,63 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     }
     setCreating(true)
     try {
-      const res = await client.post<{ plugin: InstalledPlugin }>("/api/plugins", {
-        name: newName.trim(),
-        description: newDesc.trim() || "Пользовательский плагин",
-        format: newFormat,
-        source: "custom",
-        isShared: isAdmin,
-        skills: newSkillName.trim()
-          ? [
-              {
-                name: newSkillName.trim(),
-                command: newSkillCmd.trim() || undefined,
-                description: newSkillDesc.trim() || newSkillName.trim(),
-                content: newSkillContent.trim() || `# ${newSkillName.trim()}`,
-                enabled: true,
-              },
-            ]
-          : [],
-        rules: newRuleContent.trim()
-          ? [{ title: "Custom Rule", content: newRuleContent.trim(), alwaysApply: true }]
-          : [],
-        ...(parsedSchema ? { settingsSchema: parsedSchema } : {}),
-      })
-      toast.success(`Плагин «${res.plugin.name}» создан`)
+      const skillList = newSkillName.trim()
+        ? [
+            {
+              id: slugifyClientPluginName(newSkillName.trim()),
+              name: newSkillName.trim(),
+              command: newSkillCmd.trim() || undefined,
+              description: newSkillDesc.trim() || newSkillName.trim(),
+              content: newSkillContent.trim() || `# ${newSkillName.trim()}`,
+              enabled: true,
+            },
+          ]
+        : []
+      const ruleList = newRuleContent.trim()
+        ? [{ id: "custom-rule", title: "Custom Rule", content: newRuleContent.trim(), alwaysApply: true }]
+        : []
+
+      if (effectiveTarget === "local") {
+        const slug = slugifyClientPluginName(newName.trim())
+        const now = new Date().toISOString()
+        const saved = await upsertLocalPlugin({
+          id: `local_${slug}`,
+          installScope: "local",
+          ownerUserId: null,
+          isShared: false,
+          slug,
+          name: newName.trim(),
+          version: "1.0",
+          description: newDesc.trim() || "Пользовательский плагин",
+          author: "",
+          format: newFormat,
+          source: "custom",
+          sourceUrl: "",
+          enabled: true,
+          skills: skillList,
+          rules: ruleList,
+          agents: [],
+          mcpServers: [],
+          hooks: [],
+          settingsSchema: parsedSchema || [],
+          settingsValues: {},
+          createdAt: now,
+          updatedAt: now,
+        })
+        toast.success(`Плагин «${saved.name}» создан на этом ПК`)
+      } else {
+        const res = await client.post<{ plugin: InstalledPlugin }>("/api/plugins", {
+          name: newName.trim(),
+          description: newDesc.trim() || "Пользовательский плагин",
+          format: newFormat,
+          source: "custom",
+          isShared: true,
+          skills: skillList,
+          rules: ruleList,
+          ...(parsedSchema ? { settingsSchema: parsedSchema } : {}),
+        })
+        toast.success(`Плагин «${res.plugin.name}» создан на сервере`)
+      }
       setNewName("")
       setNewDesc("")
       setNewSkillName("")
@@ -367,7 +513,47 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {/* Install Scope Selector: Admin defaults to Server with option for Local PC; regular users install ONLY locally on their PC */}
+          {isAdmin && serverSupported ? (
+            <div
+              className="inline-flex items-center rounded-xl border border-white/[0.08] bg-[#090a10] p-0.5 text-[11px]"
+              title="Куда устанавливать новые плагины"
+            >
+              <button
+                type="button"
+                onClick={() => setInstallTarget("server")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                  installTarget === "server"
+                    ? "bg-emerald-500/20 text-emerald-200 border border-emerald-500/35"
+                    : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+                }`}
+              >
+                <Server className="w-3 h-3" />
+                <span>На сервер</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInstallTarget("local")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                  installTarget === "local"
+                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/35"
+                    : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+                }`}
+              >
+                <Laptop className="w-3 h-3" />
+                <span>На этот ПК</span>
+              </button>
+            </div>
+          ) : (
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-500/12 border border-cyan-500/30 text-[11px] font-medium text-cyan-200"
+              title="Плагины сохраняются и работают только на вашем компьютере"
+            >
+              <Laptop className="w-3.5 h-3.5" />
+              <span>Установка: только на этот ПК</span>
+            </span>
+          )}
           {isElectron && (
             <button
               type="button"
@@ -391,6 +577,15 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
           </button>
         </div>
       </div>
+
+      {!serverSupported && (
+        <div className="px-6 py-2 bg-cyan-500/10 border-b border-cyan-500/25 flex items-center gap-2 text-xs text-cyan-200">
+          <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <span>
+            Подключённый сервер не поддерживает серверные плагины — все плагины сейчас устанавливаются и работают локально на этом ПК. Обновите сервер до v2.0 для общих серверных плагинов.
+          </span>
+        </div>
+      )}
 
       {/* Tabs + Search Bar */}
       <div className="px-6 py-2.5 border-b border-white/[0.06] bg-[#0b0c12] flex flex-wrap items-center justify-between gap-3">
@@ -477,6 +672,25 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                             }`}
                           >
                             {p.format === "claude-code" ? "Claude Code" : "Lessgravity"}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                              p.installScope === "local"
+                                ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/25"
+                                : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
+                            }`}
+                          >
+                            {p.installScope === "local" ? (
+                              <>
+                                <Laptop className="w-2.5 h-2.5" />
+                                <span>Этот ПК</span>
+                              </>
+                            ) : (
+                              <>
+                                <Server className="w-2.5 h-2.5" />
+                                <span>Сервер</span>
+                              </>
+                            )}
                           </span>
                         </div>
                         <div className="text-[11px] text-zinc-500 mt-0.5 font-mono truncate">
@@ -869,11 +1083,13 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
         {subTab === "github" && (
           <div className="max-w-4xl mx-auto space-y-4">
             <div className="rounded-2xl border border-violet-500/25 bg-gradient-to-r from-violet-500/10 to-cyan-500/10 p-4 space-y-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <GitBranch className="w-4 h-4 text-violet-300" />
-                <span>Поиск плагинов на GitHub</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <GitBranch className="w-4 h-4 text-violet-300" />
+                  <span>Поиск плагинов и скиллов на GitHub</span>
+                </div>
                 <span className="px-2 py-0.5 rounded-full bg-white/[0.08] text-[10px] text-zinc-300">
-                  topics: lessgravity-plugin · claude-code-plugin
+                  Lessgravity · Claude Code · Agent Skills
                 </span>
               </div>
               <form
@@ -901,9 +1117,19 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                   <span>Найти</span>
                 </button>
               </form>
+              {ghError && (
+                <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2">
+                  {ghError}
+                </div>
+              )}
             </div>
 
-            {ghResults.length > 0 ? (
+            {ghSearching && ghResults.length === 0 ? (
+              <div className="py-16 flex flex-col items-center gap-2 text-zinc-400">
+                <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
+                <span className="text-xs">Поиск плагинов и скиллов на GitHub...</span>
+              </div>
+            ) : ghResults.length > 0 ? (
               <div className="space-y-2.5">
                 {ghResults.map((r) => (
                   <div
@@ -950,7 +1176,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Установить</span>
+                        <span>{effectiveTarget === "local" ? "На ПК" : "На сервер"}</span>
                       </button>
                     </div>
                   </div>
@@ -959,11 +1185,11 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
             ) : ghSearchedOnce && !ghSearching ? (
               <div className="py-12 text-center rounded-2xl border border-dashed border-white/[0.08] text-xs text-zinc-500 space-y-1">
                 <Terminal className="w-6 h-6 mx-auto text-zinc-600" />
-                <div>По запросу ничего не найдено. Попробуйте прямой импорт по ссылке во вкладке «Импорт / Создать».</div>
+                <div>По запросу ничего не найдено. Попробуйте другой запрос или прямой импорт по ссылке во вкладке «Импорт / Создать».</div>
               </div>
             ) : (
               <div className="py-12 text-center rounded-2xl border border-dashed border-white/[0.08] text-xs text-zinc-500">
-                Нажмите «Найти», чтобы загрузить каталог сообществных плагинов Lessgravity и Claude Code с GitHub.
+                Нажмите «Найти», чтобы загрузить каталог плагинов Lessgravity и Claude Code с GitHub.
               </div>
             )}
           </div>

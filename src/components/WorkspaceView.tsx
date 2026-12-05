@@ -20,7 +20,8 @@ import {
   Upload,
   X,
 } from "lucide-react"
-import { formatTokens, formatUsd, type EngineApiClient } from "../api"
+import { formatTokens, formatUsd, useDisplayCurrency, type EngineApiClient } from "../api"
+import { getActiveLocalPluginsForAgent } from "../local-plugins"
 import { toast } from "../toast"
 import {
   copyImageFromSrc,
@@ -90,6 +91,7 @@ export function WorkspaceView({
   onTogglePcBridge,
   onGoToAccounts,
 }: WorkspaceViewProps) {
+  useDisplayCurrency()
   const [projects, setProjects] = useState<AgentProject[]>([])
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
@@ -749,6 +751,7 @@ export function WorkspaceView({
       setHistoryCursor(-1)
       isNearBottomRef.current = true
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
+      const localClientPlugins = await getActiveLocalPluginsForAgent().catch(() => [])
       const res = await client.post<{
         queued?: boolean
         queue?: QueuedSessionMessage[]
@@ -758,6 +761,7 @@ export function WorkspaceView({
         model: selectedModel,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+        ...(localClientPlugins.length > 0 ? { clientPlugins: localClientPlugins } : {}),
       })
       if (res?.queued) {
         if (Array.isArray(res.queue)) setQueuedMessages(res.queue)
@@ -979,10 +983,12 @@ export function WorkspaceView({
     try {
       isNearBottomRef.current = true
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
+      const localClientPlugins = await getActiveLocalPluginsForAgent().catch(() => [])
       await client.post(`/api/sessions/${activeSessionId}/continue`, {
         model: selectedModel,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+        ...(localClientPlugins.length > 0 ? { clientPlugins: localClientPlugins } : {}),
       })
       await loadSessionDetails(activeSessionId)
     } catch (err) {
@@ -1808,28 +1814,27 @@ export function WorkspaceView({
             })
           )}
           </div>
-        </div>
 
-        {/* Scroll-to-agent pill — pinned to the TOP edge of the chat area (follow-scroll status) */}
-        {showScrollBottom && (
-          <button
-            type="button"
-            onClick={() => {
-              isNearBottomRef.current = true
-              setShowScrollBottom(false)
-              scrollRef.current?.scrollTo({
-                top: scrollRef.current.scrollHeight,
-                behavior: "smooth",
-              })
-            }}
-            className="absolute top-2 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/40 bg-[#151727]/95 backdrop-blur-md hover:bg-[#1e2138] shadow-lg shadow-black/60 text-[11px] font-medium text-zinc-200 cursor-pointer transition lg-scale-in"
-            title="Вы отстали от агента — прокрутить к последнему сообщению"
-          >
-            <ArrowDown className="w-3.5 h-3.5 text-violet-400" />
-            К агенту
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-          </button>
-        )}
+          {/* Scroll-to-bottom button — clean bottom-right inside the messages feed */}
+          {showScrollBottom && (
+            <button
+              type="button"
+              onClick={() => {
+                isNearBottomRef.current = true
+                setShowScrollBottom(false)
+                scrollRef.current?.scrollTo({
+                  top: scrollRef.current.scrollHeight,
+                  behavior: "smooth",
+                })
+              }}
+              className="absolute bottom-4 right-5 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/35 bg-[#151727]/95 backdrop-blur-md hover:bg-[#1e2138] shadow-lg shadow-black/60 text-xs font-medium text-zinc-200 cursor-pointer transition lg-scale-in"
+              title="Прокрутить вниз к последнему сообщению"
+            >
+              <ArrowDown className="w-3.5 h-3.5 text-violet-400" />
+              Вниз
+            </button>
+          )}
+        </div>
 
         {continueInfo && (
           <div className="mx-4 mb-2 px-3.5 py-2.5 rounded-xl border border-white/[0.09] bg-[#10121e]/95 backdrop-blur-md shadow-lg flex flex-wrap items-center justify-between gap-2.5 lg-fade-up">

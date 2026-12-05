@@ -68,6 +68,8 @@ export interface DesktopBridgeApi {
   ) => Promise<ExternalSessionImportItem[]>
   pluginsScanClaudeLocal: () => Promise<ScannedLocalPluginBundle[]>
   pluginsReadFolder: (folderPath: string) => Promise<Record<string, string>>
+  pluginsReadLocalStore: () => Promise<InstalledPlugin[]>
+  pluginsWriteLocalStore: (plugins: InstalledPlugin[]) => Promise<boolean>
   updaterGetConfig: () => Promise<ClientUpdaterConfig>
   updaterSetConfig: (patch: Partial<ClientUpdaterConfig>) => Promise<ClientUpdaterConfig>
   updaterListReleases: () => Promise<DesktopReleaseInfo[]>
@@ -644,6 +646,8 @@ export interface PluginRule {
 
 export interface InstalledPlugin {
   id: string
+  /** Where this plugin lives: "server" (PostgreSQL on Engine) or "local" (stored only on this PC). */
+  installScope?: "server" | "local"
   ownerUserId: string | null
   isShared: boolean
   slug: string

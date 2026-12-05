@@ -42,3 +42,33 @@ export function areVersionsCompatible(clientVersion: string, serverVersion: stri
   const s = parseTwoDigitVersion(serverVersion)
   return c.major === s.major
 }
+
+export function findLatestCommonRelease(
+  clientVersions: string[],
+  serverVersions: string[]
+): { major: number; clientVersion: string; serverVersion: string } | null {
+  const clientByMajor = new Map<number, ParsedVersion>()
+  for (const v of clientVersions) {
+    const p = parseTwoDigitVersion(v)
+    if (p.major <= 0) continue
+    const prev = clientByMajor.get(p.major)
+    if (!prev || p.minor > prev.minor) clientByMajor.set(p.major, p)
+  }
+  const serverByMajor = new Map<number, ParsedVersion>()
+  for (const v of serverVersions) {
+    const p = parseTwoDigitVersion(v)
+    if (p.major <= 0) continue
+    const prev = serverByMajor.get(p.major)
+    if (!prev || p.minor > prev.minor) serverByMajor.set(p.major, p)
+  }
+  const commonMajors = Array.from(clientByMajor.keys())
+    .filter((m) => serverByMajor.has(m))
+    .sort((a, b) => b - a)
+  if (commonMajors.length === 0) return null
+  const bestMajor = commonMajors[0]
+  return {
+    major: bestMajor,
+    clientVersion: clientByMajor.get(bestMajor)!.display,
+    serverVersion: serverByMajor.get(bestMajor)!.display,
+  }
+}

@@ -1,5 +1,11 @@
 import type { ReactNode } from "react"
-import { formatMoney, formatTokens, formatUsd, PROVIDER_COLORS } from "../api"
+import {
+  formatAmountInDisplayCurrency,
+  formatTokens,
+  formatUsd,
+  PROVIDER_COLORS,
+  useDisplayCurrency,
+} from "../api"
 import type { AccountBillingState, QuotaGroup } from "../types"
 
 export function LessgravityLogo({ size = 28 }: { size?: number }) {
@@ -324,15 +330,16 @@ export function AccountApiBillingView({
 }: {
   billing?: AccountBillingState | null
 }) {
+  const { currency: displayCurrency } = useDisplayCurrency()
   const spentUsd = billing?.spentUsd ?? 0
   const spent24hUsd = billing?.spent24hUsd ?? 0
   const req24h = billing?.requests24h ?? 0
   const hasBalance = typeof billing?.balanceAmount === "number" && Number.isFinite(billing.balanceAmount)
   const balanceVal = hasBalance ? (billing!.balanceAmount as number) : null
-  const currency = (billing?.balanceCurrency || "USD").toUpperCase() === "RMB"
+  const nativeCurrency = (billing?.balanceCurrency || "USD").toUpperCase() === "RMB"
     ? "CNY"
     : (billing?.balanceCurrency || "USD").toUpperCase()
-  const isNonUsd = currency !== "USD"
+  const differsFromDisplay = nativeCurrency !== displayCurrency
   const observedNative =
     typeof billing?.apiObservedSpentNative === "number" && billing.apiObservedSpentNative > 0
       ? billing.apiObservedSpentNative
@@ -370,8 +377,11 @@ export function AccountApiBillingView({
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-zinc-400">Баланс</span>
           {hasBalance && balanceVal !== null ? (
-            <span className={`text-sm font-mono font-semibold ${balanceColor}`}>
-              {formatCurrencyBalance(balanceVal, currency)}
+            <span
+              className={`text-sm font-mono font-semibold ${balanceColor}`}
+              title={differsFromDisplay ? `Оригинал API: ${formatCurrencyBalance(balanceVal, nativeCurrency)}` : undefined}
+            >
+              {formatAmountInDisplayCurrency(balanceVal, nativeCurrency)}
             </span>
           ) : billing?.balanceAvailable === false ? (
             <span className="text-[11px] font-medium text-rose-300">Нет средств</span>
@@ -381,34 +391,32 @@ export function AccountApiBillingView({
         </div>
         {showBreakdown && (
           <div className="flex items-center justify-between text-[10px] text-zinc-500 font-mono">
-            <span>Пополнено: {formatCurrencyBalance(billing!.toppedUpBalance!, currency)}</span>
-            <span>Бонус: {formatCurrencyBalance(billing!.grantedBalance!, currency)}</span>
+            <span>Пополнено: {formatAmountInDisplayCurrency(billing!.toppedUpBalance!, nativeCurrency)}</span>
+            <span>Бонус: {formatAmountInDisplayCurrency(billing!.grantedBalance!, nativeCurrency)}</span>
           </div>
         )}
       </div>
 
-      {/* Real Spend Metrics (in native currency with USD cross-check when non-USD) */}
+      {/* Real Spend Metrics (converted to globally selected DisplayCurrency) */}
       <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.05]">
         <div>
           <div className="text-[10px] text-zinc-500">За 24ч</div>
           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5">
-            {isNonUsd ? formatMoney(spentNative24h, currency) : formatUsd(spent24hUsd)}
+            {nativeCurrency !== "USD"
+              ? formatAmountInDisplayCurrency(spentNative24h, nativeCurrency)
+              : formatUsd(spent24hUsd)}
             {req24h > 0 && <span className="text-[10px] text-zinc-500 ml-1">· {req24h}</span>}
           </div>
-          {isNonUsd && spent24hUsd > 0 && (
-            <div className="text-[9.5px] font-mono text-zinc-500">≈ {formatUsd(spent24hUsd)}</div>
-          )}
         </div>
         <div className="text-right">
           <div className="text-[10px] text-zinc-500">
             {observedNative !== null ? "Списано (API)" : "Всего потрачено"}
           </div>
           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5">
-            {isNonUsd ? formatMoney(spentNativeTotal, currency) : formatUsd(spentNativeTotal)}
+            {nativeCurrency !== "USD"
+              ? formatAmountInDisplayCurrency(spentNativeTotal, nativeCurrency)
+              : formatUsd(spentUsd)}
           </div>
-          {isNonUsd && spentUsd > 0 && (
-            <div className="text-[9.5px] font-mono text-zinc-500">≈ {formatUsd(spentUsd)}</div>
-          )}
         </div>
       </div>
 
@@ -418,7 +426,7 @@ export function AccountApiBillingView({
           <div className="flex items-center justify-between text-[10px]">
             <span className="text-zinc-400">Бюджет / мес</span>
             <span className="font-mono text-zinc-200">
-              {formatUsd(spentUsd)} / ${budget}
+              {formatUsd(spentUsd)} / {formatUsd(budget)}
             </span>
           </div>
           <div className="w-full h-1.5 rounded-full bg-white/[0.07] overflow-hidden">

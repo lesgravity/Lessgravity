@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   ) => ipcRenderer.invoke("importer:read-sessions", targets),
   pluginsScanClaudeLocal: () => ipcRenderer.invoke("plugins:scan-claude-local"),
   pluginsReadFolder: (folderPath: string) => ipcRenderer.invoke("plugins:read-folder", folderPath),
+  pluginsReadLocalStore: () => ipcRenderer.invoke("plugins:read-local-store"),
+  pluginsWriteLocalStore: (plugins: unknown[]) => ipcRenderer.invoke("plugins:write-local-store", plugins),
   updaterGetConfig: () => ipcRenderer.invoke("updater:get-config"),
   updaterSetConfig: (patch: Record<string, unknown>) => ipcRenderer.invoke("updater:set-config", patch),
   updaterListReleases: () => ipcRenderer.invoke("updater:list-releases"),

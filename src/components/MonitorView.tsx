@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react"
-import { formatTokens, formatUsd, splitModelEffort, type EngineApiClient } from "../api"
+import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency, type EngineApiClient } from "../api"
 import { PanelCard, ProviderBadge } from "./Logo"
 
 interface RequestLogRow {
@@ -57,6 +57,7 @@ function SortArrow({ active, dir }: { active: boolean; dir: "asc" | "desc" }) {
 }
 
 export function MonitorView({ client }: { client: EngineApiClient }) {
+  useDisplayCurrency()
   const [logs, setLogs] = useState<RequestLogRow[]>([])
   const [byModel, setByModel] = useState<TokenStatsRow[]>([])
   const [byProvider, setByProvider] = useState<TokenStatsRow[]>([])

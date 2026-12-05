@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react"
+
 export interface EngineEventMessage {
   type: string
   sessionId?: string
@@ -184,6 +186,37 @@ export const DEFAULT_FX_RATES: Record<string, number> = {
   GBP: 0.79,
 }
 
+const FX_STORAGE_KEY = "lg:fxRatesCache"
+const currencyListeners = new Set<() => void>()
+
+function readInitialFxRates(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(FX_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, number>
+      if (parsed && typeof parsed === "object" && Number(parsed.RUB) > 0) {
+        return { ...DEFAULT_FX_RATES, ...parsed }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_FX_RATES }
+}
+
+let currentDisplayCurrency: DisplayCurrency = loadDisplayCurrency()
+let currentFxRates: Record<string, number> = readInitialFxRates()
+
+function emitCurrencyChange(): void {
+  for (const fn of Array.from(currencyListeners)) {
+    try {
+      fn()
+    } catch {
+      // isolate subscriber errors
+    }
+  }
+}
+
 export function loadDisplayCurrency(): DisplayCurrency {
   try {
     const saved = localStorage.getItem("lg:displayCurrency")
@@ -195,10 +228,65 @@ export function loadDisplayCurrency(): DisplayCurrency {
 }
 
 export function saveDisplayCurrency(currency: DisplayCurrency): void {
+  currentDisplayCurrency = currency
   try {
     localStorage.setItem("lg:displayCurrency", currency)
   } catch {
     // ignore
+  }
+  emitCurrencyChange()
+}
+
+export function getGlobalFxRates(): Record<string, number> {
+  return currentFxRates
+}
+
+export function updateGlobalFxRates(rates?: Record<string, number> | null): void {
+  if (!rates || typeof rates !== "object") return
+  const merged: Record<string, number> = { ...currentFxRates }
+  let changed = false
+  for (const [k, v] of Object.entries(rates)) {
+    const n = Number(v)
+    if (Number.isFinite(n) && n > 0 && merged[k.toUpperCase()] !== n) {
+      merged[k.toUpperCase()] = n
+      changed = true
+    }
+  }
+  if (!changed) return
+  currentFxRates = merged
+  try {
+    localStorage.setItem(FX_STORAGE_KEY, JSON.stringify(merged))
+  } catch {
+    // ignore
+  }
+  emitCurrencyChange()
+}
+
+export function subscribeDisplayCurrency(listener: () => void): () => void {
+  currencyListeners.add(listener)
+  return () => {
+    currencyListeners.delete(listener)
+  }
+}
+
+/**
+ * Reactive hook for global display currency & live FX rates.
+ * Any component calling `formatUsd` or `formatConvertedUsd` that uses this hook
+ * re-renders immediately when the user switches currency in Settings or Dashboard.
+ */
+export function useDisplayCurrency(): {
+  currency: DisplayCurrency
+  fxRates: Record<string, number>
+  setCurrency: (next: DisplayCurrency) => void
+} {
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    return subscribeDisplayCurrency(() => setTick((n) => n + 1))
+  }, [])
+  return {
+    currency: currentDisplayCurrency,
+    fxRates: currentFxRates,
+    setCurrency: saveDisplayCurrency,
   }
 }
 
@@ -244,30 +332,58 @@ export function convertUsdToCurrency(
   const val = Number(usd ?? 0)
   if (!Number.isFinite(val) || val === 0) return 0
   if (targetCurrency === "USD") return val
-  const rate = Number(fxRates?.[targetCurrency] || DEFAULT_FX_RATES[targetCurrency] || 1)
+  const rate = Number(fxRates?.[targetCurrency] || currentFxRates[targetCurrency] || DEFAULT_FX_RATES[targetCurrency] || 1)
   return val * rate
+}
+
+export function convertCurrencyAmount(
+  amount: number | null | undefined,
+  fromCurrency: string,
+  toCurrency: DisplayCurrency,
+  fxRates?: Record<string, number> | null
+): number {
+  const val = Number(amount ?? 0)
+  if (!Number.isFinite(val) || val === 0) return 0
+  const src = (fromCurrency || "USD").toUpperCase() === "RMB" ? "CNY" : (fromCurrency || "USD").toUpperCase()
+  if (src === toCurrency) return val
+  const rates = fxRates || currentFxRates
+  const srcRate = src === "USD" ? 1 : Number(rates[src] || DEFAULT_FX_RATES[src] || 1)
+  const usd = srcRate > 0 ? val / srcRate : val
+  return convertUsdToCurrency(usd, toCurrency, rates)
 }
 
 export function formatConvertedUsd(
   usd: number | null | undefined,
-  displayCurrency: DisplayCurrency,
+  displayCurrency: DisplayCurrency = currentDisplayCurrency,
   fxRates?: Record<string, number> | null,
   opts?: { decimals?: number }
 ): string {
-  const converted = convertUsdToCurrency(usd, displayCurrency, fxRates)
+  const converted = convertUsdToCurrency(usd, displayCurrency, fxRates || currentFxRates)
   return formatMoney(converted, displayCurrency, opts)
 }
 
+export function formatAmountInDisplayCurrency(
+  amount: number | null | undefined,
+  sourceCurrency = "USD",
+  opts?: { decimals?: number }
+): string {
+  const converted = convertCurrencyAmount(amount, sourceCurrency, currentDisplayCurrency, currentFxRates)
+  return formatMoney(converted, currentDisplayCurrency, opts)
+}
+
 /**
- * Formats USD cost rounded to thousandths (e.g. $0.004, $1.250).
- * Non-zero sub-millicent amounts display as <$0.001 instead of misleading $0.
+ * Formats a USD cost in the globally selected DisplayCurrency (USD / RUB / CNY / EUR)
+ * using live FX rates. Preserves sub-cent precision for tiny API calls.
  */
 export function formatUsd(cost: number | null | undefined, exactCost?: number | null): string {
   const val = Number(exactCost !== undefined && exactCost !== null ? exactCost : cost ?? 0)
-  if (!Number.isFinite(val) || val <= 0) return "$0.000"
-  const rounded = Math.round(val * 1000) / 1000
-  if (rounded === 0) return "<$0.001"
-  return `$${rounded.toFixed(3)}`
+  if (currentDisplayCurrency === "USD") {
+    if (!Number.isFinite(val) || val <= 0) return "$0.000"
+    const rounded = Math.round(val * 1000) / 1000
+    if (rounded === 0) return "<$0.001"
+    return `$${rounded.toFixed(3)}`
+  }
+  return formatConvertedUsd(val, currentDisplayCurrency, currentFxRates)
 }
 
 export function splitModelEffort(modelId: string): { baseId: string; effort: string | null } {
