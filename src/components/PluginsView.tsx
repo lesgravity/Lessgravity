@@ -493,27 +493,25 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   return (
     <div className="h-full flex flex-col bg-[#09090d] text-zinc-100 overflow-hidden">
       {/* Top Header */}
-      <div className="px-6 py-4 border-b border-white/[0.07] bg-[#0c0d14] flex flex-wrap items-center justify-between gap-3">
+      <div className="px-6 py-4 border-b border-white/[0.07] bg-[#0c0d14] flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500/25 to-cyan-500/20 border border-violet-500/35 flex items-center justify-center text-violet-300 shrink-0">
             <Puzzle className="w-4.5 h-4.5" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-bold text-white tracking-tight">Плагины и скиллы</h1>
-              <span className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-500/30 text-[10px] font-medium text-violet-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-base font-bold text-white tracking-tight truncate">Плагины и скиллы</h1>
+              <span className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-500/30 text-[10px] font-medium text-violet-200 shrink-0">
                 Claude Code + Lessgravity
               </span>
             </div>
             <p className="text-xs text-zinc-400 truncate">
-              Установлено плагинов: {plugins.length} · Активных скиллов: {activeSkillsCount} · Поддержка{" "}
-              <code className="text-zinc-300">SKILL.md</code>, <code className="text-zinc-300">.claude-plugin</code>,{" "}
-              <code className="text-zinc-300">.mcp.json</code> и собственных настроек плагинов
+              Установлено плагинов: {plugins.length} · Активных скиллов: {activeSkillsCount}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 shrink-0">
           {/* Install Scope Selector: Admin defaults to Server with option for Local PC; regular users install ONLY locally on their PC */}
           {isAdmin && serverSupported ? (
             <div
@@ -523,7 +521,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
               <button
                 type="button"
                 onClick={() => setInstallTarget("server")}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer whitespace-nowrap ${
                   installTarget === "server"
                     ? "bg-emerald-500/20 text-emerald-200 border border-emerald-500/35"
                     : "text-zinc-400 hover:text-zinc-200 border border-transparent"
@@ -535,7 +533,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
               <button
                 type="button"
                 onClick={() => setInstallTarget("local")}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer whitespace-nowrap ${
                   installTarget === "local"
                     ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/35"
                     : "text-zinc-400 hover:text-zinc-200 border border-transparent"
@@ -547,25 +545,12 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
             </div>
           ) : (
             <span
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-500/12 border border-cyan-500/30 text-[11px] font-medium text-cyan-200"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-500/12 border border-cyan-500/30 text-[11px] font-medium text-cyan-200 whitespace-nowrap"
               title="Плагины сохраняются и работают только на вашем компьютере"
             >
               <Laptop className="w-3.5 h-3.5" />
-              <span>Установка: только на этот ПК</span>
+              <span>Только на этот ПК</span>
             </span>
-          )}
-          {isElectron && (
-            <button
-              type="button"
-              onClick={() => {
-                setSubTab("import")
-                handleScanClaudeLocal()
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-xs font-medium text-amber-200 cursor-pointer transition"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Импорт из Claude Code</span>
-            </button>
           )}
           <button
             type="button"

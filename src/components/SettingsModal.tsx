@@ -34,14 +34,16 @@ import { listLocalPlugins, subscribeLocalPlugins, updateLocalPlugin } from "../l
 import { toast } from "../toast"
 import type {
   AuthMeResponse,
+  ClientUpdateProgress,
   ClientUpdaterConfig,
+  DockerUpdateProgress,
   InstalledPlugin,
   PcBridgeState,
   PluginSettingField,
   ServerSettings,
   UpdateStatusResponse,
 } from "../types"
-import { CLIENT_VERSION, formatTwoDigitVersion } from "../version"
+import { areVersionsCompatible, CLIENT_VERSION, formatTwoDigitVersion } from "../version"
 
 export type SettingsSectionId =
   | "general"
@@ -61,6 +63,9 @@ interface SettingsModalProps {
   isLocalDocker: boolean
   pcBridgeState: PcBridgeState | null
   updateStatus: UpdateStatusResponse | null
+  runtimeClientVersion?: string
+  clientUpdateProgress?: ClientUpdateProgress | null
+  dockerUpdateProgress?: DockerUpdateProgress | null
   onTogglePcBridge: (enabled: boolean) => void
   onOpenSessionImport: () => void
   onRefreshUpdateStatus: (force?: boolean) => Promise<void>
@@ -90,6 +95,9 @@ export function SettingsModal({
   isLocalDocker,
   pcBridgeState,
   updateStatus,
+  runtimeClientVersion,
+  clientUpdateProgress,
+  dockerUpdateProgress,
   onTogglePcBridge,
   onOpenSessionImport,
   onRefreshUpdateStatus,
@@ -256,16 +264,45 @@ export function SettingsModal({
     }
   }
 
+  const clientBusy =
+    updatingClient ||
+    Boolean(
+      clientUpdateProgress &&
+        ["checking", "downloading", "installing"].includes(clientUpdateProgress.status)
+    )
+  const clientReadyToRelaunch = clientUpdateProgress?.status === "ready_to_relaunch"
+  const serverBusy =
+    updatingServer ||
+    Boolean(
+      dockerUpdateProgress &&
+        ["pulling", "building", "recreating", "waiting_health"].includes(
+          dockerUpdateProgress.status
+        )
+    )
+
   async function handleDownloadClientVersion(ver?: string) {
-    const target = ver || selectedClientVer || updateStatus?.recommendedClientVersion || ""
+    if (clientBusy) {
+      toast.info("Загрузка обновления клиента уже выполняется", { id: "lg:client-update" })
+      return
+    }
+    const rawTarget = ver || selectedClientVer || updateStatus?.latestDesktop?.version || ""
+    const target = rawTarget ? formatTwoDigitVersion(rawTarget) : ""
     setUpdatingClient(true)
-    const tid = toast.loading(target ? `Загрузка клиента v${target}...` : "Загрузка новой версии клиента...")
+    const tid = toast.loading(
+      target ? `Загрузка клиента v${target}...` : "Загрузка новой версии клиента...",
+      { id: "lg:client-update" }
+    )
     try {
       if (window.lessgravityDesktop?.updaterDownloadClient) {
         const res = await window.lessgravityDesktop.updaterDownloadClient(target || undefined)
         if (res.ok) {
+          const cleanVer = formatTwoDigitVersion(res.version)
           toast.success(
-            res.downloadedPath ? `Установщик v${res.version} скачан и открыт` : `Открыта страница релиза v${res.version}`,
+            res.readyToRelaunch
+              ? `Клиент v${cleanVer} установлен! Нажмите «Перезапустить».`
+              : res.downloadedPath
+                ? `Установщик v${cleanVer} скачан и открыт`
+                : `Открыта страница релиза v${cleanVer}`,
             { id: tid }
           )
         } else {
@@ -283,14 +320,22 @@ export function SettingsModal({
   }
 
   async function handleUpdateServerVersion(ver?: string) {
-    const target = (ver || selectedServerVer || updateStatus?.recommendedServerVersion || "latest").trim()
+    if (serverBusy) {
+      toast.info("Обновление Docker-сервера уже выполняется", { id: "lg:docker-update" })
+      return
+    }
+    const raw = (ver || selectedServerVer || updateStatus?.recommendedServerVersion || "latest").trim()
+    const target = raw === "latest" || !raw ? "latest" : formatTwoDigitVersion(raw)
     setUpdatingServer(true)
-    const tid = toast.loading(`Обновление сервера Docker до ${target}...`)
+    const tid = toast.loading(
+      `Обновление сервера Docker до ${target === "latest" ? "последней версии" : `v${target}`}...`,
+      { id: "lg:docker-update" }
+    )
     try {
       if (isLocalDocker && window.lessgravityDesktop?.dockerUpdateVersion) {
         const res = await window.lessgravityDesktop.dockerUpdateVersion(target)
         if (res.ok) {
-          toast.success(`Локальный Docker обновлён до ${res.image}`, { id: tid })
+          toast.success(`Локальный Docker обновлён (${res.image})`, { id: tid })
           await onRefreshUpdateStatus(true)
         } else {
           toast.error(res.error || "Ошибка обновления Docker", { id: tid })
@@ -317,9 +362,9 @@ export function SettingsModal({
     const targetClient = updateStatus.recommendedClientVersion || updateStatus.recommendedCommonVersion
     const targetServer = updateStatus.recommendedServerVersion || updateStatus.recommendedCommonVersion
     const serverNeeds =
-      Boolean(targetServer) && formatTwoDigitVersion(targetServer) !== formatTwoDigitVersion(serverVersionDisplay)
+      Boolean(targetServer) && !areVersionsCompatible(serverVersionDisplay, targetServer)
     const clientNeeds =
-      Boolean(targetClient) && formatTwoDigitVersion(targetClient) !== formatTwoDigitVersion(clientVersionDisplay)
+      Boolean(targetClient) && !areVersionsCompatible(clientVersionDisplay, targetClient)
     if (serverNeeds && (isAdmin || isLocalDocker)) {
       await handleUpdateServerVersion(targetServer)
     }
@@ -527,9 +572,30 @@ export function SettingsModal({
   const activePlugin = section.startsWith("plugin:")
     ? plugins.find((p) => p.id === section.slice("plugin:".length)) || null
     : null
-  const serverVersionDisplay = formatTwoDigitVersion(auth.server.version)
-  const clientVersionDisplay = CLIENT_VERSION
-  const versionsCompatible = updateStatus ? updateStatus.compatible : true
+  const serverVersionDisplay = formatTwoDigitVersion(
+    updateStatus?.serverVersion || auth.server.version
+  )
+  const clientVersionDisplay = formatTwoDigitVersion(runtimeClientVersion || CLIENT_VERSION)
+  const versionsCompatible = updateStatus
+    ? updateStatus.compatible
+    : areVersionsCompatible(clientVersionDisplay, serverVersionDisplay)
+
+  const uniqueDesktopVersions = Array.from(
+    new Map(
+      (updateStatus?.availableDesktopVersions || []).map((r) => {
+        const ver = formatTwoDigitVersion(r.version)
+        return [ver, { ...r, version: ver }]
+      })
+    ).values()
+  )
+  const uniqueEngineVersions = Array.from(
+    new Map(
+      (updateStatus?.availableEngineVersions || []).map((r) => {
+        const ver = formatTwoDigitVersion(r.version)
+        return [ver, { ...r, version: ver }]
+      })
+    ).values()
+  )
 
   const ToggleRow = ({
     label,
@@ -1126,15 +1192,23 @@ export function SettingsModal({
                         {!versionsCompatible && (
                           <button
                             type="button"
-                            disabled={updatingClient || updatingServer}
+                            disabled={clientBusy || serverBusy}
                             onClick={handleSyncCommonRelease}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-zinc-950 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-zinc-950 cursor-pointer disabled:opacity-50"
                           >
-                            <ArrowUpCircle className="w-3.5 h-3.5" />
+                            {clientBusy || serverBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <ArrowUpCircle className="w-3.5 h-3.5" />
+                            )}
                             <span>
-                              {updateStatus?.recommendedCommonVersion
-                                ? `Обновить до v${updateStatus.recommendedCommonVersion}`
-                                : `Обновить до v${clientVersionDisplay}`}
+                              {clientBusy
+                                ? `Загрузка клиента${clientUpdateProgress?.percent ? ` ${clientUpdateProgress.percent}%` : "..."}`
+                                : serverBusy
+                                  ? "Обновление Docker..."
+                                  : updateStatus?.recommendedCommonVersion
+                                    ? `Обновить до v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}`
+                                    : `Обновить до v${clientVersionDisplay}`}
                             </span>
                           </button>
                         )}
@@ -1164,34 +1238,97 @@ export function SettingsModal({
                           <label className="text-[11px] text-zinc-400">Выбрать / сменить версию клиента</label>
                           <div className="flex gap-2">
                             <select
+                              disabled={clientBusy}
                               value={selectedClientVer}
                               onChange={(e) => setSelectedClientVer(e.target.value)}
-                              className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono"
+                              className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
                             >
                               <option value="">
-                                Последняя ({updateStatus?.latestDesktop?.version ? `v${updateStatus.latestDesktop.version}` : `v${clientVersionDisplay}`})
+                                Последняя (v{formatTwoDigitVersion(updateStatus?.latestDesktop?.version || clientVersionDisplay)})
                               </option>
-                              {(updateStatus?.availableDesktopVersions || []).map((r) => (
-                                <option key={r.tag} value={r.version}>
-                                  v{r.version} ({r.tag})
+                              {uniqueDesktopVersions.map((r) => (
+                                <option key={r.version} value={r.version}>
+                                  v{r.version}
                                 </option>
                               ))}
                             </select>
                             <button
                               type="button"
-                              disabled={updatingClient}
+                              disabled={clientBusy}
                               onClick={() => handleDownloadClientVersion()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 shrink-0"
                             >
-                              {updatingClient ? (
+                              {clientBusy ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
                                 <Download className="w-3.5 h-3.5" />
                               )}
-                              <span>Скачать</span>
+                              <span>
+                                {clientBusy
+                                  ? clientUpdateProgress?.status === "downloading" &&
+                                    clientUpdateProgress.percent > 0
+                                    ? `${clientUpdateProgress.percent}%`
+                                    : "Установка..."
+                                  : "Установить"}
+                              </span>
                             </button>
                           </div>
                         </div>
+
+                        {clientUpdateProgress && clientUpdateProgress.status !== "idle" && (
+                          <div
+                            className={`rounded-xl border p-2.5 space-y-2 text-[11px] ${
+                              clientUpdateProgress.status === "ready_to_relaunch"
+                                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                                : clientUpdateProgress.status === "error"
+                                  ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
+                                  : clientUpdateProgress.status === "opened_installer"
+                                    ? "border-cyan-500/30 bg-cyan-500/10 text-cyan-200"
+                                    : "border-violet-500/30 bg-violet-500/10 text-violet-100"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate">{clientUpdateProgress.message}</span>
+                              {clientUpdateProgress.status === "downloading" && (
+                                <button
+                                  type="button"
+                                  onClick={() => window.lessgravityDesktop?.updaterCancel?.()}
+                                  className="px-2 py-0.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-[10px] text-zinc-200 cursor-pointer shrink-0"
+                                >
+                                  Отменить
+                                </button>
+                              )}
+                            </div>
+                            {(clientUpdateProgress.status === "checking" ||
+                              clientUpdateProgress.status === "downloading" ||
+                              clientUpdateProgress.status === "installing") && (
+                              <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
+                                <div
+                                  className="h-full bg-violet-400 transition-[width] duration-200"
+                                  style={{
+                                    width: `${Math.max(
+                                      clientUpdateProgress.status === "installing" ? 96 : 6,
+                                      Math.min(100, clientUpdateProgress.percent || 0)
+                                    )}%`,
+                                  }}
+                                />
+                              </div>
+                            )}
+                            {clientReadyToRelaunch && (
+                              <button
+                                type="button"
+                                onClick={() => window.lessgravityDesktop?.updaterRelaunch?.()}
+                                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs cursor-pointer transition"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                <span>
+                                  Перезапустить и применить v
+                                  {formatTwoDigitVersion(clientUpdateProgress.version)}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Server Docker Card */}
@@ -1220,35 +1357,65 @@ export function SettingsModal({
                           <label className="text-[11px] text-zinc-400">Выбрать / сменить версию сервера</label>
                           <div className="flex gap-2">
                             <select
-                              disabled={!isAdmin && !isLocalDocker}
+                              disabled={serverBusy || (!isAdmin && !isLocalDocker)}
                               value={selectedServerVer}
                               onChange={(e) => setSelectedServerVer(e.target.value)}
                               className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
                             >
                               <option value="latest">
-                                Последняя ({updateStatus?.latestEngine?.version ? `v${updateStatus.latestEngine.version}` : `v${serverVersionDisplay}`})
+                                Последняя (v{formatTwoDigitVersion(updateStatus?.latestEngine?.version || serverVersionDisplay)})
                               </option>
-                              {(updateStatus?.availableEngineVersions || []).map((r) => (
-                                <option key={r.tag} value={r.version}>
-                                  v{r.version} ({r.tag})
+                              {uniqueEngineVersions.map((r) => (
+                                <option key={r.version} value={r.version}>
+                                  v{r.version}
                                 </option>
                               ))}
                             </select>
                             <button
                               type="button"
-                              disabled={updatingServer || (!isAdmin && !isLocalDocker)}
+                              disabled={serverBusy || (!isAdmin && !isLocalDocker)}
                               onClick={() => handleUpdateServerVersion()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 shrink-0"
                             >
-                              {updatingServer ? (
+                              {serverBusy ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
                                 <ArrowUpCircle className="w-3.5 h-3.5" />
                               )}
-                              <span>{isLocalDocker ? "Обновить" : "План"}</span>
+                              <span>
+                                {serverBusy
+                                  ? "Обновление..."
+                                  : isLocalDocker
+                                    ? "Обновить"
+                                    : "План"}
+                              </span>
                             </button>
                           </div>
                         </div>
+
+                        {dockerUpdateProgress && dockerUpdateProgress.status !== "idle" && (
+                          <div
+                            className={`rounded-xl border p-2.5 space-y-1 text-[11px] ${
+                              dockerUpdateProgress.status === "done"
+                                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                                : dockerUpdateProgress.status === "error"
+                                  ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
+                                  : "border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-100"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              {serverBusy && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                              <span className="leading-snug">
+                                {dockerUpdateProgress.error || dockerUpdateProgress.message}
+                              </span>
+                            </div>
+                            {dockerUpdateProgress.image && (
+                              <div className="text-[10px] font-mono opacity-75 truncate">
+                                {dockerUpdateProgress.image}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 

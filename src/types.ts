@@ -58,6 +58,8 @@ export interface DesktopBridgeApi {
     logs: string
     error?: string
   }>
+  dockerGetUpdateProgress?: () => Promise<DockerUpdateProgress>
+  onDockerUpdateProgress?: (cb: (progress: DockerUpdateProgress) => void) => () => void
   importerScanAiApps: () => Promise<{
     apps: DiscoveredAiAppSummary[]
     totalSessions: number
@@ -73,13 +75,11 @@ export interface DesktopBridgeApi {
   updaterGetConfig: () => Promise<ClientUpdaterConfig>
   updaterSetConfig: (patch: Partial<ClientUpdaterConfig>) => Promise<ClientUpdaterConfig>
   updaterListReleases: () => Promise<DesktopReleaseInfo[]>
-  updaterDownloadClient: (targetVersion?: string) => Promise<{
-    ok: boolean
-    version: string
-    downloadedPath?: string
-    releaseUrl?: string
-    error?: string
-  }>
+  updaterDownloadClient: (targetVersion?: string) => Promise<ClientUpdateResult>
+  updaterGetProgress?: () => Promise<ClientUpdateProgress>
+  updaterCancel?: () => Promise<boolean>
+  updaterRelaunch?: () => Promise<boolean>
+  onUpdaterProgress?: (cb: (progress: ClientUpdateProgress) => void) => () => void
   pcBridgeGetState: () => Promise<PcBridgeState>
   pcBridgeConfigure: (cfg: { serverUrl: string | null; apiKey: string | null }) => Promise<PcBridgeState>
   pcBridgeSetEnabled: (enabled: boolean) => Promise<PcBridgeState>
@@ -726,6 +726,45 @@ export interface ClientUpdaterConfig {
   clientAutoUpdateEnabled: boolean
   pinnedClientVersion: string
   lastCheckedAt: string | null
+}
+
+export interface ClientUpdateProgress {
+  status:
+    | "idle"
+    | "checking"
+    | "downloading"
+    | "installing"
+    | "ready_to_relaunch"
+    | "opened_installer"
+    | "error"
+  version: string
+  fileName?: string
+  receivedBytes: number
+  totalBytes: number
+  percent: number
+  message: string
+  downloadedPath?: string
+  releaseUrl?: string
+  error?: string
+}
+
+export interface ClientUpdateResult {
+  ok: boolean
+  version: string
+  installedInPlace?: boolean
+  readyToRelaunch?: boolean
+  downloadedPath?: string
+  releaseUrl?: string
+  alreadyRunning?: boolean
+  error?: string
+}
+
+export interface DockerUpdateProgress {
+  status: "idle" | "pulling" | "building" | "recreating" | "waiting_health" | "done" | "error"
+  targetTag: string
+  image: string
+  message: string
+  error?: string
 }
 
 export interface DesktopReleaseInfo {

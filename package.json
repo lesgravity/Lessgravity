@@ -1,6 +1,6 @@
 {
   "name": "lessgravity",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "description": "Lessgravity — Cross-AI Agent Shell, Multi-Subscription Quota Console & Remote Engine Controller",
   "author": {
     "name": "Lessgravity",
@@ -19,10 +19,10 @@
     "build": "npm run build:web && npm run build:electron",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "preview": "vite preview --host 127.0.0.1 --port 5173",
-    "package:mac": "npm run build && electron-builder --mac",
-    "package:mac:app": "npm run build && electron-builder --mac --dir",
-    "package:win": "npm run build && electron-builder --win",
-    "package:linux": "npm run build && electron-builder --linux"
+    "package:mac": "npm run build && node scripts/run-builder.mjs --mac",
+    "package:mac:app": "npm run build && node scripts/run-builder.mjs --mac --dir",
+    "package:win": "npm run build && node scripts/run-builder.mjs --win",
+    "package:linux": "npm run build && node scripts/run-builder.mjs --linux"
   },
   "dependencies": {
     "katex": "^0.19.1",

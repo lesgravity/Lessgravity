@@ -12,20 +12,27 @@ mac:
   icon: build/icon.icns
   category: public.app-category.developer-tools
   identity: null
+  artifactName: Lessgravity-${env.LG_SHORT_VERSION}-${arch}.${ext}
   target:
     - dmg
     - zip
+dmg:
+  artifactName: Lessgravity-${env.LG_SHORT_VERSION}-${arch}.${ext}
 win:
   icon: build/icon.ico
+  artifactName: Lessgravity-${env.LG_SHORT_VERSION}-${arch}.${ext}
   target:
     - portable
 linux:
   icon: build/icon.png
+  artifactName: Lessgravity-${env.LG_SHORT_VERSION}-${arch}.${ext}
   target:
     - AppImage
     - deb
   category: Development
   maintainer: Lessgravity <dev@lessgravity.dev>
+deb:
+  artifactName: lessgravity_${env.LG_SHORT_VERSION}_${arch}.${ext}
 protocols:
   - name: Lessgravity
     schemes:

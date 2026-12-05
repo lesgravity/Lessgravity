@@ -13,6 +13,12 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   dockerLogs: (tail?: number) => ipcRenderer.invoke("docker:logs", tail),
   dockerDeployLogs: () => ipcRenderer.invoke("docker:deploy-logs"),
   dockerUpdateVersion: (targetTag?: string) => ipcRenderer.invoke("docker:update-version", targetTag),
+  dockerGetUpdateProgress: () => ipcRenderer.invoke("docker:get-update-progress"),
+  onDockerUpdateProgress: (cb: (progress: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: unknown) => cb(progress)
+    ipcRenderer.on("docker:update-progress", listener)
+    return () => ipcRenderer.removeListener("docker:update-progress", listener)
+  },
   importerScanAiApps: () => ipcRenderer.invoke("importer:scan"),
   importerReadSessions: (
     targets: Array<{ externalKey: string; sourceApp: string; filePath: string; projectRootPath?: string }>
@@ -25,6 +31,14 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   updaterSetConfig: (patch: Record<string, unknown>) => ipcRenderer.invoke("updater:set-config", patch),
   updaterListReleases: () => ipcRenderer.invoke("updater:list-releases"),
   updaterDownloadClient: (targetVersion?: string) => ipcRenderer.invoke("updater:download-client", targetVersion),
+  updaterGetProgress: () => ipcRenderer.invoke("updater:get-progress"),
+  updaterCancel: () => ipcRenderer.invoke("updater:cancel"),
+  updaterRelaunch: () => ipcRenderer.invoke("updater:relaunch"),
+  onUpdaterProgress: (cb: (progress: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: unknown) => cb(progress)
+    ipcRenderer.on("updater:progress", listener)
+    return () => ipcRenderer.removeListener("updater:progress", listener)
+  },
   pcBridgeGetState: () => ipcRenderer.invoke("pc-bridge:state"),
   pcBridgeConfigure: (cfg: { serverUrl: string | null; apiKey: string | null }) =>
     ipcRenderer.invoke("pc-bridge:configure", cfg),

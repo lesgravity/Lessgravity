@@ -1,10 +1,41 @@
 import { execFile, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { promisify } from "node:util"
 
 const execFileAsync = promisify(execFile)
+
+/**
+ * Ensures Docker Desktop / Colima / OrbStack / Homebrew binary directories are in PATH
+ * even when Electron is launched from macOS Finder/Dock with a stripped environment.
+ */
+function buildDockerEnv(): NodeJS.ProcessEnv {
+  const sep = process.platform === "win32" ? ";" : ":"
+  const extras =
+    process.platform === "win32"
+      ? []
+      : [
+          join(homedir(), ".docker", "bin"),
+          "/usr/local/bin",
+          "/opt/homebrew/bin",
+          "/Applications/Docker.app/Contents/Resources/bin",
+          join(homedir(), ".orbstack", "bin"),
+          join(homedir(), ".rd", "bin"),
+        ]
+  const current = (process.env.PATH || "").split(sep).filter(Boolean)
+  const merged = Array.from(new Set([...extras, ...current])).join(sep)
+  return { ...process.env, PATH: merged }
+}
+
+export interface DockerUpdateProgress {
+  status: "idle" | "pulling" | "building" | "recreating" | "waiting_health" | "done" | "error"
+  targetTag: string
+  image: string
+  message: string
+  error?: string
+}
 
 export interface DockerStatus {
   installed: boolean
@@ -59,6 +90,19 @@ export class DockerDeployManager {
   private readonly composePath: string
   private readonly logs: string[] = []
   private activeContainerName: string = CONTAINER_NAME
+  private readonly updateProgressListeners = new Set<(p: DockerUpdateProgress) => void>()
+  private updateProgress: DockerUpdateProgress = {
+    status: "idle",
+    targetTag: "",
+    image: "",
+    message: "",
+  }
+  private activeUpdatePromise: Promise<{
+    ok: boolean
+    image: string
+    logs: string
+    error?: string
+  }> | null = null
 
   constructor(
     userDataDir: string,
@@ -68,6 +112,29 @@ export class DockerDeployManager {
     this.envPath = join(this.deployDir, ".env")
     this.composePath = join(this.deployDir, "docker-compose.yml")
     mkdirSync(this.deployDir, { recursive: true })
+  }
+
+  onUpdateProgress(listener: (p: DockerUpdateProgress) => void): () => void {
+    this.updateProgressListeners.add(listener)
+    return () => {
+      this.updateProgressListeners.delete(listener)
+    }
+  }
+
+  getUpdateProgress(): DockerUpdateProgress {
+    return { ...this.updateProgress }
+  }
+
+  private setUpdateProgress(next: Partial<DockerUpdateProgress>): void {
+    this.updateProgress = { ...this.updateProgress, ...next }
+    const snapshot = { ...this.updateProgress }
+    for (const fn of Array.from(this.updateProgressListeners)) {
+      try {
+        fn(snapshot)
+      } catch {
+        // isolate subscriber errors
+      }
+    }
   }
 
   private pushLog(line: string): void {
@@ -123,10 +190,15 @@ export class DockerDeployManager {
     image: string
     port: number
     buildContext?: string
+    reuseExternalDataVolume?: boolean
   }): void {
     const serviceBlock = options.buildContext
       ? `    build:\n      context: ${JSON.stringify(options.buildContext)}\n      dockerfile: Dockerfile\n    image: ${options.image}`
       : `    image: ${options.image}`
+
+    const dataVolBlock = options.reuseExternalDataVolume
+      ? `  lessgravity_data:\n    external: true\n    name: lessgravity_data`
+      : `  lessgravity_data:`
 
     const yaml = `services:
   postgres:
@@ -169,10 +241,22 @@ ${serviceBlock}
 
 volumes:
   lessgravity_pgdata:
-  lessgravity_data:
+${dataVolBlock}
   lessgravity_workspaces:
 `
     writeFileSync(this.composePath, yaml, "utf8")
+  }
+
+  private async hasDockerVolume(name: string): Promise<boolean> {
+    try {
+      await execFileAsync("docker", ["volume", "inspect", name], {
+        timeout: 5000,
+        env: buildDockerEnv(),
+      })
+      return true
+    } catch {
+      return false
+    }
   }
 
   private async detectActiveContainer(): Promise<{ name: string; status: string; running: boolean }> {
@@ -182,7 +266,7 @@ volumes:
         const { stdout } = await execFileAsync(
           "docker",
           ["inspect", "--format", "{{.State.Status}}", candidate],
-          { timeout: 5000 }
+          { timeout: 5000, env: buildDockerEnv() }
         )
         const st = stdout.trim()
         if (st === "running") {
@@ -223,8 +307,9 @@ volumes:
       detectedLocalDir,
     }
 
+    const env = buildDockerEnv()
     try {
-      const { stdout } = await execFileAsync("docker", ["--version"], { timeout: 5000 })
+      const { stdout } = await execFileAsync("docker", ["--version"], { timeout: 5000, env })
       base.installed = true
       base.version = stdout.trim()
     } catch {
@@ -233,7 +318,7 @@ volumes:
     }
 
     try {
-      await execFileAsync("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 5000 })
+      await execFileAsync("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 5000, env })
       base.daemonRunning = true
     } catch {
       base.error = "Docker is installed, but the Docker daemon is not running."
@@ -241,7 +326,7 @@ volumes:
     }
 
     try {
-      await execFileAsync("docker", ["compose", "version"], { timeout: 5000 })
+      await execFileAsync("docker", ["compose", "version"], { timeout: 5000, env })
       base.composeAvailable = true
     } catch {
       base.composeAvailable = false
@@ -260,7 +345,7 @@ volumes:
       const { stdout } = await execFileAsync(
         "docker",
         ["images", "--format", "{{.ID}}\t{{.Repository}}\t{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}"],
-        { timeout: 6000 }
+        { timeout: 6000, env: buildDockerEnv() }
       )
       const list: LocalDockerImageInfo[] = []
       const seen = new Set<string>()
@@ -307,7 +392,7 @@ volumes:
   private runStreaming(cmd: string, args: string[], cwd: string): Promise<{ code: number; output: string }> {
     return new Promise((resolvePromise) => {
       const chunks: string[] = []
-      const child = spawn(cmd, args, { cwd, env: process.env })
+      const child = spawn(cmd, args, { cwd, env: buildDockerEnv() })
       child.stdout.on("data", (d: Buffer) => {
         const text = d.toString("utf8")
         chunks.push(text)
@@ -546,41 +631,138 @@ volumes:
     logs: string
     error?: string
   }> {
+    if (this.activeUpdatePromise) {
+      return await this.activeUpdatePromise
+    }
+
     const cleanTag = String(targetTag || "latest").trim().replace(/^v/i, "") || "latest"
     const image = `ghcr.io/lesgravity/lessgravity-engine:${cleanTag}`
-    const { port } = this.ensureEnvFile(this.readLocalPort())
-    const url = `http://127.0.0.1:${port}`
-    this.pushLog(`Updating local Lessgravity Engine Docker image to ${image}...`)
-    this.writeComposeFile({ image, port })
-    const pullRes = await this.runStreaming("docker", ["pull", image], this.deployDir)
-    if (pullRes.code !== 0) {
-      return {
-        ok: false,
-        image,
-        logs: this.logs.join("\n"),
-        error: `Не удалось загрузить образ ${image}`,
+
+    const run = async () => {
+      try {
+        const status = await this.getStatus()
+        if (!status.installed || !status.daemonRunning) {
+          const errMsg = status.error || "Docker Desktop не запущен"
+          this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
+          return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
+        }
+
+        const { port } = this.ensureEnvFile(this.readLocalPort())
+        const url = `http://127.0.0.1:${port}`
+        const reuseExternalDataVolume = await this.hasDockerVolume("lessgravity_data")
+        const detectedLocalEngine =
+          this.localRepoHint && existsSync(join(this.localRepoHint, "Dockerfile"))
+            ? resolve(this.localRepoHint)
+            : null
+
+        this.setUpdateProgress({
+          status: "pulling",
+          targetTag: cleanTag,
+          image,
+          message: `Загрузка образа ${image}...`,
+          error: undefined,
+        })
+        this.pushLog(`Updating local Lessgravity Engine Docker image to ${image}...`)
+        this.writeComposeFile({ image, port, reuseExternalDataVolume })
+
+        const pullRes = await this.runStreaming("docker", ["pull", image], this.deployDir)
+        let builtLocally = false
+
+        if (pullRes.code !== 0) {
+          const pullErr = pullRes.output || ""
+          const isAuthDenied = /denied|unauthorized|403|forbidden|not found/i.test(pullErr)
+
+          // Fallback: if local lessgravity-engine source repo is available, build fresh image locally!
+          if (detectedLocalEngine) {
+            this.setUpdateProgress({
+              status: "building",
+              targetTag: cleanTag,
+              image,
+              message: `GHCR недоступен — собираю локальный образ из ${detectedLocalEngine}...`,
+            })
+            this.pushLog(`docker pull failed (${pullErr.slice(0, 200)}); building locally from ${detectedLocalEngine}`)
+            this.writeComposeFile({
+              image,
+              port,
+              buildContext: detectedLocalEngine,
+              reuseExternalDataVolume,
+            })
+            const buildRes = await this.runStreaming("docker", ["compose", "build"], this.deployDir)
+            if (buildRes.code !== 0) {
+              const errMsg = `Не удалось собрать образ из ${detectedLocalEngine}`
+              this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
+              return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
+            }
+            builtLocally = true
+          } else {
+            const errMsg = isAuthDenied
+              ? `Нет доступа к ${image} в GHCR (пакет приватный — откройте видимость Public в настройках GitHub Packages или выполните docker login ghcr.io)`
+              : `Не удалось загрузить образ ${image}: ${pullErr.trim().split(/\r?\n/).pop() || "ошибка docker pull"}`
+            this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
+            return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
+          }
+        }
+
+        // Stop legacy standalone `lessgravity-engine` container if it holds the same port (preserves lessgravity_data volume!)
+        try {
+          const { stdout } = await execFileAsync(
+            "docker",
+            ["inspect", "--format", "{{.State.Running}}", "lessgravity-engine"],
+            { timeout: 4000, env: buildDockerEnv() }
+          )
+          if (stdout.trim() === "true") {
+            this.pushLog("Stopping legacy container 'lessgravity-engine' before starting updated stack...")
+            await this.runStreaming("docker", ["stop", "lessgravity-engine"], this.deployDir)
+          }
+        } catch {
+          // no legacy container running
+        }
+
+        this.setUpdateProgress({
+          status: "recreating",
+          targetTag: cleanTag,
+          image,
+          message: builtLocally ? "Запуск собранного контейнера..." : "Перезапуск контейнера с новой версией...",
+        })
+
+        const upRes = await this.runStreaming(
+          "docker",
+          ["compose", "up", "-d", "--force-recreate"],
+          this.deployDir
+        )
+        if (upRes.code !== 0) {
+          const errMsg = `Не удалось пересоздать контейнер: ${upRes.output.trim().split(/\r?\n/).pop() || "docker compose error"}`
+          this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
+          return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
+        }
+
+        this.setUpdateProgress({
+          status: "waiting_health",
+          targetTag: cleanTag,
+          image,
+          message: "Ожидание запуска Lessgravity Engine и PostgreSQL...",
+        })
+        const healthy = await this.waitForHealth(url, 60_000)
+        if (!healthy) {
+          const errMsg = "Контейнер запущен, но /health не ответил за 60 сек."
+          this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
+          return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
+        }
+
+        this.setUpdateProgress({
+          status: "done",
+          targetTag: cleanTag,
+          image,
+          message: `Сервер обновлён до ${image}`,
+        })
+        return { ok: true, image, logs: this.logs.join("\n") }
+      } finally {
+        this.activeUpdatePromise = null
       }
     }
-    const upRes = await this.runStreaming(
-      "docker",
-      ["compose", "up", "-d", "--force-recreate"],
-      this.deployDir
-    )
-    if (upRes.code !== 0) {
-      return {
-        ok: false,
-        image,
-        logs: this.logs.join("\n"),
-        error: "Не удалось пересоздать контейнер (docker compose up -d --force-recreate)",
-      }
-    }
-    const healthy = await this.waitForHealth(url, 60_000)
-    return {
-      ok: healthy,
-      image,
-      logs: this.logs.join("\n"),
-      ...(healthy ? {} : { error: "Контейнер запущен, но /health не ответил за 60 сек." }),
-    }
+
+    this.activeUpdatePromise = run()
+    return await this.activeUpdatePromise
   }
 
   async controlContainer(action: "start" | "stop" | "restart"): Promise<{ ok: boolean; output: string }> {
@@ -595,7 +777,7 @@ volumes:
       const { stdout, stderr } = await execFileAsync(
         "docker",
         ["logs", "--tail", String(tail), detected.name],
-        { timeout: 5000 }
+        { timeout: 5000, env: buildDockerEnv() }
       )
       return `${stdout}\n${stderr}`.trim()
     } catch (err) {

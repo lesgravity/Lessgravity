@@ -1,8 +1,20 @@
 import { app, shell } from "electron"
-import { createWriteStream, existsSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { pipeline } from "node:stream/promises"
-import { Readable } from "node:stream"
+import { execFile, spawn } from "node:child_process"
+import {
+  chmodSync,
+  createWriteStream,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
 
 export interface ClientUpdaterConfig {
   clientAutoUpdateEnabled: boolean
@@ -19,9 +31,42 @@ export interface DesktopReleaseInfo {
   url: string
   notes: string
   platformAsset?: { name: string; downloadUrl: string; size: number } | null
+  macZipAsset?: { name: string; downloadUrl: string; size: number } | null
+}
+
+export interface ClientUpdateProgress {
+  status:
+    | "idle"
+    | "checking"
+    | "downloading"
+    | "installing"
+    | "ready_to_relaunch"
+    | "opened_installer"
+    | "error"
+  version: string
+  fileName?: string
+  receivedBytes: number
+  totalBytes: number
+  percent: number
+  message: string
+  downloadedPath?: string
+  releaseUrl?: string
+  error?: string
+}
+
+export interface ClientUpdateResult {
+  ok: boolean
+  version: string
+  installedInPlace?: boolean
+  readyToRelaunch?: boolean
+  downloadedPath?: string
+  releaseUrl?: string
+  alreadyRunning?: boolean
+  error?: string
 }
 
 const DESKTOP_REPO = "lesgravity/Lessgravity"
+const STALL_TIMEOUT_MS = 60_000
 
 function parseTwoDigit(raw: string): { major: number; minor: number; display: string } {
   const cleaned = String(raw || "0.0").trim().replace(/^v/i, "")
@@ -31,24 +76,49 @@ function parseTwoDigit(raw: string): { major: number; minor: number; display: st
   return { major, minor, display: `${major}.${minor}` }
 }
 
-function pickPlatformAsset(
+function normalizeAssets(
   assets: Array<{ name?: string; browser_download_url?: string; size?: number }>
-): { name: string; downloadUrl: string; size: number } | null {
-  const list = assets
+): Array<{ name: string; downloadUrl: string; size: number }> {
+  return assets
     .filter((a) => a.name && a.browser_download_url)
     .map((a) => ({
       name: String(a.name),
       downloadUrl: String(a.browser_download_url),
       size: Number(a.size || 0),
     }))
+}
+
+function pickMacZipAsset(
+  assets: Array<{ name?: string; browser_download_url?: string; size?: number }>
+): { name: string; downloadUrl: string; size: number } | null {
+  if (process.platform !== "darwin") return null
+  const list = normalizeAssets(assets).filter((a) => a.name.endsWith(".zip"))
+  if (list.length === 0) return null
+  if (process.arch === "arm64") {
+    return list.find((a) => a.name.includes("arm64")) || list[0] || null
+  }
+  return list.find((a) => a.name.includes("x64") || !a.name.includes("arm64")) || list[0] || null
+}
+
+function pickPlatformAsset(
+  assets: Array<{ name?: string; browser_download_url?: string; size?: number }>
+): { name: string; downloadUrl: string; size: number } | null {
+  const list = normalizeAssets(assets)
   if (list.length === 0) return null
 
   const plat = process.platform
   const arch = process.arch
 
   if (plat === "darwin") {
+    if (arch === "arm64") {
+      return (
+        list.find((a) => a.name.endsWith(".dmg") && a.name.includes("arm64")) ||
+        list.find((a) => a.name.endsWith(".dmg")) ||
+        null
+      )
+    }
     return (
-      list.find((a) => a.name.endsWith(".dmg") && a.name.includes(arch === "arm64" ? "arm64" : "x64")) ||
+      list.find((a) => a.name.endsWith(".dmg") && !a.name.includes("arm64")) ||
       list.find((a) => a.name.endsWith(".dmg")) ||
       null
     )
@@ -63,11 +133,67 @@ function pickPlatformAsset(
   )
 }
 
+/**
+ * Resolves the current macOS `.app` bundle path if running as a packaged app
+ * (e.g. `/Applications/Lessgravity.app` or `.../release/mac-arm64/Lessgravity.app`).
+ */
+function detectCurrentMacAppBundle(): string | null {
+  if (process.platform !== "darwin" || !app.isPackaged) return null
+  const execPath = resolve(process.execPath)
+  const marker = ".app/Contents/MacOS/"
+  const idx = execPath.indexOf(marker)
+  if (idx <= 0) return null
+  const bundlePath = execPath.slice(0, idx + 4)
+  if (bundlePath.includes("/Volumes/")) return null // running directly from mounted read-only DMG
+  return existsSync(bundlePath) ? bundlePath : null
+}
+
+function formatMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
+}
+
 export class DesktopUpdater {
   private readonly cfgPath: string
+  private readonly progressListeners = new Set<(p: ClientUpdateProgress) => void>()
+  private progress: ClientUpdateProgress = {
+    status: "idle",
+    version: "",
+    receivedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    message: "",
+  }
+  private activeDownload: {
+    version: string
+    controller: AbortController
+    promise: Promise<ClientUpdateResult>
+  } | null = null
 
   constructor(userDataDir: string) {
     this.cfgPath = join(userDataDir, "updater-config.json")
+  }
+
+  onProgress(listener: (p: ClientUpdateProgress) => void): () => void {
+    this.progressListeners.add(listener)
+    return () => {
+      this.progressListeners.delete(listener)
+    }
+  }
+
+  getProgress(): ClientUpdateProgress {
+    return { ...this.progress }
+  }
+
+  private setProgress(next: Partial<ClientUpdateProgress>): void {
+    this.progress = { ...this.progress, ...next }
+    const snapshot = { ...this.progress }
+    for (const fn of Array.from(this.progressListeners)) {
+      try {
+        fn(snapshot)
+      } catch {
+        // isolate subscriber errors
+      }
+    }
   }
 
   getClientVersion(): string {
@@ -113,10 +239,10 @@ export class DesktopUpdater {
         Accept: "application/vnd.github+json",
         "User-Agent": `Lessgravity-Desktop/${this.getClientVersion()}`,
       },
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(15_000),
     })
     if (!res.ok) {
-      throw new Error(`GitHub Releases API returned HTTP ${res.status}`)
+      throw new Error(`GitHub Releases API вернул HTTP ${res.status}`)
     }
     const items = (await res.json()) as Array<{
       tag_name?: string
@@ -142,72 +268,391 @@ export class DesktopUpdater {
         url: r.html_url || `https://github.com/${DESKTOP_REPO}/releases/tag/${r.tag_name}`,
         notes: (r.body || "").slice(0, 1200),
         platformAsset: pickPlatformAsset(r.assets || []),
+        macZipAsset: pickMacZipAsset(r.assets || []),
       })
     }
     this.saveConfig({ lastCheckedAt: new Date().toISOString() })
     return out.sort((a, b) => (b.major - a.major) || (b.minor - a.minor))
   }
 
-  /**
-   * Downloads the platform installer for `targetVersion` (e.g. "2.1" or "latest") to the user's
-   * Downloads folder and opens it directly, or falls back to opening the GitHub Release page.
-   */
-  async downloadAndOpenRelease(targetVersion?: string): Promise<{
-    ok: boolean
-    version: string
-    downloadedPath?: string
-    releaseUrl?: string
-    error?: string
-  }> {
-    try {
-      const releases = await this.listReleases()
-      const cleanTarget = targetVersion ? parseTwoDigit(targetVersion).display : ""
-      const chosen = cleanTarget
-        ? releases.find((r) => r.version === cleanTarget) || releases.find((r) => r.major === parseTwoDigit(cleanTarget).major)
-        : releases[0]
+  cancelActiveDownload(): boolean {
+    if (!this.activeDownload) return false
+    this.activeDownload.controller.abort(new Error("Загрузка отменена пользователем"))
+    return true
+  }
 
-      if (!chosen) {
-        const fallbackUrl = `https://github.com/${DESKTOP_REPO}/releases`
-        await shell.openExternal(fallbackUrl)
-        return {
-          ok: true,
-          version: cleanTarget || this.getClientVersion(),
-          releaseUrl: fallbackUrl,
-        }
-      }
-
-      if (!chosen.platformAsset?.downloadUrl) {
-        await shell.openExternal(chosen.url)
-        return { ok: true, version: chosen.version, releaseUrl: chosen.url }
-      }
-
-      const downloadsDir = app.getPath("downloads")
-      const destPath = join(downloadsDir, chosen.platformAsset.name)
-      const dlRes = await fetch(chosen.platformAsset.downloadUrl, {
-        headers: { "User-Agent": `Lessgravity-Desktop/${this.getClientVersion()}` },
-        redirect: "follow",
-        signal: AbortSignal.timeout(180_000),
-      })
-      if (!dlRes.ok || !dlRes.body) {
-        await shell.openExternal(chosen.url)
-        return { ok: true, version: chosen.version, releaseUrl: chosen.url }
-      }
-
-      const readable = Readable.fromWeb(dlRes.body as unknown as import("node:stream/web").ReadableStream)
-      await pipeline(readable, createWriteStream(destPath))
-      await shell.openPath(destPath)
-      return {
-        ok: true,
-        version: chosen.version,
-        downloadedPath: destPath,
-        releaseUrl: chosen.url,
-      }
-    } catch (err) {
-      return {
-        ok: false,
-        version: targetVersion || this.getClientVersion(),
-        error: err instanceof Error ? err.message : String(err),
+  relaunchApp(): void {
+    const macBundle = detectCurrentMacAppBundle()
+    if (macBundle) {
+      try {
+        const child = spawn(
+          "/bin/sh",
+          ["-c", 'sleep 0.35; open -n "$1"', "_", macBundle],
+          { detached: true, stdio: "ignore" }
+        )
+        child.unref()
+        app.exit(0)
+        return
+      } catch {
+        // fallback to Electron relaunch below
       }
     }
+    app.relaunch({ execPath: process.execPath })
+    app.exit(0)
+  }
+
+  /**
+   * Streams a URL to `destPath` via an atomic `.part` file with live progress reporting
+   * and an idle stall timeout (resets on every received chunk, never aborts active slow downloads).
+   */
+  private async downloadFileWithProgress(
+    url: string,
+    destPath: string,
+    version: string,
+    fileName: string,
+    expectedSize: number,
+    controller: AbortController
+  ): Promise<string> {
+    const partPath = `${destPath}.part`
+    try {
+      rmSync(partPath, { force: true })
+    } catch {
+      // ignore
+    }
+
+    let stallTimer: ReturnType<typeof setTimeout> | null = null
+    const resetStall = () => {
+      if (stallTimer) clearTimeout(stallTimer)
+      stallTimer = setTimeout(() => {
+        controller.abort(new Error("Нет ответа от GitHub более 60 сек. Проверьте интернет или прокси."))
+      }, STALL_TIMEOUT_MS)
+    }
+    resetStall()
+
+    try {
+      const res = await fetch(url, {
+        headers: { "User-Agent": `Lessgravity-Desktop/${this.getClientVersion()}` },
+        redirect: "follow",
+        signal: controller.signal,
+      })
+      if (!res.ok || !res.body) {
+        throw new Error(`Не удалось скачать файл релиза (HTTP ${res.status})`)
+      }
+
+      const contentLen = Number(res.headers.get("content-length") || 0) || expectedSize || 0
+      let received = 0
+      let lastEmitAt = 0
+
+      const writer = createWriteStream(partPath)
+      const reader = res.body.getReader()
+
+      await new Promise<void>((resolveStream, rejectStream) => {
+        writer.on("error", rejectStream)
+        const pump = async () => {
+          try {
+            while (true) {
+              const { done, value } = await reader.read()
+              if (done) break
+              resetStall()
+              if (value) {
+                received += value.byteLength
+                if (!writer.write(Buffer.from(value))) {
+                  await new Promise<void>((r) => writer.once("drain", r))
+                }
+                const now = Date.now()
+                if (now - lastEmitAt >= 180 || (contentLen > 0 && received >= contentLen)) {
+                  lastEmitAt = now
+                  const pct = contentLen > 0 ? Math.min(100, Math.round((received / contentLen) * 100)) : 0
+                  this.setProgress({
+                    status: "downloading",
+                    version,
+                    fileName,
+                    receivedBytes: received,
+                    totalBytes: contentLen,
+                    percent: pct,
+                    message:
+                      contentLen > 0
+                        ? `Загрузка v${version}: ${pct}% (${formatMb(received)} / ${formatMb(contentLen)})`
+                        : `Загрузка v${version}: ${formatMb(received)}`,
+                  })
+                }
+              }
+            }
+            writer.end(() => resolveStream())
+          } catch (err) {
+            writer.destroy()
+            rejectStream(err)
+          }
+        }
+        pump()
+      })
+
+      renameSync(partPath, destPath)
+      return destPath
+    } catch (err) {
+      try {
+        rmSync(partPath, { force: true })
+      } catch {
+        // ignore
+      }
+      throw err
+    } finally {
+      if (stallTimer) clearTimeout(stallTimer)
+    }
+  }
+
+  /**
+   * Atomically replaces the currently running macOS `.app` bundle from a downloaded `.zip`.
+   */
+  private async installMacZipInPlace(zipPath: string, currentAppBundle: string, version: string): Promise<void> {
+    this.setProgress({
+      status: "installing",
+      version,
+      percent: 100,
+      message: `Распаковка и установка v${version}...`,
+    })
+    const stageDir = mkdtempSync(join(tmpdir(), "lg-update-mac-"))
+    const backupPath = `${currentAppBundle}.prev-backup`
+    try {
+      await execFileAsync("/usr/bin/ditto", ["-xk", zipPath, stageDir], { timeout: 120_000 })
+      const extractedApp = join(stageDir, "Lessgravity.app")
+      if (!existsSync(join(extractedApp, "Contents", "MacOS", "Lessgravity"))) {
+        throw new Error("Архив обновления не содержит Lessgravity.app")
+      }
+      // Clean any stale backup first
+      if (existsSync(backupPath)) {
+        rmSync(backupPath, { recursive: true, force: true })
+      }
+      // Atomic swap on the same parent directory when possible, or ditto copy
+      const targetParent = dirname(currentAppBundle)
+      const tempSibling = join(targetParent, `.Lessgravity-update-${Date.now()}.app`)
+      await execFileAsync("/usr/bin/ditto", [extractedApp, tempSibling], { timeout: 120_000 })
+      try {
+        renameSync(currentAppBundle, backupPath)
+        renameSync(tempSibling, currentAppBundle)
+      } catch (swapErr) {
+        // Roll back cleanly if rename failed
+        if (existsSync(backupPath) && !existsSync(currentAppBundle)) {
+          try {
+            renameSync(backupPath, currentAppBundle)
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          rmSync(tempSibling, { recursive: true, force: true })
+        } catch {
+          // ignore
+        }
+        throw swapErr
+      }
+      try {
+        rmSync(backupPath, { recursive: true, force: true })
+      } catch {
+        // non-fatal
+      }
+      try {
+        await execFileAsync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", currentAppBundle], {
+          timeout: 15_000,
+        })
+      } catch {
+        // non-fatal
+      }
+    } finally {
+      try {
+        rmSync(stageDir, { recursive: true, force: true })
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Downloads and installs (or opens installer for) `targetVersion` from GitHub Releases.
+   * Deduplicated: calling while an update is already downloading joins the active task.
+   */
+  async downloadAndOpenRelease(targetVersion?: string): Promise<ClientUpdateResult> {
+    if (this.activeDownload) {
+      return await this.activeDownload.promise
+    }
+
+    const controller = new AbortController()
+    const run = async (): Promise<ClientUpdateResult> => {
+      try {
+        this.setProgress({
+          status: "checking",
+          version: targetVersion ? parseTwoDigit(targetVersion).display : "",
+          receivedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          message: "Поиск релиза на GitHub...",
+          error: undefined,
+        })
+
+        const releases = await this.listReleases()
+        const cleanTarget = targetVersion ? parseTwoDigit(targetVersion).display : ""
+        const chosen = cleanTarget
+          ? releases.find((r) => r.version === cleanTarget) ||
+            releases.find((r) => r.major === parseTwoDigit(cleanTarget).major)
+          : releases[0]
+
+        if (!chosen) {
+          const fallbackUrl = `https://github.com/${DESKTOP_REPO}/releases`
+          await shell.openExternal(fallbackUrl)
+          this.setProgress({
+            status: "opened_installer",
+            version: cleanTarget || this.getClientVersion(),
+            percent: 100,
+            message: "Открыта страница релизов GitHub",
+            releaseUrl: fallbackUrl,
+          })
+          return {
+            ok: true,
+            version: cleanTarget || this.getClientVersion(),
+            releaseUrl: fallbackUrl,
+          }
+        }
+
+        // 1. macOS in-place auto-install directly onto the currently running `.app` via .zip asset!
+        const macBundle = detectCurrentMacAppBundle()
+        if (macBundle && chosen.macZipAsset?.downloadUrl) {
+          const tmpZip = join(tmpdir(), chosen.macZipAsset.name)
+          try {
+            await this.downloadFileWithProgress(
+              chosen.macZipAsset.downloadUrl,
+              tmpZip,
+              chosen.version,
+              chosen.macZipAsset.name,
+              chosen.macZipAsset.size,
+              controller
+            )
+            await this.installMacZipInPlace(tmpZip, macBundle, chosen.version)
+            try {
+              rmSync(tmpZip, { force: true })
+            } catch {
+              // ignore
+            }
+            this.setProgress({
+              status: "ready_to_relaunch",
+              version: chosen.version,
+              percent: 100,
+              message: `Версия v${chosen.version} установлена! Перезапустите приложение.`,
+              downloadedPath: macBundle,
+              releaseUrl: chosen.url,
+            })
+            return {
+              ok: true,
+              version: chosen.version,
+              installedInPlace: true,
+              readyToRelaunch: true,
+              downloadedPath: macBundle,
+              releaseUrl: chosen.url,
+            }
+          } catch (inPlaceErr) {
+            if (controller.signal.aborted) throw inPlaceErr
+            // Fall through to DMG download if in-place replace had permission errors
+          }
+        }
+
+        // 2. Linux AppImage in-place replace
+        const appImagePath = process.platform === "linux" ? process.env.APPIMAGE : undefined
+        if (
+          appImagePath &&
+          existsSync(appImagePath) &&
+          chosen.platformAsset?.name.endsWith(".AppImage") &&
+          chosen.platformAsset.downloadUrl
+        ) {
+          const nextPath = `${appImagePath}.new`
+          await this.downloadFileWithProgress(
+            chosen.platformAsset.downloadUrl,
+            nextPath,
+            chosen.version,
+            chosen.platformAsset.name,
+            chosen.platformAsset.size,
+            controller
+          )
+          chmodSync(nextPath, 0o755)
+          renameSync(nextPath, appImagePath)
+          this.setProgress({
+            status: "ready_to_relaunch",
+            version: chosen.version,
+            percent: 100,
+            message: `Версия v${chosen.version} установлена! Перезапустите приложение.`,
+            downloadedPath: appImagePath,
+            releaseUrl: chosen.url,
+          })
+          return {
+            ok: true,
+            version: chosen.version,
+            installedInPlace: true,
+            readyToRelaunch: true,
+            downloadedPath: appImagePath,
+            releaseUrl: chosen.url,
+          }
+        }
+
+        // 3. Fallback: download platform installer (.dmg / .exe / .deb) and open it
+        if (!chosen.platformAsset?.downloadUrl) {
+          await shell.openExternal(chosen.url)
+          this.setProgress({
+            status: "opened_installer",
+            version: chosen.version,
+            percent: 100,
+            message: `Открыта страница релиза v${chosen.version}`,
+            releaseUrl: chosen.url,
+          })
+          return { ok: true, version: chosen.version, releaseUrl: chosen.url }
+        }
+
+        const downloadsDir = app.getPath("downloads")
+        const destPath = join(downloadsDir, chosen.platformAsset.name)
+        await this.downloadFileWithProgress(
+          chosen.platformAsset.downloadUrl,
+          destPath,
+          chosen.version,
+          chosen.platformAsset.name,
+          chosen.platformAsset.size,
+          controller
+        )
+        await shell.openPath(destPath)
+        this.setProgress({
+          status: "opened_installer",
+          version: chosen.version,
+          percent: 100,
+          message: `Установщик v${chosen.version} скачан и открыт (${chosen.platformAsset.name})`,
+          downloadedPath: destPath,
+          releaseUrl: chosen.url,
+        })
+        return {
+          ok: true,
+          version: chosen.version,
+          downloadedPath: destPath,
+          releaseUrl: chosen.url,
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        this.setProgress({
+          status: "error",
+          version: targetVersion ? parseTwoDigit(targetVersion).display : this.getClientVersion(),
+          message: msg,
+          error: msg,
+        })
+        return {
+          ok: false,
+          version: targetVersion ? parseTwoDigit(targetVersion).display : this.getClientVersion(),
+          error: msg,
+        }
+      } finally {
+        this.activeDownload = null
+      }
+    }
+
+    const promise = run()
+    this.activeDownload = {
+      version: targetVersion ? parseTwoDigit(targetVersion).display : "",
+      controller,
+      promise,
+    }
+    return await promise
   }
 }

@@ -145,11 +145,17 @@ app.whenReady().then(() => {
   const userData = app.getPath("userData")
   profilesPath = join(userData, "server-profiles.json")
 
-  const siblingEngine = resolve(process.cwd(), "../lessgravity-engine")
-  dockerManager = new DockerDeployManager(
-    userData,
-    existsSync(siblingEngine) ? siblingEngine : undefined
-  )
+  const siblingCandidates = [
+    resolve(process.cwd(), "../lessgravity-engine"),
+    resolve(app.getAppPath(), "../../../lessgravity-engine"),
+  ]
+  const siblingEngine = siblingCandidates.find((p) => existsSync(join(p, "Dockerfile")))
+  dockerManager = new DockerDeployManager(userData, siblingEngine)
+  dockerManager.onUpdateProgress((progress) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("docker:update-progress", progress)
+    }
+  })
 
   pcBridge = new PcBridgeClient(userData, (state) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -157,6 +163,11 @@ app.whenReady().then(() => {
     }
   })
   desktopUpdater = new DesktopUpdater(userData)
+  desktopUpdater.onProgress((progress) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("updater:progress", progress)
+    }
+  })
 
   ipcMain.handle("desktop:info", () => ({
     isElectron: true,
@@ -187,6 +198,7 @@ app.whenReady().then(() => {
   ipcMain.handle("docker:update-version", (_e, targetTag?: string) =>
     dockerManager.updateLocalDockerVersion(targetTag)
   )
+  ipcMain.handle("docker:get-update-progress", () => dockerManager.getUpdateProgress())
 
   // PC AI App Session & Project Importer + Local Claude Plugin Scanner
   ipcMain.handle("importer:scan", () => scanAllInstalledAiApps())
@@ -227,6 +239,12 @@ app.whenReady().then(() => {
   ipcMain.handle("updater:download-client", (_e, targetVersion?: string) =>
     desktopUpdater.downloadAndOpenRelease(targetVersion)
   )
+  ipcMain.handle("updater:get-progress", () => desktopUpdater.getProgress())
+  ipcMain.handle("updater:cancel", () => desktopUpdater.cancelActiveDownload())
+  ipcMain.handle("updater:relaunch", () => {
+    desktopUpdater.relaunchApp()
+    return true
+  })
 
   ipcMain.handle("pc-bridge:state", () => pcBridge.getState())
   ipcMain.handle("pc-bridge:configure", (_e, cfg: { serverUrl: string | null; apiKey: string | null }) => {

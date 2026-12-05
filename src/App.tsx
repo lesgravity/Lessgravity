@@ -48,7 +48,9 @@ import { SettingsModal, type SettingsSectionId } from "./components/SettingsModa
 import { WorkspaceView } from "./components/WorkspaceView"
 import type {
   AuthMeResponse,
+  ClientUpdateProgress,
   DesktopReleaseInfo,
+  DockerUpdateProgress,
   NavTab,
   PcBridgeState,
   ServerProfile,
@@ -137,6 +139,11 @@ export function App() {
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusResponse | null>(null)
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false)
   const [syncingMismatch, setSyncingMismatch] = useState(false)
+  const [runtimeClientVersion, setRuntimeClientVersion] = useState<string>(() =>
+    formatTwoDigitVersion(CLIENT_VERSION)
+  )
+  const [clientUpdateProgress, setClientUpdateProgress] = useState<ClientUpdateProgress | null>(null)
+  const [dockerUpdateProgress, setDockerUpdateProgress] = useState<DockerUpdateProgress | null>(null)
   const autoUpdateTriggeredRef = useRef<string | null>(null)
   const [notificationHistory, setNotificationHistory] = useState<NotificationHistoryItem[]>([])
 
@@ -266,8 +273,36 @@ export function App() {
 
   useEffect(() => {
     if (!window.lessgravityDesktop) return
+    window.lessgravityDesktop
+      .getInfo()
+      .then((info) => {
+        if (info?.appVersion) {
+          const parsed = parseTwoDigitVersion(info.appVersion)
+          if (parsed.major > 0) setRuntimeClientVersion(parsed.display)
+        }
+      })
+      .catch(() => {})
     window.lessgravityDesktop.pcBridgeGetState().then(setPcBridgeState).catch(() => {})
-    return window.lessgravityDesktop.onPcBridgeState((st) => setPcBridgeState(st))
+    const unsubBridge = window.lessgravityDesktop.onPcBridgeState((st) => setPcBridgeState(st))
+
+    window.lessgravityDesktop.updaterGetProgress?.().then(setClientUpdateProgress).catch(() => {})
+    const unsubUpd = window.lessgravityDesktop.onUpdaterProgress?.((p) => {
+      setClientUpdateProgress(p)
+    })
+
+    window.lessgravityDesktop
+      .dockerGetUpdateProgress?.()
+      .then(setDockerUpdateProgress)
+      .catch(() => {})
+    const unsubDockerUpd = window.lessgravityDesktop.onDockerUpdateProgress?.((p) => {
+      setDockerUpdateProgress(p)
+    })
+
+    return () => {
+      unsubBridge()
+      unsubUpd?.()
+      unsubDockerUpd?.()
+    }
   }, [])
 
   // Global unhandled async error net — ensures NO user action ever fails silently
@@ -291,18 +326,30 @@ export function App() {
 
   async function refreshUpdateStatus(force = false) {
     if (!client) return
+    let latestAuth = auth
+    if (force) {
+      try {
+        const refreshedMe = await client.get<AuthMeResponse>("/api/auth/me")
+        if (refreshedMe?.server) {
+          setAuth(refreshedMe)
+          latestAuth = refreshedMe
+        }
+      } catch {
+        // server might still be restarting; ignore
+      }
+    }
     try {
       const res = await client.get<UpdateStatusResponse>(
-        `/api/updates/status?clientVersion=${encodeURIComponent(CLIENT_VERSION)}${force ? "&force=1" : ""}`
+        `/api/updates/status?clientVersion=${encodeURIComponent(runtimeClientVersion)}${force ? "&force=1" : ""}`
       )
       setUpdateStatus(res)
     } catch {
       // Fallback when connected to an older server that doesn't expose /api/updates/status yet:
       // query public GitHub releases directly so we still recommend upgrading to the latest common release!
-      if (auth) {
-        const sv = formatTwoDigitVersion(auth.server.version)
+      if (latestAuth) {
+        const sv = formatTwoDigitVersion(latestAuth.server.version)
         const parsedServer = parseTwoDigitVersion(sv)
-        const compatible = areVersionsCompatible(CLIENT_VERSION, sv)
+        const compatible = areVersionsCompatible(runtimeClientVersion, sv)
         const [desktopReleases, engineReleases] = await Promise.all([
           fetchPublicGitHubReleases("lesgravity/Lessgravity"),
           fetchPublicGitHubReleases("lesgravity/lessgravity-engine"),
@@ -313,24 +360,25 @@ export function App() {
           desktopReleases.map((r) => r.version),
           engineReleases.map((r) => r.version)
         )
-        const targetCommon = common?.serverVersion || latestEngine?.version || CLIENT_VERSION
+        const targetCommon = common?.serverVersion || latestEngine?.version || runtimeClientVersion
         setUpdateStatus({
           serverVersion: sv,
           serverMajor: parsedServer.major,
           serverMinor: parsedServer.minor,
-          clientVersion: CLIENT_VERSION,
+          clientVersion: runtimeClientVersion,
           compatible,
           requiresSyncUpdate: !compatible,
           reason: compatible
             ? "Версии клиента и сервера совместимы."
-            : `Клиент v${CLIENT_VERSION} и сервер v${sv} несовместимы. Обновитесь до общей версии v${targetCommon}.`,
+            : `Клиент v${runtimeClientVersion} и сервер v${sv} несовместимы. Обновитесь до общей версии v${targetCommon}.`,
           recommendedCommonVersion: targetCommon,
-          recommendedClientVersion: common?.clientVersion || latestDesktop?.version || CLIENT_VERSION,
+          recommendedClientVersion:
+            common?.clientVersion || latestDesktop?.version || runtimeClientVersion,
           recommendedServerVersion: common?.serverVersion || latestEngine?.version || targetCommon,
           latestDesktop,
           latestEngine,
           clientUpdateAvailable: Boolean(
-            latestDesktop && compareTwoDigitVersions(latestDesktop.version, CLIENT_VERSION) > 0
+            latestDesktop && compareTwoDigitVersions(latestDesktop.version, runtimeClientVersion) > 0
           ),
           serverUpdateAvailable: Boolean(
             latestEngine && compareTwoDigitVersions(latestEngine.version, sv) > 0
@@ -340,7 +388,7 @@ export function App() {
           serverAutoUpdateEnabled: true,
           pinnedServerVersion: "",
           dockerImage: "ghcr.io/lesgravity/lessgravity-engine",
-          isLocalDeploy: Boolean(auth.server.isLocalDeploy),
+          isLocalDeploy: Boolean(latestAuth.server.isLocalDeploy),
           checkedAt: new Date().toISOString(),
           fetchError: null,
         })
@@ -368,18 +416,19 @@ export function App() {
     }
     setUpdateBannerDismissed(false)
     refreshUpdateStatus(false).catch(() => {})
-  }, [client, auth?.server.version])
+  }, [client, auth?.server.version, runtimeClientVersion])
 
   // Check compatibility automatically and sync to latest common version when auto-update is enabled
   useEffect(() => {
     if (!updateStatus || updateStatus.compatible || !activeProfile || !auth) return
-    const key = `${updateStatus.clientVersion}->${updateStatus.serverVersion}->${updateStatus.recommendedCommonVersion || "none"}`
+    const key = `${runtimeClientVersion}->${updateStatus.serverVersion}->${updateStatus.recommendedCommonVersion || "none"}`
     if (autoUpdateTriggeredRef.current === key) return
     autoUpdateTriggeredRef.current = key
 
     toast.warning(
-      `Несовместимые версии: клиент v${updateStatus.clientVersion} ↔ сервер v${updateStatus.serverVersion}`,
+      `Несовместимые версии: клиент v${runtimeClientVersion} ↔ сервер v${updateStatus.serverVersion}`,
       {
+        id: "lg:version-mismatch",
         description: updateStatus.recommendedCommonVersion
           ? `Рекомендуется обновиться до общей версии v${updateStatus.recommendedCommonVersion}`
           : "Обновите клиент и/или сервер до совместимой версии.",
@@ -395,53 +444,85 @@ export function App() {
         ? cfg.clientAutoUpdateEnabled
         : localStorage.getItem("lg:clientAutoUpdate") !== "0"
 
+      // Only force-update the side whose MAJOR version actually differs from the recommended common release!
       const clientNeedsSync = Boolean(
         updateStatus.requiresSyncUpdate &&
           updateStatus.recommendedClientVersion &&
-          formatTwoDigitVersion(updateStatus.recommendedClientVersion) !==
-            formatTwoDigitVersion(CLIENT_VERSION)
+          !areVersionsCompatible(runtimeClientVersion, updateStatus.recommendedClientVersion)
       )
       const serverNeedsSync = Boolean(
         updateStatus.requiresSyncUpdate &&
           updateStatus.recommendedServerVersion &&
-          formatTwoDigitVersion(updateStatus.recommendedServerVersion) !==
-            formatTwoDigitVersion(updateStatus.serverVersion)
+          !areVersionsCompatible(updateStatus.serverVersion, updateStatus.recommendedServerVersion)
+      )
+
+      const curClientProg = await window.lessgravityDesktop.updaterGetProgress?.().catch(() => null)
+      const clientAlreadyWorking = Boolean(
+        curClientProg &&
+          ["checking", "downloading", "installing", "ready_to_relaunch"].includes(curClientProg.status)
       )
 
       if (
         !cancelled &&
         clientAutoOn &&
         clientNeedsSync &&
+        !clientAlreadyWorking &&
         updateStatus.recommendedClientVersion
       ) {
-        const tid = toast.loading(
-          `Автообновление клиента до совместимой v${updateStatus.recommendedClientVersion}...`
-        )
+        const targetVer = formatTwoDigitVersion(updateStatus.recommendedClientVersion)
+        const tid = toast.loading(`Автообновление клиента до совместимой v${targetVer}...`, {
+          id: "lg:client-update",
+        })
         const dl = await window.lessgravityDesktop
-          .updaterDownloadClient(updateStatus.recommendedClientVersion)
-          .catch(() => ({ ok: false, error: "Ошибка загрузки", version: updateStatus.recommendedClientVersion }))
+          .updaterDownloadClient(targetVer)
+          .catch(() => ({
+            ok: false,
+            error: "Ошибка загрузки",
+            version: targetVer,
+            readyToRelaunch: false,
+          }))
         if (dl.ok) {
-          toast.success(`Установщик v${dl.version} подготовлен`, { id: tid })
+          toast.success(
+            dl.readyToRelaunch
+              ? `Клиент v${dl.version} установлен — нажмите «Перезапустить»`
+              : `Установщик v${dl.version} подготовлен`,
+            { id: tid }
+          )
         } else {
           toast.error(dl.error || "Не удалось автоматически скачать клиент", { id: tid })
         }
       }
 
+      const isLocalUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeProfile.url || "")
+      const isLocalTarget = Boolean(
+        activeProfile.isLocalDocker || auth.server.isLocalDeploy || isLocalUrl
+      )
+      const curDockerProg = await window.lessgravityDesktop
+        .dockerGetUpdateProgress?.()
+        .catch(() => null)
+      const dockerAlreadyWorking = Boolean(
+        curDockerProg &&
+          ["pulling", "building", "recreating", "waiting_health"].includes(curDockerProg.status)
+      )
+
       if (
         !cancelled &&
-        activeProfile.isLocalDocker &&
+        isLocalTarget &&
         updateStatus.serverAutoUpdateEnabled &&
         serverNeedsSync &&
+        !dockerAlreadyWorking &&
         updateStatus.recommendedServerVersion
       ) {
+        const targetSrv = formatTwoDigitVersion(updateStatus.recommendedServerVersion)
         const tid = toast.loading(
-          `Автообновление локального Docker-сервера до v${updateStatus.recommendedServerVersion}...`
+          `Автообновление локального Docker-сервера до v${targetSrv}...`,
+          { id: "lg:docker-update" }
         )
         const res = await window.lessgravityDesktop
-          .dockerUpdateVersion(updateStatus.recommendedServerVersion)
-          .catch(() => ({ ok: false, error: "Ошибка обновления Docker", targetTag: updateStatus.recommendedServerVersion }))
+          .dockerUpdateVersion(targetSrv)
+          .catch(() => ({ ok: false, error: "Ошибка обновления Docker", image: targetSrv, logs: "" }))
         if (res.ok) {
-          toast.success(`Docker-сервер обновлён до v${updateStatus.recommendedServerVersion}`, {
+          toast.success(`Docker-сервер обновлён до v${targetSrv}`, {
             id: tid,
           })
           refreshUpdateStatus(true).catch(() => {})
@@ -455,55 +536,59 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [updateStatus, activeProfile, auth])
+  }, [updateStatus, activeProfile, auth, runtimeClientVersion])
 
   async function handleSyncMismatchNow() {
     if (!updateStatus) return
     setSyncingMismatch(true)
     const clientNeedsSync = Boolean(
       updateStatus.recommendedClientVersion &&
-        formatTwoDigitVersion(updateStatus.recommendedClientVersion) !==
-          formatTwoDigitVersion(CLIENT_VERSION)
+        !areVersionsCompatible(runtimeClientVersion, updateStatus.recommendedClientVersion)
     )
     const serverNeedsSync = Boolean(
       updateStatus.recommendedServerVersion &&
-        formatTwoDigitVersion(updateStatus.recommendedServerVersion) !==
-          formatTwoDigitVersion(updateStatus.serverVersion)
+        !areVersionsCompatible(updateStatus.serverVersion, updateStatus.recommendedServerVersion)
     )
     try {
       if (clientNeedsSync && updateStatus.recommendedClientVersion) {
+        const targetVer = formatTwoDigitVersion(updateStatus.recommendedClientVersion)
         if (window.lessgravityDesktop?.updaterDownloadClient) {
-          const tid = toast.loading(`Загрузка клиента v${updateStatus.recommendedClientVersion}...`)
-          const res = await window.lessgravityDesktop.updaterDownloadClient(
-            updateStatus.recommendedClientVersion
-          )
+          const tid = toast.loading(`Загрузка клиента v${targetVer}...`, {
+            id: "lg:client-update",
+          })
+          const res = await window.lessgravityDesktop.updaterDownloadClient(targetVer)
           if (res.ok) {
-            toast.success(`Установщик клиента v${res.version} готов`, { id: tid })
+            toast.success(
+              res.readyToRelaunch
+                ? `Клиент v${res.version} установлен — нажмите «Перезапустить»`
+                : `Установщик клиента v${res.version} готов`,
+              { id: tid }
+            )
           } else {
             toast.error(res.error || "Не удалось скачать клиент", { id: tid })
           }
         } else {
           window.open(
-            `https://github.com/lesgravity/Lessgravity/releases/tag/v${updateStatus.recommendedClientVersion}`,
+            `https://github.com/lesgravity/Lessgravity/releases/tag/v${targetVer}`,
             "_blank",
             "noopener"
           )
         }
       }
       if (serverNeedsSync && updateStatus.recommendedServerVersion) {
+        const targetSrv = formatTwoDigitVersion(updateStatus.recommendedServerVersion)
         const isLocalUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeProfile?.url || "")
         if (
           (activeProfile?.isLocalDocker || auth?.server.isLocalDeploy || isLocalUrl) &&
           window.lessgravityDesktop?.dockerUpdateVersion
         ) {
           const tid = toast.loading(
-            `Обновление локального Docker до v${updateStatus.recommendedServerVersion}...`
+            `Обновление локального Docker до v${targetSrv}...`,
+            { id: "lg:docker-update" }
           )
-          const res = await window.lessgravityDesktop.dockerUpdateVersion(
-            updateStatus.recommendedServerVersion
-          )
+          const res = await window.lessgravityDesktop.dockerUpdateVersion(targetSrv)
           if (res.ok) {
-            toast.success(`Сервер обновлён до v${updateStatus.recommendedServerVersion}`, {
+            toast.success(`Сервер обновлён до v${targetSrv}`, {
               id: tid,
             })
             await refreshUpdateStatus(true)
@@ -513,6 +598,9 @@ export function App() {
         } else {
           setSettingsState({ open: true, section: "updates" })
         }
+      }
+      if (!clientNeedsSync && !serverNeedsSync) {
+        await refreshUpdateStatus(true)
       }
     } finally {
       setSyncingMismatch(false)
@@ -772,7 +860,16 @@ export function App() {
   const isAdmin = auth.user.role === "admin" || activeProfile.isLocalDocker || auth.server.isLocalDeploy
   const effectivePcOnline = pcBridgeState ? pcBridgeState.connected : auth.server.pcOnline
   const serverVersionDisplay = formatTwoDigitVersion(updateStatus?.serverVersion || auth.server.version)
-  const clientVersionDisplay = formatTwoDigitVersion(CLIENT_VERSION)
+  const clientVersionDisplay = runtimeClientVersion
+  const isClientUpdateBusy = Boolean(
+    clientUpdateProgress &&
+      ["checking", "downloading", "installing"].includes(clientUpdateProgress.status)
+  )
+  const isClientReadyToRelaunch = clientUpdateProgress?.status === "ready_to_relaunch"
+  const isDockerUpdateBusy = Boolean(
+    dockerUpdateProgress &&
+      ["pulling", "building", "recreating", "waiting_health"].includes(dockerUpdateProgress.status)
+  )
   const versionsCompatible = updateStatus
     ? updateStatus.compatible
     : areVersionsCompatible(clientVersionDisplay, serverVersionDisplay)
@@ -1380,6 +1477,24 @@ export function App() {
 
       {/* Main Persistent Views (stay mounted after first visit so tab switches never reset state!) */}
       <main className="flex-1 min-w-0 h-full overflow-hidden relative flex flex-col">
+        {isClientReadyToRelaunch && clientUpdateProgress && (
+          <div className="shrink-0 px-4 py-2 bg-emerald-500/15 border-b border-emerald-500/30 flex items-center justify-between gap-3 text-xs text-emerald-100">
+            <div className="flex items-center gap-2 min-w-0">
+              <ArrowUpCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="truncate">
+                <strong>Обновление v{formatTwoDigitVersion(clientUpdateProgress.version)} установлено.</strong>{" "}
+                Перезапустите Lessgravity, чтобы применить новую версию.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.lessgravityDesktop?.updaterRelaunch?.()}
+              className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-[11px] transition cursor-pointer shrink-0"
+            >
+              Перезапустить (v{formatTwoDigitVersion(clientUpdateProgress.version)})
+            </button>
+          </div>
+        )}
         {!versionsCompatible && !updateBannerDismissed && (
           <div className="shrink-0 px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 flex items-center justify-between gap-3 text-xs text-amber-200">
             <div className="flex items-center gap-2 min-w-0">
@@ -1388,7 +1503,7 @@ export function App() {
                 <strong>Несовместимые версии:</strong> клиент v{clientVersionDisplay} ↔ сервер v
                 {serverVersionDisplay}.
                 {updateStatus?.recommendedCommonVersion
-                  ? ` Доступна общая версия v${updateStatus.recommendedCommonVersion}.`
+                  ? ` Доступна общая версия v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}.`
                   : ""}
               </span>
             </div>
@@ -1396,15 +1511,21 @@ export function App() {
               {updateStatus?.recommendedCommonVersion && (
                 <button
                   type="button"
-                  disabled={syncingMismatch}
+                  disabled={syncingMismatch || isClientUpdateBusy || isDockerUpdateBusy}
                   onClick={() => {
                     handleSyncMismatchNow().catch(() => {})
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-semibold text-[11px] disabled:opacity-50 transition cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-semibold text-[11px] disabled:opacity-60 transition cursor-pointer"
                 >
-                  {syncingMismatch
-                    ? "Обновление..."
-                    : `Обновить до v${updateStatus.recommendedCommonVersion}`}
+                  {isClientUpdateBusy
+                    ? clientUpdateProgress?.status === "downloading" && clientUpdateProgress.percent > 0
+                      ? `Загрузка v${formatTwoDigitVersion(clientUpdateProgress.version)} (${clientUpdateProgress.percent}%)`
+                      : clientUpdateProgress?.message || "Установка клиента..."
+                    : isDockerUpdateBusy
+                      ? dockerUpdateProgress?.message || "Обновление Docker..."
+                      : syncingMismatch
+                        ? "Обновление..."
+                        : `Обновить до v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}`}
                 </button>
               )}
               <button
@@ -1510,6 +1631,9 @@ export function App() {
         isLocalDocker={isLocalDockerServer}
         pcBridgeState={pcBridgeState}
         updateStatus={updateStatus}
+        runtimeClientVersion={runtimeClientVersion}
+        clientUpdateProgress={clientUpdateProgress}
+        dockerUpdateProgress={dockerUpdateProgress}
         onTogglePcBridge={handleTogglePcBridge}
         onOpenSessionImport={() => {
           setSettingsState((prev) => ({ ...prev, open: false }))

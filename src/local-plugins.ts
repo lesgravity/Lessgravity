@@ -450,8 +450,11 @@ export async function getActiveLocalPluginsForAgent(): Promise<InstalledPlugin[]
     })
 }
 
-async function runGitHubRepoQuery(searchQuery: string): Promise<GitHubPluginHit[]> {
-  const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(searchQuery)}&sort=stars&order=desc&per_page=20`
+const GH_SEARCH_CACHE_TTL_MS = 90_000
+const ghSearchCache = new Map<string, { at: number; items: GitHubPluginHit[] }>()
+
+async function runGitHubRepoQuery(searchQuery: string, perPage = 15): Promise<GitHubPluginHit[]> {
+  const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(searchQuery)}&sort=stars&order=desc&per_page=${perPage}`
   const res = await fetch(url, {
     headers: { Accept: "application/vnd.github+json" },
   })
@@ -485,22 +488,84 @@ async function runGitHubRepoQuery(searchQuery: string): Promise<GitHubPluginHit[
   }))
 }
 
+function mergeAndRankGitHubHits(batches: GitHubPluginHit[][], limit = 24): GitHubPluginHit[] {
+  const seen = new Map<string, GitHubPluginHit>()
+  for (const list of batches) {
+    for (const hit of list) {
+      const key = hit.fullName.toLowerCase()
+      if (!seen.has(key)) seen.set(key, hit)
+    }
+  }
+  const hasLgTopic = (h: GitHubPluginHit) =>
+    h.topics.some((t) => t.toLowerCase() === "lessgravity-plugin")
+  return Array.from(seen.values())
+    .sort((a, b) => {
+      const aLg = hasLgTopic(a) ? 1 : 0
+      const bLg = hasLgTopic(b) ? 1 : 0
+      if (aLg !== bLg) return bLg - aLg
+      return b.stars - a.stars
+    })
+    .slice(0, limit)
+}
+
+async function runParallelGitHubQueries(queries: string[], perPage = 15): Promise<GitHubPluginHit[]> {
+  const settled = await Promise.allSettled(queries.map((q) => runGitHubRepoQuery(q, perPage)))
+  const batches: GitHubPluginHit[][] = []
+  let firstErr: unknown = null
+  for (const s of settled) {
+    if (s.status === "fulfilled") {
+      batches.push(s.value)
+    } else if (!firstErr) {
+      firstErr = s.reason
+    }
+  }
+  if (batches.length === 0 && firstErr) {
+    throw firstErr
+  }
+  return mergeAndRankGitHubHits(batches)
+}
+
 /**
  * Searches public GitHub repositories for Lessgravity and Claude Code compatible plugins & skills.
- * Works directly from the client even when the connected server is older.
+ * Avoids parenthesized OR syntax which GitHub's Repository Search API rejects with 0 results.
  */
 export async function searchGitHubPluginsDirect(query: string): Promise<GitHubPluginHit[]> {
   const q = String(query || "").trim()
-  const primary = q
-    ? `${q} (topic:lessgravity-plugin OR topic:claude-code-plugin OR topic:claude-skills OR topic:agent-skills OR topic:claude-code)`
-    : "topic:lessgravity-plugin OR topic:claude-code-plugin OR topic:claude-skills OR topic:agent-skills"
-  let results = await runGitHubRepoQuery(primary)
-  if (results.length === 0) {
-    const fallback = q
-      ? `${q} ("claude code" OR "SKILL.md" OR "claude skill" OR "lessgravity") in:name,description,readme`
-      : '"claude-code" skills in:name,description'
-    results = await runGitHubRepoQuery(fallback)
+  const cacheKey = q.toLowerCase()
+  const cached = ghSearchCache.get(cacheKey)
+  if (cached && Date.now() - cached.at < GH_SEARCH_CACHE_TTL_MS) {
+    return cached.items
   }
+
+  let results: GitHubPluginHit[] = []
+  if (!q) {
+    results = await runParallelGitHubQueries(
+      ["topic:lessgravity-plugin", "topic:claude-code-plugin", "topic:claude-skills"],
+      12
+    )
+    if (results.length < 5) {
+      const extra = await runParallelGitHubQueries(["topic:agent-skills"], 15).catch(() => [])
+      results = mergeAndRankGitHubHits([results, extra])
+    }
+  } else if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(q)) {
+    results = await runParallelGitHubQueries([`repo:${q}`, `${q.replace("/", " ")} claude in:name,description`], 10)
+  } else {
+    results = await runParallelGitHubQueries(
+      [`${q} claude skill in:name,description`, `${q} claude plugin in:name,description`],
+      15
+    )
+    if (results.length === 0) {
+      results = await runParallelGitHubQueries(
+        [`${q} agent skill in:name,description`, `${q} mcp in:name,description`],
+        15
+      )
+    }
+    if (results.length === 0) {
+      results = await runParallelGitHubQueries([`${q} lessgravity in:name,description,readme`], 15)
+    }
+  }
+
+  ghSearchCache.set(cacheKey, { at: Date.now(), items: results })
   return results
 }
 

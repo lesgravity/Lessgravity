@@ -63,5 +63,9 @@ runs:
           if (out) {
             fs.appendFileSync(out, `version=${twoDigit}\nsemver=${semver}\ntag=${tag}\n`);
           }
+          const envFile = process.env.GITHUB_ENV;
+          if (envFile) {
+            fs.appendFileSync(envFile, `LG_SHORT_VERSION=${twoDigit}\n`);
+          }
           console.log(`Prepared 2-digit version ${twoDigit} (semver ${semver}, tag ${tag})`);
         '
