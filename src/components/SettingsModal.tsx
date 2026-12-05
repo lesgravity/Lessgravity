@@ -1555,7 +1555,7 @@ export function SettingsModal({
 
                 {/* 7. DYNAMIC PER-PLUGIN SETTINGS PANEL */}
                 {activePlugin && (
-                  <div className="space-y-4">
+                  <div key={activePlugin.id} className="space-y-4">
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 flex flex-wrap items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1628,33 +1628,69 @@ export function SettingsModal({
 
                     {/* Plugin Skills & Rules Overview */}
                     {(activePlugin.skills.length > 0 || activePlugin.rules.length > 0) && (
-                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                         <div className="text-xs font-semibold text-white">
                           Компоненты плагина ({activePlugin.skills.length} скиллов · {activePlugin.rules.length} правил)
                         </div>
-                        <div className="space-y-1.5">
-                          {activePlugin.skills.map((s) => (
-                            <div
-                              key={s.id}
-                              className="px-3 py-2 rounded-xl bg-[#090a10] border border-white/[0.05] flex items-center justify-between gap-2 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <span className="font-medium text-zinc-100">{s.name}</span>
-                                {s.command && (
-                                  <span className="ml-2 font-mono text-[10px] text-cyan-300">{s.command}</span>
-                                )}
-                                <div className="text-[11px] text-zinc-500 truncate">{s.description}</div>
-                              </div>
-                              <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
-                                  s.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-800 text-zinc-500"
-                                }`}
-                              >
-                                {s.enabled ? "Активен" : "Выкл"}
-                              </span>
+
+                        {activePlugin.skills.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                              Скиллы ({activePlugin.skills.length})
                             </div>
-                          ))}
-                        </div>
+                            {activePlugin.skills.map((s, idx) => (
+                              <div
+                                key={`${activePlugin.id}:skill:${s.id}:${idx}`}
+                                className="px-3 py-2 rounded-xl bg-[#090a10] border border-white/[0.05] flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-medium text-zinc-100">{s.name}</span>
+                                  {s.command && (
+                                    <span className="ml-2 font-mono text-[10px] text-cyan-300">{s.command}</span>
+                                  )}
+                                  <div className="text-[11px] text-zinc-500 truncate">{s.description}</div>
+                                </div>
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                                    s.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-800 text-zinc-500"
+                                  }`}
+                                >
+                                  {s.enabled ? "Активен" : "Выкл"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {activePlugin.rules.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                              Правила ({activePlugin.rules.length})
+                            </div>
+                            {activePlugin.rules.map((r, idx) => (
+                              <div
+                                key={`${activePlugin.id}:rule:${r.id}:${idx}`}
+                                className="px-3 py-2 rounded-xl bg-[#090a10] border border-white/[0.05] space-y-1 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-medium text-zinc-100 truncate">{r.title}</span>
+                                  <span
+                                    className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                                      r.alwaysApply !== false
+                                        ? "bg-violet-500/15 text-violet-300"
+                                        : "bg-zinc-800 text-zinc-400"
+                                    }`}
+                                  >
+                                    {r.alwaysApply !== false ? "Всегда активно" : "По условию"}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-zinc-400 line-clamp-3 whitespace-pre-wrap">
+                                  {r.content}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

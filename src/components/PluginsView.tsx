@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  ArrowUpDown,
   BookOpen,
   Check,
+  Clock,
   Download,
   ExternalLink,
   FolderOpen,
   GitBranch,
+  GitFork,
   Info,
   Laptop,
   Loader2,
@@ -33,6 +36,8 @@ import {
   updateLocalPlugin,
   upsertLocalPlugin,
   type GitHubPluginHit,
+  type GitHubPluginSearchResult,
+  type GitHubPluginSort,
 } from "../local-plugins"
 import { toast } from "../toast"
 import type { InstalledPlugin, PluginSettingField, ScannedLocalPluginBundle } from "../types"
@@ -59,15 +64,23 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const [scanningClaude, setScanningClaude] = useState(false)
   const [claudeBundles, setClaudeBundles] = useState<ScannedLocalPluginBundle[]>([])
 
-  // GitHub direct import + search
+  // GitHub direct import + search (with sorting & infinite scroll pagination)
   const [repoInput, setRepoInput] = useState("")
   const [repoRef, setRepoRef] = useState("")
   const [importingRepo, setImportingRepo] = useState(false)
   const [ghQuery, setGhQuery] = useState("")
+  const [ghActiveQuery, setGhActiveQuery] = useState("")
+  const [ghSort, setGhSort] = useState<GitHubPluginSort>("stars")
+  const [ghPage, setGhPage] = useState(1)
+  const [ghHasMore, setGhHasMore] = useState(false)
   const [ghSearching, setGhSearching] = useState(false)
+  const [ghLoadingMore, setGhLoadingMore] = useState(false)
   const [ghResults, setGhResults] = useState<GitHubPluginHit[]>([])
   const [ghSearchedOnce, setGhSearchedOnce] = useState(false)
   const [ghError, setGhError] = useState<string | null>(null)
+  const ghRequestSeqRef = useRef(0)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const ghLoadMoreRef = useRef<HTMLDivElement | null>(null)
 
   // Manual plugin / skill creator
   const [newName, setNewName] = useState("")
@@ -168,8 +181,8 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const allSkills = useMemo(() => {
     const q = search.trim().toLowerCase()
     const list = plugins.flatMap((p) =>
-      p.skills.map((s) => ({
-        key: `${p.id}:${s.id}`,
+      p.skills.map((s, idx) => ({
+        key: `${p.id}:${s.id}:${idx}`,
         plugin: p,
         skill: s,
       }))
@@ -359,35 +372,125 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     }
   }
 
-  async function handleSearchGitHub(queryOverride?: string) {
-    const q = (queryOverride !== undefined ? queryOverride : ghQuery).trim()
-    setGhSearching(true)
-    setGhSearchedOnce(true)
-    setGhError(null)
-    try {
-      let hits: GitHubPluginHit[] = []
+  const fetchGitHubSearchPage = useCallback(
+    async (q: string, page: number, sort: GitHubPluginSort): Promise<GitHubPluginSearchResult> => {
       if (serverSupported) {
         try {
-          const res = await client.get<{ results: GitHubPluginHit[] }>(
-            `/api/plugins/github-search?q=${encodeURIComponent(q)}`
+          const res = await client.get<Partial<GitHubPluginSearchResult> & { results?: GitHubPluginHit[] }>(
+            `/api/plugins/github-search?q=${encodeURIComponent(q)}&page=${page}&sort=${encodeURIComponent(sort)}`
           )
-          hits = res.results || []
+          // Legacy server builds don't return `hasMore` and ignore `page`/`sort`; fall back to direct GitHub API
+          // whenever pagination or non-default sorting is requested so UX works even before a server update.
+          const serverSupportsPagination = typeof res.hasMore === "boolean"
+          if (serverSupportsPagination && Array.isArray(res.results) && (res.results.length > 0 || page > 1)) {
+            return {
+              results: res.results,
+              page: res.page ?? page,
+              hasMore: res.hasMore ?? false,
+              totalCount: res.totalCount ?? res.results.length,
+              sort: res.sort ?? sort,
+            }
+          }
+          if (!serverSupportsPagination && page === 1 && sort === "stars" && (res.results?.length || 0) > 0) {
+            // Legacy server returned first page; keep `hasMore = true` so scrolling down smoothly loads page 2 directly
+            return {
+              results: res.results || [],
+              page: 1,
+              hasMore: true,
+              totalCount: res.results?.length || 0,
+              sort,
+            }
+          }
         } catch {
           // Fall back to direct GitHub search from client
         }
       }
-      if (hits.length === 0) {
-        hits = await searchGitHubPluginsDirect(q)
-      }
-      setGhResults(hits)
+      return await searchGitHubPluginsDirect(q, { page, sort })
+    },
+    [client, serverSupported]
+  )
+
+  async function handleSearchGitHub(queryOverride?: string, sortOverride?: GitHubPluginSort) {
+    const q = (queryOverride !== undefined ? queryOverride : ghQuery).trim()
+    const sort = sortOverride || ghSort
+    const reqId = ++ghRequestSeqRef.current
+    setGhActiveQuery(q)
+    setGhSearching(true)
+    setGhLoadingMore(false)
+    setGhSearchedOnce(true)
+    setGhError(null)
+    setGhPage(1)
+    try {
+      const data = await fetchGitHubSearchPage(q, 1, sort)
+      if (reqId !== ghRequestSeqRef.current) return
+      setGhResults(data.results || [])
+      setGhPage(data.page || 1)
+      setGhHasMore(Boolean(data.hasMore))
     } catch (err) {
+      if (reqId !== ghRequestSeqRef.current) return
       const msg = err instanceof Error ? err.message : String(err)
       setGhError(msg)
+      setGhHasMore(false)
       toast.error(msg, "Ошибка поиска на GitHub")
     } finally {
-      setGhSearching(false)
+      if (reqId === ghRequestSeqRef.current) {
+        setGhSearching(false)
+      }
     }
   }
+
+  const handleLoadMoreGitHub = useCallback(async () => {
+    if (ghSearching || ghLoadingMore || !ghHasMore) return
+    const nextPage = ghPage + 1
+    const reqId = ghRequestSeqRef.current
+    setGhLoadingMore(true)
+    setGhError(null)
+    try {
+      const data = await fetchGitHubSearchPage(ghActiveQuery, nextPage, ghSort)
+      if (reqId !== ghRequestSeqRef.current) return
+      setGhResults((prev) => {
+        const seen = new Set(prev.map((x) => x.fullName.toLowerCase()))
+        const added = (data.results || []).filter((item) => {
+          const key = item.fullName.toLowerCase()
+          if (seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
+        return [...prev, ...added]
+      })
+      setGhPage(data.page || nextPage)
+      setGhHasMore(Boolean(data.hasMore) && (data.results?.length || 0) > 0)
+    } catch (err) {
+      if (reqId !== ghRequestSeqRef.current) return
+      const msg = err instanceof Error ? err.message : String(err)
+      setGhError(msg)
+      setGhHasMore(false)
+    } finally {
+      if (reqId === ghRequestSeqRef.current) {
+        setGhLoadingMore(false)
+      }
+    }
+  }, [fetchGitHubSearchPage, ghActiveQuery, ghHasMore, ghLoadingMore, ghPage, ghSearching, ghSort])
+
+  // Infinite scroll observer for GitHub search results
+  useEffect(() => {
+    if (subTab !== "github" || !ghHasMore || ghSearching || ghLoadingMore || ghError) return
+    const sentinel = ghLoadMoreRef.current
+    if (!sentinel || typeof IntersectionObserver === "undefined") return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          handleLoadMoreGitHub().catch(() => {})
+        }
+      },
+      {
+        root: scrollContainerRef.current,
+        rootMargin: "280px 0px",
+      }
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [subTab, ghHasMore, ghSearching, ghLoadingMore, ghError, handleLoadMoreGitHub])
 
   async function handleCreateCustomPlugin(e: React.FormEvent) {
     e.preventDefault()
@@ -615,7 +718,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
       </div>
 
       {/* Main Scrollable Content */}
-      <div className="flex-1 overflow-y-auto p-6">
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-6">
         {subTab === "installed" && (
           <div className="max-w-5xl mx-auto space-y-3">
             {loading && plugins.length === 0 ? (
@@ -769,6 +872,28 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                     </div>
                   </div>
                 ))}
+
+                {/* Infinite scroll sentinel & load-more footer */}
+                <div ref={ghLoadMoreRef} className="py-3 flex flex-col items-center justify-center gap-2">
+                  {ghLoadingMore ? (
+                    <div className="inline-flex items-center gap-2 text-xs text-zinc-400">
+                      <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
+                      <span>Загрузка следующих плагинов...</span>
+                    </div>
+                  ) : ghHasMore ? (
+                    <button
+                      type="button"
+                      onClick={() => handleLoadMoreGitHub().catch(() => {})}
+                      className="px-4 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer transition"
+                    >
+                      Загрузить ещё (показано {ghResults.length})
+                    </button>
+                  ) : (
+                    <div className="text-[11px] text-zinc-500">
+                      Показаны все найденные результаты ({ghResults.length})
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1082,9 +1207,9 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                   e.preventDefault()
                   handleSearchGitHub()
                 }}
-                className="flex gap-2"
+                className="flex flex-wrap gap-2"
               >
-                <div className="relative flex-1">
+                <div className="relative flex-1 min-w-[220px]">
                   <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     value={ghQuery}
@@ -1092,6 +1217,26 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                     placeholder="Поиск по ключевым словам (например: testing, docker, react, security)..."
                     className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
                   />
+                </div>
+                <div
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs text-zinc-200"
+                  title="Сортировка результатов"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  <select
+                    value={ghSort}
+                    onChange={(e) => {
+                      const nextSort = e.target.value as GitHubPluginSort
+                      setGhSort(nextSort)
+                      handleSearchGitHub(ghQuery, nextSort).catch(() => {})
+                    }}
+                    className="bg-transparent text-xs text-zinc-100 focus:outline-none cursor-pointer"
+                  >
+                    <option value="stars">По звёздам</option>
+                    <option value="updated">По обновлению</option>
+                    <option value="relevance">По релевантности</option>
+                    <option value="forks">По форкам</option>
+                  </select>
                 </div>
                 <button
                   type="submit"
@@ -1122,12 +1267,27 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                     className="p-4 rounded-2xl border border-white/[0.08] bg-[#11131d] flex items-center justify-between gap-4"
                   >
                     <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-2.5 flex-wrap">
                         <span className="text-sm font-semibold text-white">{r.fullName}</span>
-                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-300">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-300" title="Звёзды">
                           <Star className="w-3 h-3" />
-                          {r.stars}
+                          {r.stars.toLocaleString("ru-RU")}
                         </span>
+                        {(r.forks || 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400" title="Форки">
+                            <GitFork className="w-3 h-3" />
+                            {(r.forks || 0).toLocaleString("ru-RU")}
+                          </span>
+                        )}
+                        {r.updatedAt && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10.5px] text-zinc-500"
+                            title={`Обновлено: ${new Date(r.updatedAt).toLocaleString("ru-RU")}`}
+                          >
+                            <Clock className="w-3 h-3" />
+                            {new Date(r.updatedAt).toLocaleDateString("ru-RU")}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-zinc-400 line-clamp-2">{r.description || "Без описания"}</p>
                       <div className="flex flex-wrap gap-1 pt-0.5">
@@ -1166,6 +1326,28 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                     </div>
                   </div>
                 ))}
+
+                {/* Infinite scroll sentinel & load-more footer */}
+                <div ref={ghLoadMoreRef} className="py-3 flex flex-col items-center justify-center gap-2">
+                  {ghLoadingMore ? (
+                    <div className="inline-flex items-center gap-2 text-xs text-zinc-400">
+                      <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
+                      <span>Загрузка следующих плагинов...</span>
+                    </div>
+                  ) : ghHasMore ? (
+                    <button
+                      type="button"
+                      onClick={() => handleLoadMoreGitHub().catch(() => {})}
+                      className="px-4 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer transition"
+                    >
+                      Загрузить ещё (показано {ghResults.length})
+                    </button>
+                  ) : (
+                    <div className="text-[11px] text-zinc-500">
+                      Показаны все найденные результаты ({ghResults.length})
+                    </div>
+                  )}
+                </div>
               </div>
             ) : ghSearchedOnce && !ghSearching ? (
               <div className="py-12 text-center rounded-2xl border border-dashed border-white/[0.08] text-xs text-zinc-500 space-y-1">
