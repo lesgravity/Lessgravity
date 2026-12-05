@@ -9,8 +9,10 @@ import {
   Play,
   RefreshCw,
   Search,
+  Trash2,
 } from "lucide-react"
 import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency, type EngineApiClient } from "../api"
+import { toast } from "../toast"
 import { PanelCard, ProviderBadge } from "./Logo"
 
 interface RequestLogRow {
@@ -29,6 +31,7 @@ interface RequestLogRow {
   latency_ms: number
   input_tokens: number
   output_tokens: number
+  cached_tokens?: number
   estimated_cost_usd: number
   retries: number
   error_message: string
@@ -41,10 +44,18 @@ interface TokenStatsRow {
   requests: number
   input_tokens: number
   output_tokens: number
+  cached_tokens?: number
   cost_usd: number
   cost_usd_exact?: number
   avg_latency_ms?: number
   efforts?: string[]
+}
+
+function calcCachePct(inputTokens: number, cachedTokens?: number): number | null {
+  const cached = Number(cachedTokens || 0)
+  const inp = Number(inputTokens || 0)
+  if (cached <= 0 || inp <= 0) return null
+  return Math.min(100, Math.round((cached / inp) * 100))
 }
 
 type ModelSortKey = "cost" | "tokens" | "requests" | "latency" | "name"
@@ -56,13 +67,14 @@ function SortArrow({ active, dir }: { active: boolean; dir: "asc" | "desc" }) {
   return dir === "asc" ? <ArrowUp className="w-3 h-3 shrink-0" /> : <ArrowDown className="w-3 h-3 shrink-0" />
 }
 
-export function MonitorView({ client }: { client: EngineApiClient }) {
+export function MonitorView({ client, isAdmin = false }: { client: EngineApiClient; isAdmin?: boolean }) {
   useDisplayCurrency()
   const [logs, setLogs] = useState<RequestLogRow[]>([])
   const [byModel, setByModel] = useState<TokenStatsRow[]>([])
   const [byProvider, setByProvider] = useState<TokenStatsRow[]>([])
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [loading, setLoading] = useState(false)
+  const [clearing, setClearing] = useState(false)
 
   // Model & provider stats sorting
   const [modelSort, setModelSort] = useState<ModelSortKey>("cost")
@@ -134,14 +146,24 @@ export function MonitorView({ client }: { client: EngineApiClient }) {
 
   const totalSummary = useMemo(() => {
     let requests = 0
+    let inputTokens = 0
+    let cachedTokens = 0
     let tokens = 0
     let costExact = 0
     for (const r of byProvider) {
       requests += r.requests
+      inputTokens += r.input_tokens
+      cachedTokens += r.cached_tokens || 0
       tokens += r.input_tokens + r.output_tokens
       costExact += r.cost_usd_exact ?? r.cost_usd ?? 0
     }
-    return { requests, tokens, costExact }
+    return {
+      requests,
+      tokens,
+      cachedTokens,
+      cachePct: calcCachePct(inputTokens, cachedTokens),
+      costExact,
+    }
   }, [byProvider])
 
   const availableProviders = useMemo(() => {
@@ -209,6 +231,7 @@ export function MonitorView({ client }: { client: EngineApiClient }) {
       "account",
       "proxy",
       "input_tokens",
+      "cached_tokens",
       "output_tokens",
       "estimated_cost_usd",
       "latency_ms",
@@ -225,6 +248,7 @@ export function MonitorView({ client }: { client: EngineApiClient }) {
         l.account_label,
         l.proxy_name || "direct",
         l.input_tokens,
+        l.cached_tokens ?? 0,
         l.output_tokens,
         l.estimated_cost_usd,
         l.latency_ms,
@@ -241,14 +265,44 @@ export function MonitorView({ client }: { client: EngineApiClient }) {
     a.click()
   }
 
+  async function handleClearLogs() {
+    if (!isAdmin || clearing) return
+    if (
+      !window.confirm(
+        "Очистить всю историю запросов и сбросить накопленную статистику расходов? Это действие необратимо."
+      )
+    ) {
+      return
+    }
+    setClearing(true)
+    try {
+      const res = await client.del<{ ok: boolean; deleted: number }>("/api/logs/requests")
+      toast.success(`История запросов очищена (${res.deleted || 0})`)
+      await load()
+    } catch (err) {
+      toast.error(err, "Не удалось очистить историю запросов")
+    } finally {
+      setClearing(false)
+    }
+  }
+
   return (
     <div className="h-full overflow-y-auto p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-white tracking-tight">Мониторинг и статистика</h1>
           <p className="text-xs text-zinc-400 mt-0.5 font-mono">
-            Всего: {totalSummary.requests} req · {formatTokens(totalSummary.tokens)} tok ·{" "}
-            <span className="text-emerald-300">{formatUsd(totalSummary.costExact, totalSummary.costExact)}</span>
+            Всего: {totalSummary.requests} req · {formatTokens(totalSummary.tokens)} tok
+            {totalSummary.cachePct !== null && (
+              <span
+                className="text-cyan-300/90"
+                title={`Кэшировано входных токенов: ${formatTokens(totalSummary.cachedTokens)}`}
+              >
+                {" "}
+                (кэш {totalSummary.cachePct}%)
+              </span>
+            )}{" "}
+            · <span className="text-emerald-300">{formatUsd(totalSummary.costExact, totalSummary.costExact)}</span>
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -273,6 +327,17 @@ export function MonitorView({ client }: { client: EngineApiClient }) {
           >
             <Download className="w-3.5 h-3.5" /> CSV
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={clearing || totalSummary.requests === 0}
+              onClick={handleClearLogs}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 border border-rose-500/25 text-xs text-rose-200 cursor-pointer disabled:cursor-not-allowed transition"
+              title="Удалить историю запросов и сбросить статистику расходов"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Очистить
+            </button>
+          )}
           <button
             type="button"
             onClick={() => load()}
@@ -332,6 +397,18 @@ export function MonitorView({ client }: { client: EngineApiClient }) {
                   <div className="font-mono text-zinc-400 shrink-0 text-right">
                     <span>
                       {r.requests} req · {formatTokens(r.input_tokens + r.output_tokens)} tok
+                      {(() => {
+                        const pct = calcCachePct(r.input_tokens, r.cached_tokens)
+                        return pct !== null ? (
+                          <span
+                            className="text-cyan-300/90"
+                            title={`Кэш промпта: ${formatTokens(r.cached_tokens || 0)} из ${formatTokens(r.input_tokens)} входных`}
+                          >
+                            {" "}
+                            (кэш {pct}%)
+                          </span>
+                        ) : null
+                      })()}
                       {r.avg_latency_ms ? ` · ${Math.round(r.avg_latency_ms)}ms` : ""} ·{" "}
                     </span>
                     <span className="text-emerald-300 font-semibold">
@@ -378,9 +455,22 @@ export function MonitorView({ client }: { client: EngineApiClient }) {
                   className="flex items-center justify-between gap-2 text-xs bg-[#0b0c12] rounded-lg px-3 py-2"
                 >
                   <ProviderBadge provider={r.provider} />
-                  <div className="font-mono text-zinc-300">
+                  <div className="font-mono text-zinc-300 text-right">
                     <span>
-                      {r.requests} req · in {formatTokens(r.input_tokens)} / out {formatTokens(r.output_tokens)} ·{" "}
+                      {r.requests} req · in {formatTokens(r.input_tokens)}
+                      {(() => {
+                        const pct = calcCachePct(r.input_tokens, r.cached_tokens)
+                        return pct !== null ? (
+                          <span
+                            className="text-cyan-300/90"
+                            title={`Кэш промпта: ${formatTokens(r.cached_tokens || 0)} из ${formatTokens(r.input_tokens)} входных`}
+                          >
+                            {" "}
+                            (кэш {pct}%)
+                          </span>
+                        ) : null
+                      })()}{" "}
+                      / out {formatTokens(r.output_tokens)} ·{" "}
                     </span>
                     <span className="text-emerald-300 font-semibold">
                       {formatUsd(r.cost_usd, r.cost_usd_exact)}
@@ -605,7 +695,16 @@ export function MonitorView({ client }: { client: EngineApiClient }) {
                                 </strong>
                               </span>
                               <span>
-                                Токены: <strong className="text-zinc-200">{l.input_tokens}↓ / {l.output_tokens}↑</strong>
+                                Токены:{" "}
+                                <strong className="text-zinc-200">
+                                  {l.input_tokens}↓
+                                  {(l.cached_tokens || 0) > 0 && (
+                                    <span className="text-cyan-300 ml-1">
+                                      (кэш {l.cached_tokens} · {calcCachePct(l.input_tokens, l.cached_tokens)}%)
+                                    </span>
+                                  )}{" "}
+                                  / {l.output_tokens}↑
+                                </strong>
                               </span>
                               {l.retries > 0 && (
                                 <span className="text-amber-300">Ретраи: {l.retries}</span>

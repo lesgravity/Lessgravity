@@ -1741,7 +1741,7 @@ export function App() {
         )}
         {mountedTabs.monitor && (
           <div className={tab === "monitor" ? "h-full w-full lg-fade-in" : "hidden"}>
-            <MonitorView client={client} />
+            <MonitorView client={client} isAdmin={isAdmin} />
           </div>
         )}
         {mountedTabs.plugins && (
