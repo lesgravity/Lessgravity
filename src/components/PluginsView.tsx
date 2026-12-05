@@ -567,7 +567,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
         <div className="px-6 py-2 bg-cyan-500/10 border-b border-cyan-500/25 flex items-center gap-2 text-xs text-cyan-200">
           <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
           <span>
-            Подключённый сервер не поддерживает серверные плагины — все плагины сейчас устанавливаются и работают локально на этом ПК. Обновите сервер до v2.0 для общих серверных плагинов.
+            Подключённый сервер не поддерживает серверные плагины — все плагины сейчас устанавливаются и работают локально на этом ПК. Обновите сервер для поддержки общих серверных плагинов.
           </span>
         </div>
       )}

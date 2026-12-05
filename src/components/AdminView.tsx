@@ -461,7 +461,7 @@ export function AdminView({
                       onChange={(e) =>
                         setSettings({ ...settings, pinnedServerVersion: e.target.value })
                       }
-                      placeholder="пусто = latest (напр. 2.0)"
+                      placeholder="Авто (последняя)"
                       className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 font-mono text-zinc-100 placeholder:text-zinc-600"
                     />
                   </div>
@@ -516,7 +516,7 @@ export function AdminView({
                   <input
                     value={newUsername}
                     onChange={(e) => setNewUsername(e.target.value)}
-                    placeholder="напр. alex"
+                    placeholder="Имя пользователя"
                     className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-zinc-100 placeholder:text-zinc-600"
                   />
                 </div>

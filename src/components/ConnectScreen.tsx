@@ -770,7 +770,7 @@ export function ConnectScreen({
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   className="w-full rounded-xl bg-[#0b0c12] border border-white/[0.09] px-3.5 py-2.5 text-sm font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
-                  placeholder="https://ai.myserver.com or http://127.0.0.1:8787"
+                  placeholder="https://your-server.example или http://127.0.0.1:8787"
                 />
               </div>
 
@@ -828,7 +828,7 @@ export function ConnectScreen({
                 <div>
                   <h2 className="text-base font-semibold text-white">Запустить локально в Docker</h2>
                   <p className="text-xs text-zinc-400">
-                    Установка контейнера с GitHub на этот ПК + автоматическая админка
+                    Автоматическая установка и запуск локального сервера на этом ПК
                   </p>
                 </div>
               </div>
@@ -859,7 +859,7 @@ export function ConnectScreen({
                       <label className="block text-[11px] text-zinc-400 mb-1">
                         {useLocalSource && localSourceMode === "folder"
                           ? "Тег собираемого образа"
-                          : "Docker образ (GHCR)"}
+                          : "Образ сервера"}
                       </label>
                       <input
                         value={dockerImage}
@@ -886,7 +886,7 @@ export function ConnectScreen({
                       onChange={(e) => setUseLocalSource(e.target.checked)}
                       className="accent-cyan-500"
                     />
-                    Использовать локальную папку или образ
+                    Свой образ, архив .tar или Dockerfile
                   </label>
 
                   {useLocalSource && (

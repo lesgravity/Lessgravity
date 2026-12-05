@@ -216,8 +216,8 @@ export function formatErrorMessage(err: unknown, fallback = "Произошла 
   if (/^HTTP 403\b/i.test(clean)) return "Недостаточно прав для этого действия (403)"
   if (/^HTTP 404\b/i.test(clean)) return "Объект не найден на сервере (404)"
   if (/^HTTP 5\d\d\b/i.test(clean)) return `Внутренняя ошибка сервера (${clean})`
-  if (/^This operation was aborted|^The user aborted a request/i.test(clean)) {
-    return "Превышено время ожидания ответа сервера"
+  if (/^This operation was aborted|^The operation was aborted|^The user aborted a request/i.test(clean)) {
+    return "Превышено время ожидания ответа"
   }
   return clean
 }

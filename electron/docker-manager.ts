@@ -533,7 +533,7 @@ ${dataVolBlock}
             logs: this.logs.join("\n"),
             error: buildDir
               ? `В папке ${buildDir} не найден Dockerfile`
-              : "Укажите локальную папку с Dockerfile (например, lessgravity-engine)",
+              : "Укажите папку с Dockerfile",
           }
         }
         this.pushLog(`Building lessgravity-engine locally from ${buildDir}...`)
@@ -585,7 +585,7 @@ ${dataVolBlock}
           adminApiKey,
           isLocalDeploy: true,
           logs: this.logs.join("\n"),
-          error: `Не удалось скачать образ ${image}. Выберите локальный образ или папку с исходниками.`,
+          error: `Не удалось загрузить образ сервера (${image}). Проверьте подключение к интернету или укажите локальный образ.`,
         }
       } else {
         const upRes = await this.runStreaming("docker", ["compose", "up", "-d"], this.deployDir)
@@ -611,7 +611,7 @@ ${dataVolBlock}
         adminApiKey,
         isLocalDeploy: true,
         logs: this.logs.join("\n"),
-        error: "Container started, but /health did not respond within 60 seconds.",
+        error: "Контейнер запущен, но сервер не ответил за 60 секунд.",
       }
     }
 
@@ -672,15 +672,15 @@ ${dataVolBlock}
           const pullErr = pullRes.output || ""
           const isAuthDenied = /denied|unauthorized|403|forbidden|not found/i.test(pullErr)
 
-          // Fallback: if local lessgravity-engine source repo is available, build fresh image locally!
+          // Fallback: if a local Dockerfile build directory is present next to the app, build locally
           if (detectedLocalEngine) {
             this.setUpdateProgress({
               status: "building",
               targetTag: cleanTag,
               image,
-              message: `GHCR недоступен — собираю локальный образ из ${detectedLocalEngine}...`,
+              message: "Сборка локального образа сервера...",
             })
-            this.pushLog(`docker pull failed (${pullErr.slice(0, 200)}); building locally from ${detectedLocalEngine}`)
+            this.pushLog(`docker pull failed (${pullErr.slice(0, 200)}); building local image`)
             this.writeComposeFile({
               image,
               port,
@@ -689,15 +689,15 @@ ${dataVolBlock}
             })
             const buildRes = await this.runStreaming("docker", ["compose", "build"], this.deployDir)
             if (buildRes.code !== 0) {
-              const errMsg = `Не удалось собрать образ из ${detectedLocalEngine}`
+              const errMsg = "Не удалось собрать локальный образ сервера"
               this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
               return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
             }
             builtLocally = true
           } else {
             const errMsg = isAuthDenied
-              ? `Нет доступа к ${image} в GHCR (пакет приватный — откройте видимость Public в настройках GitHub Packages или выполните docker login ghcr.io)`
-              : `Не удалось загрузить образ ${image}: ${pullErr.trim().split(/\r?\n/).pop() || "ошибка docker pull"}`
+              ? `Образ сервера (${image}) временно недоступен для загрузки. Попробуйте позже или выберите другую версию.`
+              : `Не удалось загрузить образ сервера (${image}). Проверьте подключение к интернету и повторите попытку.`
             this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
             return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
           }
@@ -744,7 +744,7 @@ ${dataVolBlock}
         })
         const healthy = await this.waitForHealth(url, 60_000)
         if (!healthy) {
-          const errMsg = "Контейнер запущен, но /health не ответил за 60 сек."
+          const errMsg = "Контейнер запущен, но сервер не ответил за 60 секунд."
           this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
           return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
         }
