@@ -1546,13 +1546,15 @@ export function readPluginDirectoryFiles(dirPath: string): Record<string, string
           rel === "lessgravity-plugin.json" ||
           rel === ".claude-plugin/plugin.json" ||
           rel === "plugin.json" ||
+          rel === "package.json" ||
           rel === ".mcp.json" ||
           rel === "hooks/hooks.json" ||
           rel === "CLAUDE.md" ||
           rel === "AGENTS.md" ||
+          /^readme\.md$/i.test(rel) ||
           /(^|\/)SKILL\.md$/i.test(rel) ||
           /^(?:commands|agents|rules)\/[^/]+\.md$/i.test(rel) ||
-          /^(?:server|desktop|scripts)\/[^/]+(?:\/[^/]+)?\.(?:mjs|cjs|js|json|sh)$/i.test(rel)
+          /^(?:server|desktop|scripts|src|lib)\/(?:[^/]+\/){0,3}[^/]+\.(?:mjs|cjs|js|json|sh)$/i.test(rel)
         ) {
           const text = safeReadText(full, 256 * 1024)
           if (text !== null) files[rel] = text

@@ -62,6 +62,103 @@ export function subscribeLocalPlugins(listener: () => void): () => void {
   }
 }
 
+const GENERIC_PLUGIN_DESC_RE =
+  /^(?:(?:claude(?:\s+code)?|lessgravity)\s+plugin(?:\s*\([^)]*\))?|(?:плагин\s+)?(?:claude(?:\s+code)?|lessgravity)(?:\s+плагин)?(?:\s*\([^)]*\))?|пользовательский\s+плагин|custom\s+plugin|local\s+plugin)$/i
+
+export function isGenericClientPluginDescription(desc: string | null | undefined): boolean {
+  const s = String(desc || "").trim()
+  if (!s) return true
+  return GENERIC_PLUGIN_DESC_RE.test(s)
+}
+
+function extractMarkdownSummary(markdown: string | null | undefined): string {
+  if (!markdown) return ""
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n")
+  let inCodeBlock = false
+  const out: string[] = []
+  for (const raw of lines) {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith("```")) {
+      inCodeBlock = !inCodeBlock
+      continue
+    }
+    if (inCodeBlock) continue
+    if (!trimmed) {
+      if (out.length > 0) break
+      continue
+    }
+    if (
+      trimmed.startsWith("#") ||
+      trimmed.startsWith("![") ||
+      trimmed.startsWith("[![") ||
+      trimmed.startsWith("<") ||
+      /^[-*_]{3,}$/.test(trimmed) ||
+      trimmed.startsWith(">")
+    ) {
+      if (out.length > 0) break
+      continue
+    }
+    out.push(
+      trimmed
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/[`*_~]+/g, "")
+        .trim()
+    )
+    if (out.join(" ").length >= 220) break
+  }
+  const summary = out.join(" ").replace(/\s+/g, " ").trim()
+  if (!summary) return ""
+  return summary.length > 260 ? `${summary.slice(0, 257).trimEnd()}...` : summary
+}
+
+/**
+ * Resolves a meaningful human-readable description for a plugin card/settings header,
+ * replacing empty or legacy generic placeholders (like "Claude Code plugin (6 skills)")
+ * with real info from manifest/skills/rules.
+ */
+export function resolvePluginDisplayDescription(plugin: InstalledPlugin): string {
+  const direct = String(plugin.description || "").trim()
+  if (direct && !isGenericClientPluginDescription(direct)) {
+    return direct
+  }
+  const manifestDesc = String(plugin.manifest?.description || "").trim()
+  if (manifestDesc && !isGenericClientPluginDescription(manifestDesc)) {
+    return manifestDesc
+  }
+  const skills = plugin.skills || []
+  const normName = String(plugin.name || "").trim().toLowerCase()
+  const normSlug = String(plugin.slug || "").trim().toLowerCase()
+  const primarySkill =
+    skills.find((s) => {
+      const sn = String(s.name || "").trim().toLowerCase()
+      const si = String(s.id || "").trim().toLowerCase()
+      return Boolean(s.description?.trim()) && (sn === normName || si === normSlug || sn === normSlug)
+    }) || skills.find((s) => Boolean(s.description?.trim()))
+
+  if (primarySkill?.description?.trim()) {
+    const d = primarySkill.description.trim()
+    return d.length > 260 ? `${d.slice(0, 257).trimEnd()}...` : d
+  }
+
+  for (const r of plugin.rules || []) {
+    const summary = extractMarkdownSummary(r.content)
+    if (summary) return summary
+    if (r.title?.trim()) return r.title.trim()
+  }
+
+  if (skills.length > 0) {
+    const names = skills
+      .map((s) => s.name || s.id || "")
+      .filter(Boolean)
+      .slice(0, 4)
+      .join(", ")
+    if (names) {
+      return `Скиллы: ${names}${skills.length > 4 ? ` и ещё ${skills.length - 4}` : ""}`
+    }
+  }
+  return ""
+}
+
 export function slugifyClientPluginName(raw: string): string {
   const base = String(raw || "")
     .trim()
@@ -343,6 +440,18 @@ export function parseClientPluginFiles(
         : ""
   const now = new Date().toISOString()
 
+  const readmeContent =
+    norm.get("README.md") ||
+    norm.get("readme.md") ||
+    Array.from(norm.entries()).find(([k]) => /^readme\.md$/i.test(k))?.[1] ||
+    ""
+  const rawDesc = String(opts?.description || rawManifest.description || "").trim()
+  const resolvedDesc =
+    (rawDesc && !isGenericClientPluginDescription(rawDesc) ? rawDesc : "") ||
+    extractMarkdownSummary(readmeContent) ||
+    uniqueSkills.find((s) => Boolean(s.description?.trim()))?.description?.trim() ||
+    ""
+
   return {
     id: `local_${slug}`,
     installScope: "local",
@@ -351,7 +460,7 @@ export function parseClientPluginFiles(
     slug,
     name,
     version: String(rawManifest.version || "1.0"),
-    description: String(opts?.description || rawManifest.description || uniqueSkills[0]?.description || "").trim(),
+    description: resolvedDesc,
     author,
     format,
     source: opts?.source || "local",
@@ -446,11 +555,12 @@ export async function migrateLegacyLocalPluginsToServer(
           !p.manifest?.desktop
             ? "claude-code"
             : p.format
+        const resolvedDesc = resolvePluginDisplayDescription(p)
         await postPlugin({
           slug: p.slug,
           name: p.name,
           version: p.version,
-          description: (p.description || "").replace(/^Lessgravity plugin \(/i, "Claude Code plugin ("),
+          description: resolvedDesc,
           author: p.author,
           format: inferredFormat,
           source: p.source,
@@ -767,6 +877,7 @@ export async function importGitHubPluginLocally(
         p === "hooks/hooks.json" ||
         p === "CLAUDE.md" ||
         p === "AGENTS.md" ||
+        /^readme\.md$/i.test(p) ||
         /(^|\/)SKILL\.md$/i.test(p) ||
         /^commands\/[^/]+\.md$/i.test(p) ||
         /^agents\/[^/]+\.md$/i.test(p) ||

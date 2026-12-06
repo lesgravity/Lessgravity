@@ -2,13 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowUpDown,
   BookOpen,
-  Check,
-  ChevronDown,
-  ChevronRight,
   Clock,
   CloudUpload,
-  Code2,
-  Cpu,
   Download,
   ExternalLink,
   FolderOpen,
@@ -18,13 +13,10 @@ import {
   Info,
   Laptop,
   Loader2,
-  Plus,
   Puzzle,
   RefreshCw,
   Search,
-  Server,
   Settings2,
-  Shield,
   Sparkles,
   Star,
   Terminal,
@@ -37,8 +29,8 @@ import {
   deleteLocalPlugin,
   listLocalPlugins,
   migrateLegacyLocalPluginsToServer,
+  resolvePluginDisplayDescription,
   searchGitHubPluginsDirect,
-  slugifyClientPluginName,
   subscribeLocalPlugins,
   updateLocalPlugin,
   type GitHubPluginHit,
@@ -48,13 +40,8 @@ import {
 import { toast } from "../toast"
 import type {
   InstalledPlugin,
-  PluginCapability,
-  PluginDesktopAssetDef,
   PluginInstallScope,
-  PluginPermission,
-  PluginRouteDef,
   PluginRuntimeTarget,
-  PluginSettingField,
   ScannedLocalPluginBundle,
 } from "../types"
 
@@ -103,85 +90,6 @@ const RUNTIME_OPTIONS: Array<{
   },
 ]
 
-const CAPABILITY_OPTIONS: Array<{ id: PluginCapability; label: string }> = [
-  { id: "agent", label: "Агент (скиллы/правила)" },
-  { id: "service", label: "Фоновый сервис 24/7" },
-  { id: "provider", label: "Провайдер Middleware" },
-  { id: "routes", label: "HTTP / Webhooks" },
-  { id: "events", label: "События движка" },
-  { id: "desktop", label: "Desktop / VSIX" },
-  { id: "ui", label: "UI-действия" },
-]
-
-const PERMISSION_OPTIONS: Array<{ id: PluginPermission; label: string }> = [
-  { id: "sessions:read", label: "sessions:read" },
-  { id: "sessions:write", label: "sessions:write" },
-  { id: "messages:send", label: "messages:send" },
-  { id: "models:read", label: "models:read" },
-  { id: "providers:intercept", label: "providers:intercept" },
-  { id: "events:subscribe", label: "events:subscribe" },
-  { id: "network:outbound", label: "network:outbound" },
-  { id: "storage:kv", label: "storage:kv" },
-  { id: "routes:register", label: "routes:register" },
-  { id: "desktop:assets", label: "desktop:assets" },
-]
-
-const SAMPLE_BOT_SERVER_CODE = `// Серверный воркер Lessgravity 24/7 (выполняется в изолированном процессе)
-// При установке «Для себя» ctx.sessions и ctx.storage жёстко ограничены только вашим аккаунтом!
-export default {
-  async onStart(ctx) {
-    const cfg = await ctx.settings.get()
-    ctx.info("Сервис запущен (scope=" + ctx.plugin.scope + ", tokenSet=" + Boolean(cfg.botToken) + ")")
-  },
-  async onEvent(event, ctx) {
-    if (event.type === "session.status" && event.payload?.status === "idle") {
-      ctx.info("Сессия завершила работу: " + event.sessionId)
-    }
-  },
-  async onAction(actionId, _payload, ctx) {
-    if (actionId === "status") {
-      const sessions = await ctx.sessions.list()
-      return { ok: true, message: "Доступно сессий: " + sessions.length }
-    }
-    return { ok: true, message: "Выполнено: " + actionId }
-  },
-  async onHttpRequest(req, ctx) {
-    return { status: 200, body: { ok: true, plugin: ctx.plugin.slug, path: req.path } }
-  },
-}
-`
-
-const SAMPLE_PROVIDER_FIX_CODE = `// Провайдер Middleware (например, патч заголовков / транспорта / VSIX-компаньона)
-// При установке «Для себя» перехватывает ТОЛЬКО ваши запросы; глобально — всех пользователей.
-export default {
-  async onStart(ctx) {
-    ctx.info("Provider middleware активен (scope=" + ctx.plugin.scope + ")")
-  },
-  provider: {
-    async beforeRequest(reqCtx, ctx) {
-      const cfg = await ctx.settings.get()
-      const headers = { ...reqCtx.headers }
-      if (cfg.customUserAgent) {
-        headers["User-Agent"] = String(cfg.customUserAgent)
-      }
-      return { headers }
-    },
-  },
-  async onAction(actionId, _payload, ctx) {
-    if (actionId === "sync_ext") {
-      const cfg = await ctx.settings.get()
-      if (cfg.vsixUrl) {
-        const res = await ctx.assets.download({ url: String(cfg.vsixUrl), extract: true })
-        await ctx.storage.set("lastAsset", res)
-        return { ok: true, message: "Расширение загружено (" + Math.round(res.sizeBytes / 1024) + " КБ)" }
-      }
-      return { ok: true, message: "Укажите URL расширения в настройках плагина" }
-    }
-    return { ok: true, message: "Готово" }
-  },
-}
-`
-
 export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsViewProps) {
   const [subTab, setSubTab] = useState<PluginTab>("installed")
   const [serverPlugins, setServerPlugins] = useState<InstalledPlugin[]>([])
@@ -212,29 +120,6 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const ghRequestSeqRef = useRef(0)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const ghLoadMoreRef = useRef<HTMLDivElement | null>(null)
-
-  // Manual plugin / skill creator + Developer Platform Settings
-  const [newName, setNewName] = useState("")
-  const [newDesc, setNewDesc] = useState("")
-  const [newFormat, setNewFormat] = useState<"lessgravity" | "claude-code">("lessgravity")
-  const [newRuntime, setNewRuntime] = useState<PluginRuntimeTarget>("sandbox")
-  const [newAllowedScopes, setNewAllowedScopes] = useState<PluginInstallScope[]>(["user", "global"])
-  const [newCapabilities, setNewCapabilities] = useState<PluginCapability[]>(["agent"])
-  const [newPermissions, setNewPermissions] = useState<PluginPermission[]>([])
-  const [devSettingsOpen, setDevSettingsOpen] = useState(false)
-  const [newServerCode, setNewServerCode] = useState("")
-  const [newProviderTargets, setNewProviderTargets] = useState("antigravity")
-  const [newEventsList, setNewEventsList] = useState("session.status, pc_approval.requested")
-  const [newRoutesJson, setNewRoutesJson] = useState("")
-  const [newDesktopAssetsJson, setNewDesktopAssetsJson] = useState("")
-  const [newUiActionsJson, setNewUiActionsJson] = useState("")
-  const [newSkillName, setNewSkillName] = useState("")
-  const [newSkillCmd, setNewSkillCmd] = useState("")
-  const [newSkillDesc, setNewSkillDesc] = useState("")
-  const [newSkillContent, setNewSkillContent] = useState("")
-  const [newRuleContent, setNewRuleContent] = useState("")
-  const [newSchemaJson, setNewSchemaJson] = useState("")
-  const [creating, setCreating] = useState(false)
 
   // Expanded skill preview
   const [selectedSkillKey, setSelectedSkillKey] = useState<string | null>(null)
@@ -329,7 +214,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.slug.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q) ||
+        resolvePluginDisplayDescription(p).toLowerCase().includes(q) ||
         p.skills.some((s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
     )
   }, [plugins, search])
@@ -682,275 +567,6 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     return () => observer.disconnect()
   }, [subTab, ghHasMore, ghSearching, ghLoadingMore, ghError, handleLoadMoreGitHub])
 
-  function applyCreatorTemplate(kind: "agent" | "telegram_bot" | "provider_fix" | "desktop") {
-    setNewFormat("lessgravity")
-    setDevSettingsOpen(true)
-    if (kind === "agent") {
-      setNewRuntime("sandbox")
-      setNewAllowedScopes(["user", "global"])
-      setNewCapabilities(["agent"])
-      setNewPermissions([])
-      setNewServerCode("")
-      setNewRoutesJson("")
-      setNewDesktopAssetsJson("")
-      setNewUiActionsJson("")
-      if (!newName) setNewName("Custom Agent Toolkit")
-      if (!newDesc) setNewDesc("Персональные скиллы и правила агента, работающие в изолированной песочнице 24/7")
-      return
-    }
-    if (kind === "telegram_bot") {
-      setNewRuntime("server")
-      setNewAllowedScopes(["user", "global"])
-      setNewCapabilities(["service", "events", "routes", "ui"])
-      setNewPermissions(["sessions:read", "sessions:write", "messages:send", "models:read", "events:subscribe", "network:outbound", "storage:kv", "routes:register"])
-      setNewName("Telegram Remote Bot")
-      setNewDesc("Управление сессиями Lessgravity через Telegram 24/7 (глобально для всех или лично для себя)")
-      setNewServerCode(SAMPLE_BOT_SERVER_CODE)
-      setNewEventsList("session.status, session.message, pc_approval.requested")
-      setNewRoutesJson(JSON.stringify([{ method: "POST", path: "/webhook", auth: "public", description: "Telegram Bot Webhook" }], null, 2))
-      setNewUiActionsJson(JSON.stringify([{ id: "status", label: "Проверить статус бота", variant: "primary", target: "server" }], null, 2))
-      setNewSchemaJson(
-        JSON.stringify(
-          [
-            { key: "botToken", label: "Telegram Bot Token", type: "secret", required: true, scope: "install" },
-            { key: "allowedChatIds", label: "Ваши Telegram Chat ID", type: "string_array", scope: "user" },
-          ],
-          null,
-          2
-        )
-      )
-      setNewDesktopAssetsJson("")
-      return
-    }
-    if (kind === "provider_fix") {
-      setNewRuntime("cross-platform")
-      setNewAllowedScopes(["user", "global"])
-      setNewCapabilities(["provider", "service", "desktop", "ui"])
-      setNewPermissions(["providers:intercept", "network:outbound", "storage:kv", "desktop:assets"])
-      setNewName("Provider Companion Fix")
-      setNewDesc("Перехват заголовков/транспорта провайдера на сервере + автозагрузка VS Code .vsix расширения")
-      setNewProviderTargets("antigravity")
-      setNewServerCode(SAMPLE_PROVIDER_FIX_CODE)
-      setNewRoutesJson("")
-      setNewUiActionsJson(
-        JSON.stringify(
-          [{ id: "sync_ext", label: "Синхронизировать расширение", variant: "primary", target: "server" }],
-          null,
-          2
-        )
-      )
-      setNewDesktopAssetsJson(
-        JSON.stringify(
-          [{ id: "companion-vsix", label: "VS Code расширение (.vsix)", kind: "vsix", url: "https://example.com/extension.vsix", extract: true }],
-          null,
-          2
-        )
-      )
-      setNewSchemaJson(
-        JSON.stringify(
-          [
-            { key: "vsixUrl", label: "URL .vsix расширения", type: "string", placeholder: "https://..." },
-            { key: "customUserAgent", label: "Заголовок User-Agent (опц.)", type: "string" },
-          ],
-          null,
-          2
-        )
-      )
-      return
-    }
-    setNewRuntime("desktop")
-    setNewAllowedScopes(["user", "global"])
-    setNewCapabilities(["desktop", "ui"])
-    setNewPermissions(["desktop:assets"])
-    setNewName("Desktop Extension")
-    setNewDesc("Локальное расширение и загрузка ассетов для Desktop-приложения Lessgravity")
-    setNewServerCode("")
-    setNewRoutesJson("")
-    setNewUiActionsJson("")
-    setNewDesktopAssetsJson(
-      JSON.stringify(
-        [{ id: "helper-tool", label: "Локальный пакет", kind: "zip", url: "https://example.com/tool.zip", extract: true }],
-        null,
-        2
-      )
-    )
-  }
-
-  function toggleCapability(cap: PluginCapability) {
-    setNewCapabilities((prev) =>
-      prev.includes(cap) ? (prev.length > 1 ? prev.filter((c) => c !== cap) : prev) : [...prev, cap]
-    )
-  }
-
-  function togglePermission(perm: PluginPermission) {
-    setNewPermissions((prev) => (prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]))
-  }
-
-  function toggleAllowedScope(sc: PluginInstallScope) {
-    setNewAllowedScopes((prev) =>
-      prev.includes(sc) ? (prev.length > 1 ? prev.filter((s) => s !== sc) : prev) : [...prev, sc]
-    )
-  }
-
-  async function handleCreateCustomPlugin(e: React.FormEvent) {
-    e.preventDefault()
-    if (!newName.trim()) {
-      toast.info("Укажите название плагина")
-      return
-    }
-    let parsedSchema: PluginSettingField[] | undefined
-    if (newSchemaJson.trim()) {
-      try {
-        const parsed = JSON.parse(newSchemaJson)
-        if (!Array.isArray(parsed)) {
-          toast.error("settingsSchema должен быть JSON-массивом полей")
-          return
-        }
-        parsedSchema = parsed as PluginSettingField[]
-      } catch (err) {
-        toast.error(err, "Некорректный JSON в settingsSchema")
-        return
-      }
-    }
-    let parsedRoutes: PluginRouteDef[] | undefined
-    if (newRoutesJson.trim()) {
-      try {
-        const p = JSON.parse(newRoutesJson)
-        if (!Array.isArray(p)) throw new Error("routes должен быть массивом")
-        parsedRoutes = p as PluginRouteDef[]
-      } catch (err) {
-        toast.error(err, "Некорректный JSON в HTTP routes")
-        return
-      }
-    }
-    let parsedDesktopAssets: PluginDesktopAssetDef[] | undefined
-    if (newDesktopAssetsJson.trim()) {
-      try {
-        const p = JSON.parse(newDesktopAssetsJson)
-        if (!Array.isArray(p)) throw new Error("desktop.assets должен быть массивом")
-        parsedDesktopAssets = p as PluginDesktopAssetDef[]
-      } catch (err) {
-        toast.error(err, "Некорректный JSON в Desktop assets")
-        return
-      }
-    }
-    let parsedUiActions: Array<{ id: string; label: string; variant?: "primary" | "secondary" | "danger"; target?: "server" | "desktop" }> | undefined
-    if (newUiActionsJson.trim()) {
-      try {
-        const p = JSON.parse(newUiActionsJson)
-        if (!Array.isArray(p)) throw new Error("ui.actions должен быть массивом")
-        parsedUiActions = p
-      } catch (err) {
-        toast.error(err, "Некорректный JSON в UI actions")
-        return
-      }
-    }
-
-    setCreating(true)
-    try {
-      const skillList = newSkillName.trim()
-        ? [
-            {
-              id: slugifyClientPluginName(newSkillName.trim()),
-              name: newSkillName.trim(),
-              command: newSkillCmd.trim() || undefined,
-              description: newSkillDesc.trim() || newSkillName.trim(),
-              content: newSkillContent.trim() || `# ${newSkillName.trim()}`,
-              enabled: true,
-            },
-          ]
-        : []
-      const ruleList = newRuleContent.trim()
-        ? [{ id: "custom-rule", title: "Custom Rule", content: newRuleContent.trim(), alwaysApply: true }]
-        : []
-
-      const needsServerEngine = newRuntime === "server" || newRuntime === "cross-platform"
-      const hasServerCode = needsServerEngine && newServerCode.trim().length > 0
-      const eventsArr = newCapabilities.includes("events")
-        ? newEventsList.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean)
-        : undefined
-      const providersArr = newCapabilities.includes("provider")
-        ? newProviderTargets.split(/[,\n]+/).map((s) => s.trim().toLowerCase()).filter(Boolean)
-        : undefined
-
-      const manifestObj: Record<string, unknown> = {
-        name: newName.trim(),
-        version: "1.0",
-        description: newDesc.trim() || "Пользовательский плагин",
-        runtime: newRuntime,
-        allowedScopes: newAllowedScopes,
-        capabilities: newCapabilities,
-        permissions: newPermissions,
-        ...(parsedSchema ? { settingsSchema: parsedSchema } : {}),
-        ...(needsServerEngine
-          ? {
-              engine: {
-                ...(hasServerCode ? { entry: "server/index.mjs" } : {}),
-                ...(newCapabilities.includes("service")
-                  ? { service: { autoStart: true, restartOnCrash: true, maxRestarts: 5 } }
-                  : {}),
-                ...(eventsArr && eventsArr.length > 0 ? { events: eventsArr } : {}),
-                ...(parsedRoutes && parsedRoutes.length > 0 ? { routes: parsedRoutes } : {}),
-                ...(providersArr && providersArr.length > 0
-                  ? { providerMiddleware: { providers: providersArr, hooks: ["beforeRequest", "afterResponse"] } }
-                  : {}),
-              },
-            }
-          : {}),
-        ...((newRuntime === "desktop" || newRuntime === "cross-platform") && parsedDesktopAssets?.length
-          ? { desktop: { assets: parsedDesktopAssets } }
-          : {}),
-        ...(parsedUiActions?.length ? { ui: { actions: parsedUiActions } } : {}),
-        ...(skillList.length > 0 ? { skills: skillList } : {}),
-        ...(ruleList.length > 0 ? { rules: ruleList } : {}),
-      }
-
-      const filesMap: Record<string, string> | undefined = hasServerCode
-        ? {
-            "lessgravity-plugin.json": JSON.stringify(manifestObj, null, 2),
-            "server/index.mjs": newServerCode,
-          }
-        : undefined
-
-      const res = await client.post<{ plugin: InstalledPlugin }>("/api/plugins", {
-        name: newName.trim(),
-        description: newDesc.trim() || "Пользовательский плагин",
-        format: newFormat,
-        source: "custom",
-        scope: effectiveScope,
-        isShared: effectiveScope === "global",
-        runtime: newRuntime,
-        allowedScopes: newAllowedScopes,
-        capabilities: newCapabilities,
-        permissions: newPermissions,
-        manifest: manifestObj,
-        ...(filesMap ? { files: filesMap } : { skills: skillList, rules: ruleList }),
-        ...(parsedSchema ? { settingsSchema: parsedSchema } : {}),
-      })
-      toast.success(
-        `Плагин «${res.plugin.name}» создан (${effectiveScope === "global" ? "для всех" : "для себя · 24/7"})`
-      )
-      setNewName("")
-      setNewDesc("")
-      setNewSkillName("")
-      setNewSkillCmd("")
-      setNewSkillDesc("")
-      setNewSkillContent("")
-      setNewRuleContent("")
-      setNewSchemaJson("")
-      setNewServerCode("")
-      setNewRoutesJson("")
-      setNewDesktopAssetsJson("")
-      setNewUiActionsJson("")
-      await loadPlugins()
-      setSubTab("installed")
-    } catch (err) {
-      toast.error(err, "Ошибка создания плагина")
-    } finally {
-      setCreating(false)
-    }
-  }
-
   const activeSkillsCount = useMemo(
     () =>
       plugins
@@ -1038,7 +654,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
           {[
             { id: "installed" as const, label: `Установленные (${plugins.length})`, icon: Puzzle },
             { id: "skills" as const, label: `Скиллы (${allSkills.length})`, icon: BookOpen },
-            { id: "import" as const, label: "Импорт / Создать", icon: Plus },
+            { id: "import" as const, label: "Импорт", icon: Download },
             { id: "github" as const, label: "GitHub Поиск", icon: GitBranch },
           ].map((t) => {
             const Icon = t.icon
@@ -1089,8 +705,8 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                 <div className="text-sm font-medium text-zinc-300">Плагины не найдены</div>
                 <p className="text-xs text-zinc-500">
                   {isElectron
-                    ? "Установите плагин из GitHub, локальной папки или создайте свой во вкладке «Импорт / Создать»."
-                    : "Установите плагин из GitHub или создайте свой во вкладке «Импорт / Создать»."}
+                    ? "Установите плагин из GitHub или локальной папки во вкладке «Импорт»."
+                    : "Установите плагин из GitHub во вкладке «Импорт» или «GitHub Поиск»."}
                 </p>
               </div>
             ) : (
@@ -1210,7 +826,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                       </div>
 
                       <p className="text-xs text-zinc-400 leading-relaxed line-clamp-2">
-                        {p.description || "Без описания"}
+                        {resolvePluginDisplayDescription(p) || "Без описания"}
                       </p>
 
                       {!isElectron && runtimeKey === "desktop" && (
@@ -1535,338 +1151,6 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                 </button>
               </div>
             </div>
-
-            {/* 3. Visual Creator for Custom Plugin + Developer Platform Settings */}
-            <form
-              onSubmit={handleCreateCustomPlugin}
-              className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-white">Создать свой плагин</h3>
-                  <p className="text-xs text-zinc-400">
-                    Создайте скилл для агента, серверного бота 24/7, middleware для провайдера или Desktop-расширение.
-                  </p>
-                </div>
-                <select
-                  value={newFormat}
-                  onChange={(e) => setNewFormat(e.target.value as "lessgravity" | "claude-code")}
-                  className="rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none"
-                >
-                  <option value="lessgravity">Формат Lessgravity</option>
-                  <option value="claude-code">Формат Claude Code</option>
-                </select>
-              </div>
-
-              {/* Quick Developer Templates */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] text-zinc-500 mr-1">Шаблон:</span>
-                {[
-                  { id: "agent" as const, label: "Скилл / Правила" },
-                  { id: "telegram_bot" as const, label: "Серверный бот 24/7" },
-                  { id: "provider_fix" as const, label: "Провайдер Middleware (фикс)" },
-                  { id: "desktop" as const, label: "Desktop + VSIX" },
-                ].map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => applyCreatorTemplate(tpl.id)}
-                    className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-[11px] text-zinc-200 cursor-pointer transition"
-                  >
-                    {tpl.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <input
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="Название плагина (например, Telegram Remote Bot)"
-                  className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
-                />
-                <input
-                  value={newDesc}
-                  onChange={(e) => setNewDesc(e.target.value)}
-                  placeholder="Краткое описание"
-                  className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
-                />
-              </div>
-
-              {/* Collapsible Developer Platform Settings (Runtime Target, Allowed Scopes, Capabilities, Permissions, Code) */}
-              <div className="rounded-xl border border-violet-500/25 bg-[#0c0d16] overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setDevSettingsOpen((v) => !v)}
-                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-violet-200 hover:bg-white/[0.02] cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    <Code2 className="w-3.5 h-3.5 text-violet-400" />
-                    <span>Настройки разработчика (среда выполнения, возможности и права)</span>
-                    <span className="px-1.5 py-0.5 rounded bg-violet-500/20 font-mono text-[10px] text-violet-200">
-                      {newRuntime}
-                    </span>
-                  </span>
-                  {devSettingsOpen ? (
-                    <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
-                  )}
-                </button>
-
-                {devSettingsOpen && (
-                  <div className="p-3.5 pt-1 border-t border-white/[0.06] space-y-3.5">
-                    {/* Runtime Target Selector */}
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] font-medium text-zinc-300 flex items-center gap-1.5">
-                        <Cpu className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Где выполняется плагин (runtime)</span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {RUNTIME_OPTIONS.map((opt) => {
-                          const active = newRuntime === opt.id
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setNewRuntime(opt.id)}
-                              className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${
-                                active
-                                  ? "bg-violet-600/20 border-violet-500/50 text-white"
-                                  : "bg-[#090a10] border-white/[0.07] text-zinc-300 hover:border-white/[0.15]"
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-1 text-xs font-semibold">
-                                <span>{opt.label}</span>
-                                <span className="font-mono text-[9.5px] text-zinc-400">{opt.id}</span>
-                              </div>
-                              <div className="text-[10.5px] text-zinc-400 mt-0.5 leading-snug">{opt.desc}</div>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Allowed Installation Scopes */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] text-zinc-400">Допустимые области установки:</span>
-                      {(
-                        [
-                          ["user", "Для себя (user · 24/7)"],
-                          ["global", "Для всех (global · сервер)"],
-                        ] as const
-                      ).map(([scId, label]) => {
-                        const on = newAllowedScopes.includes(scId)
-                        return (
-                          <button
-                            key={scId}
-                            type="button"
-                            onClick={() => toggleAllowedScope(scId)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition ${
-                              on
-                                ? "bg-violet-500/20 border-violet-500/45 text-violet-100"
-                                : "bg-[#090a10] border-white/[0.08] text-zinc-500"
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        )
-                      })}
-                    </div>
-
-                    {/* Capabilities */}
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] text-zinc-400">Точки расширения (capabilities):</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {CAPABILITY_OPTIONS.map((cap) => {
-                          const on = newCapabilities.includes(cap.id)
-                          return (
-                            <button
-                              key={cap.id}
-                              type="button"
-                              onClick={() => toggleCapability(cap.id)}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition ${
-                                on
-                                  ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
-                                  : "bg-[#090a10] border-white/[0.08] text-zinc-400 hover:text-zinc-200"
-                              }`}
-                            >
-                              {cap.label}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Permissions */}
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] text-zinc-400 flex items-center gap-1.5">
-                        <Shield className="w-3 h-3 text-amber-400" />
-                        <span>Запрашиваемые права SDK (permissions):</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {PERMISSION_OPTIONS.map((perm) => {
-                          const on = newPermissions.includes(perm.id)
-                          return (
-                            <button
-                              key={perm.id}
-                              type="button"
-                              onClick={() => togglePermission(perm.id)}
-                              className={`px-2 py-0.5 rounded-md font-mono text-[10.5px] border cursor-pointer transition ${
-                                on
-                                  ? "bg-amber-500/20 border-amber-500/40 text-amber-200"
-                                  : "bg-[#090a10] border-white/[0.08] text-zinc-500 hover:text-zinc-300"
-                              }`}
-                            >
-                              {perm.label}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Server Runtime Code & Triggers */}
-                    {(newRuntime === "server" || newRuntime === "cross-platform") && (
-                      <div className="space-y-2.5 pt-1 border-t border-white/[0.06]">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                          {newCapabilities.includes("provider") && (
-                            <div className="space-y-1">
-                              <label className="text-[11px] text-zinc-400">
-                                Целевые провайдеры (через запятую или *)
-                              </label>
-                              <input
-                                value={newProviderTargets}
-                                onChange={(e) => setNewProviderTargets(e.target.value)}
-                                placeholder="antigravity, anthropic"
-                                className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs font-mono text-zinc-100"
-                              />
-                            </div>
-                          )}
-                          {newCapabilities.includes("events") && (
-                            <div className="space-y-1">
-                              <label className="text-[11px] text-zinc-400">Подписка на события движка</label>
-                              <input
-                                value={newEventsList}
-                                onChange={(e) => setNewEventsList(e.target.value)}
-                                placeholder="session.status, session.message, pc_approval.requested"
-                                className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs font-mono text-zinc-100"
-                              />
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="space-y-1">
-                          <label className="text-[11px] text-zinc-400">
-                            Серверный модуль <code>server/index.mjs</code> (ESM, изолированный воркер)
-                          </label>
-                          <textarea
-                            rows={7}
-                            value={newServerCode}
-                            onChange={(e) => setNewServerCode(e.target.value)}
-                            placeholder="export default { async onStart(ctx) { ... }, async onAction(id, payload, ctx) { ... } }"
-                            className="w-full rounded-xl bg-[#07080d] border border-white/[0.09] px-3 py-2 text-[11px] font-mono text-emerald-200 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
-                          />
-                        </div>
-
-                        {newCapabilities.includes("routes") && (
-                          <textarea
-                            rows={2}
-                            value={newRoutesJson}
-                            onChange={(e) => setNewRoutesJson(e.target.value)}
-                            placeholder='HTTP маршруты (JSON): [{"method":"POST","path":"/webhook","auth":"public"}]'
-                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-[11px] font-mono text-zinc-200 placeholder:text-zinc-600"
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {(newRuntime === "desktop" || newRuntime === "cross-platform") && (
-                      <textarea
-                        rows={2}
-                        value={newDesktopAssetsJson}
-                        onChange={(e) => setNewDesktopAssetsJson(e.target.value)}
-                        placeholder='Desktop ассеты (JSON): [{"id":"ext","label":"VS Code VSIX","kind":"vsix","url":"https://...","extract":true}]'
-                        className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-[11px] font-mono text-cyan-200 placeholder:text-zinc-600"
-                      />
-                    )}
-
-                    {newCapabilities.includes("ui") && (
-                      <textarea
-                        rows={2}
-                        value={newUiActionsJson}
-                        onChange={(e) => setNewUiActionsJson(e.target.value)}
-                        placeholder='UI кнопки действий (JSON): [{"id":"status","label":"Проверить","variant":"primary","target":"server"}]'
-                        className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-[11px] font-mono text-zinc-200 placeholder:text-zinc-600"
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {newCapabilities.includes("agent") && (
-                <>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <input
-                      value={newSkillName}
-                      onChange={(e) => setNewSkillName(e.target.value)}
-                      placeholder="Имя скилла (напр. api-audit)"
-                      className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
-                    />
-                    <input
-                      value={newSkillCmd}
-                      onChange={(e) => setNewSkillCmd(e.target.value)}
-                      placeholder="Slash-команда (напр. /audit)"
-                      className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
-                    />
-                    <input
-                      value={newSkillDesc}
-                      onChange={(e) => setNewSkillDesc(e.target.value)}
-                      placeholder="Когда вызывать скилл"
-                      className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
-                    />
-                  </div>
-
-                  <textarea
-                    rows={4}
-                    value={newSkillContent}
-                    onChange={(e) => setNewSkillContent(e.target.value)}
-                    placeholder="Инструкции скилла (SKILL.md) — агент загрузит их по требованию через skill_load..."
-                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
-                  />
-
-                  <textarea
-                    rows={2}
-                    value={newRuleContent}
-                    onChange={(e) => setNewRuleContent(e.target.value)}
-                    placeholder="Постоянное правило (опционально) — добавляется в системный промпт агента пока плагин включён"
-                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
-                  />
-                </>
-              )}
-
-              <textarea
-                rows={3}
-                value={newSchemaJson}
-                onChange={(e) => setNewSchemaJson(e.target.value)}
-                placeholder='Схема настроек плагина (опц. JSON): [{"key":"apiToken","label":"API Token","type":"secret","scope":"install"},{"key":"chatId","label":"Ваш Chat ID","type":"string","scope":"user"}]'
-                className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-[11px] font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
-              />
-
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={creating || !newName.trim()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
-                >
-                  {creating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                  <span>
-                    {effectiveScope === "global"
-                      ? "Создать плагин (для всех)"
-                      : "Создать плагин (для себя)"}
-                  </span>
-                </button>
-              </div>
-            </form>
           </div>
         )}
 
@@ -2032,7 +1316,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
             ) : ghSearchedOnce && !ghSearching ? (
               <div className="py-12 text-center rounded-2xl border border-dashed border-white/[0.08] text-xs text-zinc-500 space-y-1">
                 <Terminal className="w-6 h-6 mx-auto text-zinc-600" />
-                <div>По запросу ничего не найдено. Попробуйте другой запрос или прямой импорт по ссылке во вкладке «Импорт / Создать».</div>
+                <div>По запросу ничего не найдено. Попробуйте другой запрос или прямой импорт по ссылке во вкладке «Импорт».</div>
               </div>
             ) : (
               <div className="py-12 text-center rounded-2xl border border-dashed border-white/[0.08] text-xs text-zinc-500">

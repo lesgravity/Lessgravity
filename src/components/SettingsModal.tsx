@@ -39,6 +39,7 @@ import {
 import {
   listLocalPlugins,
   migrateLegacyLocalPluginsToServer,
+  resolvePluginDisplayDescription,
   subscribeLocalPlugins,
   updateLocalPlugin,
 } from "../local-plugins"
@@ -1954,7 +1955,9 @@ export function SettingsModal({
                             {rtBadge.label}
                           </span>
                         </div>
-                        <p className="text-xs text-zinc-400 mt-1">{activePlugin.description}</p>
+                        <p className="text-xs text-zinc-400 mt-1">
+                          {resolvePluginDisplayDescription(activePlugin) || "Без описания"}
+                        </p>
                       </div>
                       <button
                         type="button"
