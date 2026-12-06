@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process"
+import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   closeSync,
@@ -15,6 +15,160 @@ import {
 import os from "node:os"
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
 import WebSocket from "ws"
+
+const PC_SENSITIVE_PATH_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+  { re: /(?:^|\/)\.(?:ssh|aws|gnupg|kube|docker|npmrc|netrc|pypirc|git-credentials)(?:\/|$)/i, reason: "sensitive credential directory/file" },
+  { re: /(?:^|\/)(?:\.zshrc|\.bashrc|\.bash_profile|\.zprofile|\.profile|\.bash_history|\.zsh_history)$/i, reason: "shell startup/history file" },
+  { re: /(?:^|\/)(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|known_hosts)$/i, reason: "SSH key material" },
+  { re: /(?:^|\/)Library\/Keychains(?:\/|$)/i, reason: "macOS Keychain storage" },
+  { re: /^\/(?:etc|root|proc|sys|boot|dev)(?:\/|$)/i, reason: "system directory" },
+  { re: /(?:^|\/)docker\.sock$/i, reason: "Docker socket" },
+]
+
+function assertSafeFollowgPcPath(target: string, projectRoot?: unknown): void {
+  const norm = target.replace(/\\/g, "/")
+  for (const rule of PC_SENSITIVE_PATH_PATTERNS) {
+    if (rule.re.test(norm)) {
+      throw new Error(`Blocked sensitive PC path (${rule.reason}): ${target}`)
+    }
+  }
+  const cleanRoot = typeof projectRoot === "string" ? projectRoot.trim() : ""
+  if (cleanRoot) {
+    const absRoot = resolve(cleanRoot)
+    const rel = relative(absRoot, resolve(target)).replace(/\\/g, "/")
+    if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
+      throw new Error(`Blocked .followg PC path outside project root (${absRoot}): ${target}`)
+    }
+  }
+}
+
+function pcGlobToRegex(pattern: string): RegExp {
+  const norm = String(pattern || "*").replace(/\\/g, "/").replace(/^\.?\//, "")
+  let out = "^"
+  let i = 0
+  while (i < norm.length) {
+    const ch = norm[i]
+    if (ch === "*" && norm[i + 1] === "*") {
+      if (norm[i + 2] === "/") {
+        out += "(?:.*/)?"
+        i += 3
+      } else {
+        out += ".*"
+        i += 2
+      }
+    } else if (ch === "*") {
+      out += "[^/]*"
+      i++
+    } else if (ch === "?") {
+      out += "[^/]"
+      i++
+    } else if (/[.+^$|()[\]{}\\]/.test(ch)) {
+      out += `\\${ch}`
+      i++
+    } else {
+      out += ch
+      i++
+    }
+  }
+  out += "$"
+  return new RegExp(out, "i")
+}
+
+function buildPcCompactDiff(filePath: string, before: string, after: string, maxLines = 44): string {
+  if (before === after) return ""
+  const a = before.split(/\r?\n/)
+  const b = after.split(/\r?\n/)
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start++
+  let endA = a.length - 1
+  let endB = b.length - 1
+  while (endA >= start && endB >= start && a[endA] === b[endB]) {
+    endA--
+    endB--
+  }
+  const ctxStart = Math.max(0, start - 2)
+  const ctxEndA = Math.min(a.length - 1, endA + 2)
+  const ctxEndB = Math.min(b.length - 1, endB + 2)
+  const out: string[] = [
+    `--- a/${filePath}`,
+    `+++ b/${filePath}`,
+    `@@ -${ctxStart + 1},${Math.max(0, ctxEndA - ctxStart + 1)} +${ctxStart + 1},${Math.max(0, ctxEndB - ctxStart + 1)} @@`,
+  ]
+  for (let i = ctxStart; i < start; i++) out.push(` ${a[i]}`)
+  for (let i = start; i <= endA; i++) out.push(`-${a[i]}`)
+  for (let i = start; i <= endB; i++) out.push(`+${b[i]}`)
+  for (let i = endA + 1; i <= ctxEndA; i++) out.push(` ${a[i]}`)
+  return out.length > maxLines ? `${out.slice(0, maxLines).join("\n")}\n... (+${out.length - maxLines} diff lines)` : out.join("\n")
+}
+
+function findPcOccurrenceLines(text: string, needle: string): number[] {
+  const lines: number[] = []
+  let idx = 0
+  while (idx <= text.length) {
+    const pos = text.indexOf(needle, idx)
+    if (pos < 0) break
+    let lineNo = 1
+    for (let i = 0; i < pos; i++) if (text.charCodeAt(i) === 10) lineNo++
+    lines.push(lineNo)
+    idx = pos + Math.max(1, needle.length)
+  }
+  return lines
+}
+
+function applySinglePcTextEdit(
+  source: string,
+  oldText: string,
+  newText: string,
+  targetPath: string,
+  replaceAll = false
+): { updated: string; replaced: number } {
+  if (!oldText) {
+    throw new Error(`old_text must be non-empty for ${targetPath}. Use pc_write_file to overwrite a file.`)
+  }
+  if (source.includes(oldText)) {
+    const lineNos = findPcOccurrenceLines(source, oldText)
+    if (lineNos.length > 1 && !replaceAll) {
+      throw new Error(
+        `Ambiguous edit in ${targetPath}: found ${lineNos.length} occurrences (lines ${lineNos.slice(0, 8).join(", ")}). Include more surrounding lines or pass replace_all: true.`
+      )
+    }
+    const updated = replaceAll ? source.split(oldText).join(newText) : source.replace(oldText, () => newText)
+    return { updated, replaced: replaceAll ? lineNos.length : 1 }
+  }
+  const hasCrlf = source.includes("\r\n")
+  const normSource = source.replace(/\r\n/g, "\n")
+  const normOld = oldText.replace(/\r\n/g, "\n")
+  const normNew = newText.replace(/\r\n/g, "\n")
+  if (normSource.includes(normOld)) {
+    const lineNos = findPcOccurrenceLines(normSource, normOld)
+    if (lineNos.length > 1 && !replaceAll) {
+      throw new Error(
+        `Ambiguous edit in ${targetPath}: found ${lineNos.length} occurrences (lines ${lineNos.slice(0, 8).join(", ")}). Include more context or pass replace_all: true.`
+      )
+    }
+    const replacedNorm = replaceAll ? normSource.split(normOld).join(normNew) : normSource.replace(normOld, () => normNew)
+    return { updated: hasCrlf ? replacedNorm.replace(/\n/g, "\r\n") : replacedNorm, replaced: replaceAll ? lineNos.length : 1 }
+  }
+  throw new Error(`Target snippet not found in ${targetPath}. Re-read the file lines first.`)
+}
+
+function interruptPcShellChildren(child: ChildProcess | null): void {
+  if (!child) return
+  try {
+    if (process.platform !== "win32" && typeof child.pid === "number") {
+      const res = spawnSync("pkill", ["-INT", "-P", String(child.pid)], { stdio: "ignore", timeout: 1000 })
+      if (res.status !== 0) process.kill(-child.pid, "SIGINT")
+    } else {
+      child.kill("SIGINT")
+    }
+  } catch {
+    try {
+      child.kill("SIGINT")
+    } catch {
+      // ignore
+    }
+  }
+}
 
 function computePcLineDiff(
   before: string | null,
@@ -326,6 +480,9 @@ export class PcBridgeClient {
               "pc_read_file",
               "pc_write_file",
               "pc_edit_file",
+              "pc_apply_patch",
+              "pc_grep",
+              "pc_glob",
               "pc_delete_file",
               "pc_run_command",
               "pc_http_probe",
@@ -562,7 +719,6 @@ export class PcBridgeClient {
         }
       }
 
-      case "pc_read_file":
       case "pc_copy_to_sandbox": {
         const target = resolve(String(args.path || ""))
         const st = statSync(target)
@@ -573,10 +729,207 @@ export class PcBridgeClient {
         return { path: target, size: st.size, content }
       }
 
+      case "pc_read_file": {
+        const target = resolve(String(args.path || ""))
+        const st = statSync(target)
+        if (st.size > 4 * 1024 * 1024) {
+          throw new Error(`File too large (${st.size} bytes, limit 4MB)`)
+        }
+        const raw = readFileSync(target, "utf8")
+        const allLines = raw.split(/\r?\n/)
+        const totalLines = allLines.length
+        const startLine = Math.max(1, Math.min(totalLines, Math.floor(Number(args.start_line || 1))))
+        const requestedEnd =
+          typeof args.end_line === "number"
+            ? Math.max(startLine, Math.min(totalLines, Math.floor(args.end_line)))
+            : Math.min(totalLines, startLine + 299)
+        const cappedEnd = Math.min(requestedEnd, startLine + 599)
+        const outLines: string[] = []
+        let chars = 0
+        let actualEnd = startLine - 1
+        for (let i = startLine - 1; i < cappedEnd; i++) {
+          const lineNo = i + 1
+          const rendered = `${lineNo}: ${allLines[i]}`
+          if (chars + rendered.length + 1 > 32_000 && outLines.length > 0) break
+          outLines.push(rendered)
+          chars += rendered.length + 1
+          actualEnd = lineNo
+        }
+        const hasMore = actualEnd < totalLines
+        const truncated = startLine > 1 || hasMore
+        return {
+          path: target,
+          size: st.size,
+          content: outLines.join("\n"),
+          numbered: true,
+          totalLines,
+          startLine,
+          endLine: Math.max(startLine, actualEnd),
+          truncated,
+          hasMore,
+          ...(!truncated && st.size <= 512 * 1024 ? { rawContent: raw } : {}),
+        }
+      }
+
+      case "pc_glob": {
+        const startDir = resolve(String(args.path || os.homedir()))
+        if (!existsSync(startDir)) return { files: [], truncated: false, totalMatched: 0 }
+        const maxResults = Math.max(1, Math.min(500, Number(args.max_results || 150)))
+        const re = pcGlobToRegex(String(args.pattern || "**/*"))
+        const matched: Array<{ path: string; size: number; mtimeMs: number }> = []
+        let visited = 0
+        const walk = (dir: string, depth: number) => {
+          if (depth > 16 || visited >= 25_000) return
+          let items
+          try {
+            items = readdirSync(dir, { withFileTypes: true })
+          } catch {
+            return
+          }
+          for (const item of items) {
+            if (visited >= 25_000) break
+            if (item.name === ".git" || item.name === "node_modules" || item.name === "dist" || item.name === "release") {
+              continue
+            }
+            const full = resolve(dir, item.name)
+            visited++
+            if (item.isDirectory()) {
+              walk(full, depth + 1)
+            } else {
+              const rel = relative(startDir, full).replace(/\\/g, "/")
+              if (re.test(rel) || re.test(item.name)) {
+                try {
+                  const st = statSync(full)
+                  matched.push({ path: rel, size: st.size, mtimeMs: st.mtimeMs })
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
+        }
+        walk(startDir, 0)
+        matched.sort((a, b) => b.mtimeMs - a.mtimeMs)
+        return {
+          root: startDir,
+          files: matched.slice(0, maxResults),
+          truncated: matched.length > maxResults || visited >= 25_000,
+          totalMatched: matched.length,
+        }
+      }
+
+      case "pc_grep": {
+        const pattern = String(args.pattern || "")
+        const targetPath = resolve(String(args.path || os.homedir()))
+        const outputMode = args.output_mode === "files" || args.output_mode === "count" ? args.output_mode : "content"
+        const maxResults = Math.max(1, Math.min(300, Number(args.max_results || 120)))
+        if (!pattern || !existsSync(targetPath)) {
+          return { engine: "node", outputMode, matches: [], truncated: false }
+        }
+        const rgArgs = ["--no-heading", "--color=never", "--glob", "!.git/**", "--glob", "!node_modules/**", "--max-filesize", "512K"]
+        if (args.case_insensitive) rgArgs.push("-i")
+        if (typeof args.glob === "string" && args.glob.trim()) rgArgs.push("--glob", args.glob.trim())
+        if (outputMode === "files") rgArgs.push("-l")
+        else if (outputMode === "count") rgArgs.push("-c")
+        else rgArgs.push("-n")
+        rgArgs.push("--", pattern, targetPath)
+
+        const rg = spawnSync("rg", rgArgs, { cwd: statSync(targetPath).isDirectory() ? targetPath : dirname(targetPath), encoding: "utf8", timeout: 10_000, maxBuffer: 2 * 1024 * 1024 })
+        if (!rg.error && (rg.status === 0 || rg.status === 1)) {
+          const rawLines = (rg.stdout || "").split(/\r?\n/).filter(Boolean)
+          const matches: Array<{ path: string; line?: number; text?: string; count?: number }> = []
+          for (const line of rawLines) {
+            if (matches.length >= maxResults) break
+            if (outputMode === "files") {
+              matches.push({ path: relative(targetPath, resolve(targetPath, line)).replace(/\\/g, "/") || line })
+            } else if (outputMode === "count") {
+              const idx = line.lastIndexOf(":")
+              if (idx > 0) matches.push({ path: line.slice(0, idx), count: Number(line.slice(idx + 1)) || 0 })
+            } else {
+              const m = /^(.+?)[:-](\d+)[:-](.*)$/.exec(line)
+              if (m) matches.push({ path: m[1], line: Number(m[2]), text: m[3].slice(0, 300) })
+            }
+          }
+          return { engine: "rg", outputMode, matches, truncated: rawLines.length > maxResults }
+        }
+
+        let regex: RegExp
+        try {
+          regex = new RegExp(pattern, args.case_insensitive ? "i" : "")
+        } catch {
+          regex = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), args.case_insensitive ? "i" : "")
+        }
+        const globRe = typeof args.glob === "string" && args.glob.trim() ? pcGlobToRegex(args.glob.trim()) : null
+        const matches: Array<{ path: string; line?: number; text?: string; count?: number }> = []
+        let truncated = false
+        const filesToScan: string[] = []
+        if (statSync(targetPath).isFile()) {
+          filesToScan.push(targetPath)
+        } else {
+          const walk = (dir: string, depth: number) => {
+            if (depth > 14 || filesToScan.length >= 12_000) return
+            let items
+            try {
+              items = readdirSync(dir, { withFileTypes: true })
+            } catch {
+              return
+            }
+            for (const item of items) {
+              if (item.name === ".git" || item.name === "node_modules") continue
+              const full = resolve(dir, item.name)
+              if (item.isDirectory()) walk(full, depth + 1)
+              else {
+                const rel = relative(targetPath, full).replace(/\\/g, "/")
+                if (globRe && !globRe.test(rel) && !globRe.test(item.name)) continue
+                filesToScan.push(full)
+              }
+            }
+          }
+          walk(targetPath, 0)
+        }
+        for (const full of filesToScan) {
+          if (matches.length >= maxResults) {
+            truncated = true
+            break
+          }
+          try {
+            const st = statSync(full)
+            if (st.size > 512 * 1024) continue
+            const buf = readFileSync(full)
+            if (buf.subarray(0, 2048).includes(0)) continue
+            const lines = buf.toString("utf8").split(/\r?\n/)
+            const rel = relative(targetPath, full).replace(/\\/g, "/") || full
+            if (outputMode === "files") {
+              if (lines.some((l) => regex.test(l))) matches.push({ path: rel })
+            } else if (outputMode === "count") {
+              let count = 0
+              for (const l of lines) if (regex.test(l)) count++
+              if (count > 0) matches.push({ path: rel, count })
+            } else {
+              for (let i = 0; i < lines.length; i++) {
+                if (!regex.test(lines[i])) continue
+                matches.push({ path: rel, line: i + 1, text: lines[i].slice(0, 280) })
+                if (matches.length >= maxResults) {
+                  truncated = true
+                  break
+                }
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+        return { engine: "node", outputMode, matches, truncated }
+      }
+
       case "pc_run_command": {
         const command = String(args.command || "")
         const cwd = args.cwd ? resolve(String(args.cwd)) : os.homedir()
-        const timeoutMs = Math.min(120_000, Number(args.timeoutMs || 30_000))
+        const rawTimeoutMs =
+          typeof args.timeout_sec === "number"
+            ? Math.round(args.timeout_sec * 1000)
+            : Number(args.timeoutMs || 60_000)
+        const timeoutMs = Math.max(5_000, Math.min(180_000, rawTimeoutMs))
         return await this.runLocalCommand(requestId, command, cwd, timeoutMs)
       }
 
@@ -622,14 +975,46 @@ export class PcBridgeClient {
         const oldText = String(args.old_text || "")
         const newText = String(args.new_text ?? "")
         const original = readFileSync(target, "utf8")
-        if (!original.includes(oldText)) {
-          throw new Error(`Target snippet not found in ${target}`)
-        }
-        const updated = original.split(oldText).join(newText)
-        const replaced = original.split(oldText).length - 1
+        const { updated, replaced } = applySinglePcTextEdit(
+          original,
+          oldText,
+          newText,
+          target,
+          Boolean(args.replace_all)
+        )
         writeFileSync(target, updated, "utf8")
-        const diff = computePcLineDiff(original, updated)
-        return { path: target, replaced, ...diff }
+        const stats = computePcLineDiff(original, updated)
+        const diff = buildPcCompactDiff(target, original, updated)
+        return { path: target, replaced, ...stats, diff, rawContent: updated }
+      }
+
+      case "pc_apply_patch": {
+        const target = resolve(String(args.path || ""))
+        const rawEdits = Array.isArray(args.edits) ? args.edits : []
+        if (rawEdits.length === 0) throw new Error("edits array must contain at least one item")
+        const original = readFileSync(target, "utf8")
+        let current = original
+        let totalReplaced = 0
+        for (let i = 0; i < rawEdits.length; i++) {
+          const obj = rawEdits[i] && typeof rawEdits[i] === "object" ? (rawEdits[i] as Record<string, unknown>) : {}
+          try {
+            const res = applySinglePcTextEdit(
+              current,
+              String(obj.old_text ?? obj.oldText ?? ""),
+              String(obj.new_text ?? obj.newText ?? ""),
+              target,
+              Boolean(obj.replace_all ?? obj.replaceAll)
+            )
+            current = res.updated
+            totalReplaced += res.replaced
+          } catch (err) {
+            throw new Error(`Patch edit #${i + 1} failed (file unchanged): ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        writeFileSync(target, current, "utf8")
+        const stats = computePcLineDiff(original, current)
+        const diff = buildPcCompactDiff(target, original, current)
+        return { path: target, appliedEdits: rawEdits.length, replaced: totalReplaced, ...stats, diff, rawContent: current }
       }
 
       case "pc_delete_file": {
@@ -655,6 +1040,7 @@ export class PcBridgeClient {
 
       case "followg_stat_read": {
         const target = resolve(String(args.path || ""))
+        assertSafeFollowgPcPath(target, args.projectRoot)
         if (!existsSync(target)) {
           return { exists: false, isDir: false, path: target }
         }
@@ -687,6 +1073,7 @@ export class PcBridgeClient {
 
       case "followg_write_file": {
         const target = resolve(String(args.path || ""))
+        assertSafeFollowgPcPath(target, args.projectRoot)
         if (existsSync(target) && statSync(target).isDirectory()) {
           throw new Error(`Skipped directory '${target}': .followg only syncs files`)
         }
@@ -700,6 +1087,7 @@ export class PcBridgeClient {
 
       case "followg_delete_file": {
         const target = resolve(String(args.path || ""))
+        assertSafeFollowgPcPath(target, args.projectRoot)
         if (!existsSync(target)) {
           return { ok: true, deleted: false, path: target }
         }
@@ -1047,8 +1435,12 @@ export class PcBridgeClient {
         if (entry.activeSentinel) {
           throw new Error(`PC terminal '${entry.name}' is currently busy running a command`)
         }
-        const startOffset = entry.buffer.length
-        const token = `__LG_PCDONE_${Date.now()}_${Math.random().toString(36).slice(2, 8)}__`
+        const sentinel = {
+          token: `__LG_PCDONE_${Date.now()}_${Math.random().toString(36).slice(2, 8)}__`,
+          startOffset: entry.buffer.length,
+          resolve: (_res: { exitCode: number; cwd: string }) => {},
+        }
+        const token = sentinel.token
         entry.status = "running"
 
         const done = await new Promise<{ finished: boolean; exitCode: number | null; cwd: string }>((resolveWait) => {
@@ -1063,23 +1455,16 @@ export class PcBridgeClient {
           const timer = setTimeout(() => finish({ finished: false, exitCode: null, cwd: entry.cwd }), waitMs)
           this.runningCommands.set(requestId, {
             kill: () => {
-              try {
-                if (process.platform !== "win32" && typeof entry.child?.pid === "number") {
-                  process.kill(-entry.child.pid, "SIGINT")
-                } else {
-                  entry.child?.kill("SIGINT")
-                }
-              } catch {
-                // ignore
+              interruptPcShellChildren(entry.child)
+              if (entry.activeSentinel === sentinel) {
+                entry.activeSentinel = null
               }
+              entry.status = "idle"
               finish({ finished: false, exitCode: 130, cwd: entry.cwd })
             },
           })
-          entry.activeSentinel = {
-            token,
-            startOffset,
-            resolve: ({ exitCode, cwd }) => finish({ finished: true, exitCode, cwd }),
-          }
+          sentinel.resolve = ({ exitCode, cwd }) => finish({ finished: true, exitCode, cwd })
+          entry.activeSentinel = sentinel
           const line =
             process.platform === "win32"
               ? `${command}\r\necho ${token}:%ERRORLEVEL%:%CD%\r\n`
@@ -1093,7 +1478,7 @@ export class PcBridgeClient {
           status: done.finished ? "idle" : entry.status,
           exitCode: done.exitCode,
           cwd: done.cwd,
-          output: entry.buffer.slice(startOffset),
+          output: entry.buffer.slice(Math.max(0, sentinel.startOffset)),
           offset: entry.buffer.length,
         }
       }
@@ -1120,15 +1505,7 @@ export class PcBridgeClient {
           throw new Error(`PC terminal not found or closed: ${terminalId}`)
         }
         if (args.interrupt) {
-          try {
-            if (process.platform !== "win32" && typeof entry.child.pid === "number") {
-              process.kill(-entry.child.pid, "SIGINT")
-            } else {
-              entry.child.kill("SIGINT")
-            }
-          } catch {
-            // ignore
-          }
+          interruptPcShellChildren(entry.child)
           if (entry.activeSentinel) {
             const w = entry.activeSentinel
             entry.activeSentinel = null

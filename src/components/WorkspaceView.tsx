@@ -421,6 +421,8 @@ export function WorkspaceView({
             ? prev
             : { phase, label, detail, startedAt: Date.now() }
         )
+      } else if (event.type === "session.delta_reset" && event.sessionId === activeSessionId) {
+        resetStreamingBuffers()
       } else if (event.type === "session.delta" && event.sessionId === activeSessionId) {
         const delta = String(event.payload?.delta || "")
         if (delta) {
