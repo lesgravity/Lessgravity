@@ -141,6 +141,9 @@ export function TerminalPanel({
     )
   }
 
+  const isElectron = Boolean(window.lessgravityDesktop)
+  const showPcTerminalBtn = isElectron || pcOnline
+
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
       {/* Toolbar: Open Sandbox or PC Terminal */}
@@ -156,21 +159,23 @@ export function TerminalPanel({
           <Server className="w-3 h-3" />
           <span>Песочница</span>
         </button>
-        <button
-          type="button"
-          disabled={opening || !pcOnline}
-          onClick={() => handleOpen("pc")}
-          className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-[11px] font-medium text-cyan-200 transition cursor-pointer disabled:opacity-40"
-          title={
-            pcOnline
-              ? "Открыть терминал на вашем ПК (через PC Bridge)"
-              : "Подключите PC Bridge для локальных терминалов на ПК"
-          }
-        >
-          <Plus className="w-3 h-3" />
-          <Laptop className="w-3 h-3" />
-          <span>ПК</span>
-        </button>
+        {showPcTerminalBtn && (
+          <button
+            type="button"
+            disabled={opening || !pcOnline}
+            onClick={() => handleOpen("pc")}
+            className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-[11px] font-medium text-cyan-200 transition cursor-pointer disabled:opacity-40"
+            title={
+              pcOnline
+                ? "Открыть терминал на вашем ПК (через PC Bridge)"
+                : "Подключите PC Bridge для локальных терминалов на ПК"
+            }
+          >
+            <Plus className="w-3 h-3" />
+            <Laptop className="w-3 h-3" />
+            <span>ПК</span>
+          </button>
+        )}
       </div>
 
       {/* Terminal Tabs */}
@@ -297,8 +302,9 @@ export function TerminalPanel({
           <Terminal className="w-7 h-7 text-zinc-600" />
           <div className="text-xs font-medium text-zinc-300">Нет активных терминалов</div>
           <p className="text-[11px] text-zinc-500 leading-relaxed max-w-[240px]">
-            Агент может открывать несколько постоянных терминалов в песочнице или на ПК, сохраняя
-            состояние окружения и экономя токены.
+            {showPcTerminalBtn
+              ? "Агент может открывать несколько постоянных терминалов в песочнице или на ПК, сохраняя состояние окружения и экономя токены."
+              : "Агент может открывать несколько постоянных изолированных терминалов в песочнице, сохраняя состояние окружения и экономя токены."}
           </p>
         </div>
       )}

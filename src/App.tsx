@@ -643,7 +643,7 @@ export function App() {
       const isLocalTarget = Boolean(
         activeProfile.isLocalDocker || auth.server.isLocalDeploy || isLocalUrl
       )
-      const canAdminServer = Boolean(auth.user.role === "admin" || isLocalTarget)
+      const canAdminServer = auth.user.role === "admin"
       const curDockerProg = await window.lessgravityDesktop
         ?.dockerGetUpdateProgress?.()
         .catch(() => null)
@@ -727,10 +727,10 @@ export function App() {
           )
         }
       }
-      if (serverNeedsSync && updateStatus.recommendedServerVersion) {
+      if (serverNeedsSync && updateStatus.recommendedServerVersion && auth?.user.role === "admin") {
         const targetSrv = formatTwoDigitVersion(updateStatus.recommendedServerVersion)
         const isLocalUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeProfile?.url || "")
-        if (updateStatus.selfUpdateSupported && (auth?.user.role === "admin" || activeProfile?.isLocalDocker || auth?.server.isLocalDeploy)) {
+        if (updateStatus.selfUpdateSupported) {
           await triggerServerSelfUpdate(targetSrv)
         } else if (
           (activeProfile?.isLocalDocker || auth?.server.isLocalDeploy || isLocalUrl) &&
@@ -824,8 +824,7 @@ export function App() {
   // Global IDE-grade keyboard shortcuts (⌘K, ⌘N, ⌘B, ⌘\, ⌘1..7, ⌘/)
   useEffect(() => {
     if (!activeProfile || !auth || !client) return
-    const isAdminUser =
-      auth.user.role === "admin" || activeProfile.isLocalDocker || auth.server.isLocalDeploy
+    const isAdminUser = auth.user.role === "admin"
     const orderedTabs: NavTab[] = [
       "workspace",
       "dashboard",
@@ -1011,7 +1010,8 @@ export function App() {
   const isLocalDockerServer = Boolean(
     activeProfile.isLocalDocker || auth.server.isLocalDeploy || (isElectron && isLocalEngineUrl)
   )
-  const isAdmin = auth.user.role === "admin" || activeProfile.isLocalDocker || auth.server.isLocalDeploy
+  const isAdmin = auth.user.role === "admin"
+  const canManageUpdates = isElectron || isAdmin
   const effectivePcOnline = pcBridgeState ? pcBridgeState.connected : auth.server.pcOnline
   const serverVersionDisplay = formatTwoDigitVersion(updateStatus?.serverVersion || auth.server.version)
   const clientVersionDisplay = runtimeClientVersion
@@ -1120,21 +1120,25 @@ export function App() {
         setTimeout(() => dispatchWorkspaceAction("export_markdown"), 0)
       },
     },
-    {
-      id: "act_import_sessions",
-      group: "Быстрые действия",
-      label: "Импорт сессий и проектов из ИИ-приложений на ПК",
-      icon: <Download className="w-3.5 h-3.5" />,
-      keywords: "import claude codex antigravity gemini copilot zcode импорт сессии проекты",
-      onRun: () => {
-        switchTab("workspace")
-        setTimeout(() => dispatchWorkspaceAction("open_session_import"), 50)
-      },
-    },
+    ...(isElectron
+      ? [
+          {
+            id: "act_import_sessions",
+            group: "Быстрые действия",
+            label: "Импорт сессий и проектов из ИИ-приложений на ПК",
+            icon: <Download className="w-3.5 h-3.5" />,
+            keywords: "import claude codex antigravity gemini copilot zcode импорт сессии проекты",
+            onRun: () => {
+              switchTab("workspace")
+              setTimeout(() => dispatchWorkspaceAction("open_session_import"), 50)
+            },
+          },
+        ]
+      : []),
     {
       id: "act_plugins",
       group: "Быстрые действия",
-      label: "Открыть плагины и скиллы (Claude / Lessgravity)",
+      label: "Открыть плагины и скиллы",
       icon: <Puzzle className="w-3.5 h-3.5" />,
       keywords: "plugins skills claude github плагины скиллы",
       onRun: () => switchTab("plugins"),
@@ -1145,20 +1149,24 @@ export function App() {
       label: "Открыть настройки приложения и плагинов",
       shortcut: `${modSymbol},`,
       icon: <Settings className="w-3.5 h-3.5" />,
-      keywords: "settings preferences updates version postgresql настройки версии обновления",
+      keywords: "settings preferences настройки плагины",
       onRun: () => setSettingsState({ open: true, section: "general" }),
     },
-    {
-      id: "act_check_updates",
-      group: "Быстрые действия",
-      label: "Проверить обновления и совместимость версий",
-      icon: <ArrowUpCircle className="w-3.5 h-3.5" />,
-      keywords: "update version docker client sync обновления версии",
-      onRun: () => {
-        setSettingsState({ open: true, section: "updates" })
-        refreshUpdateStatus(true).catch(() => {})
-      },
-    },
+    ...(canManageUpdates
+      ? [
+          {
+            id: "act_check_updates",
+            group: "Быстрые действия",
+            label: "Проверить обновления и совместимость версий",
+            icon: <ArrowUpCircle className="w-3.5 h-3.5" />,
+            keywords: "update version docker client sync обновления версии",
+            onRun: () => {
+              setSettingsState({ open: true, section: "updates" })
+              refreshUpdateStatus(true).catch(() => {})
+            },
+          },
+        ]
+      : []),
     {
       id: "act_notifications",
       group: "Быстрые действия",
@@ -1369,7 +1377,9 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setSettingsState({ open: true, section: "updates" })}
+              onClick={() =>
+                setSettingsState({ open: true, section: canManageUpdates ? "updates" : "general" })
+              }
               onContextMenu={(e) => {
                 if (!isElectron) return
                 e.preventDefault()
@@ -1380,7 +1390,7 @@ export function App() {
                   ? `Клиент Desktop v${clientVersionDisplay} · ПК Bridge ${
                       effectivePcOnline ? `Online (${pcBridgeState?.hostname || "ПК"})` : "выкл."
                     } — ЛКМ: версии, ПКМ: вкл/выкл Bridge`
-                  : `Клиент Web v${clientVersionDisplay} — настройки и версии`
+                  : `Клиент Web v${clientVersionDisplay}`
               }
               className={`relative w-9 h-9 rounded-xl border bg-[#11121b] hover:border-violet-500/45 hover:bg-violet-500/15 flex flex-col items-center justify-center transition cursor-pointer ${
                 !versionsCompatible
@@ -1501,16 +1511,18 @@ export function App() {
               </div>
               <div className="text-[10px] font-mono text-zinc-500 truncate">{activeProfile.url}</div>
               <div className="flex items-center justify-between text-[10px] pt-0.5">
-                <span
-                  className={
-                    isAdmin ? "text-violet-300 font-semibold" : "text-cyan-300 font-medium"
-                  }
-                >
-                  {auth.user.isMasterAdmin ? "Master Admin (.env)" : auth.user.role.toUpperCase()}
-                </span>
-                <span className="text-zinc-500 group-hover:text-zinc-300 truncate transition">
-                  @{auth.user.username}
-                </span>
+                {isAdmin ? (
+                  <span className="text-violet-300 font-semibold">
+                    {auth.user.isMasterAdmin ? "Master Admin (.env)" : "ADMIN"}
+                  </span>
+                ) : (
+                  <span className="text-cyan-300 font-medium truncate">@{auth.user.username}</span>
+                )}
+                {isAdmin && (
+                  <span className="text-zinc-500 group-hover:text-zinc-300 truncate transition">
+                    @{auth.user.username}
+                  </span>
+                )}
               </div>
             </button>
 
@@ -1518,14 +1530,22 @@ export function App() {
             <div
               role="button"
               tabIndex={0}
-              onClick={() => setSettingsState({ open: true, section: "updates" })}
+              onClick={() =>
+                setSettingsState({ open: true, section: canManageUpdates ? "updates" : "general" })
+              }
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault()
-                  setSettingsState({ open: true, section: "updates" })
+                  setSettingsState({ open: true, section: canManageUpdates ? "updates" : "general" })
                 }
               }}
-              title="Клиент, статус PC Bridge и управление обновлениями"
+              title={
+                isElectron
+                  ? "Клиент, статус PC Bridge и управление обновлениями"
+                  : canManageUpdates
+                    ? "Веб-клиент и управление версией сервера"
+                    : "Веб-клиент Lessgravity"
+              }
               className={`w-full text-left rounded-xl border p-2 space-y-1 transition cursor-pointer ${
                 !versionsCompatible
                   ? "border-amber-500/40 bg-[#11121b] hover:border-amber-400/60 hover:bg-[#151726]"
@@ -1664,7 +1684,7 @@ export function App() {
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              {updateStatus?.recommendedCommonVersion && (
+              {canManageUpdates && updateStatus?.recommendedCommonVersion && (
                 <button
                   type="button"
                   disabled={syncingMismatch || isClientUpdateBusy || isDockerUpdateBusy}
@@ -1684,13 +1704,15 @@ export function App() {
                         : `Обновить до v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}`}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setSettingsState({ open: true, section: "updates" })}
-                className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-amber-100 text-[11px] transition cursor-pointer"
-              >
-                Настройки версий
-              </button>
+              {canManageUpdates && (
+                <button
+                  type="button"
+                  onClick={() => setSettingsState({ open: true, section: "updates" })}
+                  className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-amber-100 text-[11px] transition cursor-pointer"
+                >
+                  Настройки версий
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setUpdateBannerDismissed(true)}
@@ -1716,7 +1738,7 @@ export function App() {
         )}
         {mountedTabs.dashboard && (
           <div className={tab === "dashboard" ? "h-full w-full lg-fade-in" : "hidden"}>
-            <DashboardView client={client} onNavigate={(next) => switchTab(next)} />
+            <DashboardView client={client} isAdmin={isAdmin} onNavigate={(next) => switchTab(next)} />
           </div>
         )}
         {mountedTabs.accounts && (

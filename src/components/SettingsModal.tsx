@@ -6,15 +6,19 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Cpu,
   Database,
   Download,
   Eye,
   EyeOff,
+  FolderOpen,
   Globe,
   Laptop,
   Loader2,
+  Play,
   Puzzle,
   RefreshCw,
+  RotateCw,
   Save,
   Search,
   Server,
@@ -22,7 +26,9 @@ import {
   Shield,
   Sliders,
   Sparkles,
+  Square,
   Terminal,
+  User,
   X,
 } from "lucide-react"
 import {
@@ -36,15 +42,26 @@ import type {
   AuthMeResponse,
   ClientUpdateProgress,
   ClientUpdaterConfig,
+  DesktopPluginAssetsStatus,
   DockerUpdateProgress,
   InstalledPlugin,
   PcBridgeState,
+  PluginRuntimeLogEntry,
+  PluginRuntimeStatus,
+  PluginRuntimeTarget,
   PluginSettingField,
   ServerSelfUpdateProgress,
   ServerSettings,
   UpdateStatusResponse,
 } from "../types"
 import { areVersionsCompatible, CLIENT_VERSION, formatTwoDigitVersion } from "../version"
+
+const RUNTIME_BADGE_META: Record<PluginRuntimeTarget, { label: string; cls: string }> = {
+  sandbox: { label: "Песочница 24/7", cls: "bg-zinc-500/15 text-zinc-300 border-zinc-500/25" },
+  server: { label: "Сервер 24/7", cls: "bg-emerald-500/15 text-emerald-200 border-emerald-500/30" },
+  desktop: { label: "Desktop", cls: "bg-cyan-500/15 text-cyan-200 border-cyan-500/30" },
+  "cross-platform": { label: "Сервер + Desktop", cls: "bg-violet-500/15 text-violet-200 border-violet-500/30" },
+}
 
 export type SettingsSectionId =
   | "general"
@@ -143,19 +160,42 @@ export function SettingsModal({
   const [updatingServer, setUpdatingServer] = useState(false)
   const [serverUpdateCommands, setServerUpdateCommands] = useState<string[] | null>(null)
 
-  // Dynamic plugin settings
+  // Dynamic plugin settings & runtime controls
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([])
   const [pluginDrafts, setPluginDrafts] = useState<Record<string, Record<string, unknown>>>({})
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({})
   const [savingPluginId, setSavingPluginId] = useState<string | null>(null)
+  const [runtimeBusyId, setRuntimeBusyId] = useState<string | null>(null)
+  const [pluginLogsMap, setPluginLogsMap] = useState<Record<string, PluginRuntimeLogEntry[]>>({})
+  const [showLogsPluginId, setShowLogsPluginId] = useState<string | null>(null)
+  const [actionBusyKey, setActionBusyKey] = useState<string | null>(null)
+  const [desktopAssetsMap, setDesktopAssetsMap] = useState<Record<string, DesktopPluginAssetsStatus>>({})
+  const [installingAssetsId, setInstallingAssetsId] = useState<string | null>(null)
 
   const isElectron = Boolean(window.lessgravityDesktop)
+  const canManageUpdates = isElectron || isAdmin
+
+  const visibleCoreSections = useMemo(
+    () =>
+      CORE_SECTIONS.filter((s) => {
+        if (s.id === "general") return true
+        if (s.id === "import") return isElectron
+        if (s.id === "updates") return canManageUpdates
+        // "agent", "sandbox", "gateway" are server-wide admin configurations
+        return isAdmin
+      }),
+    [isAdmin, isElectron, canManageUpdates]
+  )
 
   useEffect(() => {
-    if (open) {
+    if (!open) return
+    if (initialSection.startsWith("plugin:")) {
       setSection(initialSection)
+      return
     }
-  }, [open, initialSection])
+    const allowed = visibleCoreSections.some((s) => s.id === initialSection)
+    setSection(allowed ? initialSection : "general")
+  }, [open, initialSection, visibleCoreSections])
 
   useEffect(() => {
     if (!open) return
@@ -185,12 +225,15 @@ export function SettingsModal({
       if (setRes?.database) setDbInfo(setRes.database)
       const combinedPlugins: InstalledPlugin[] = [
         ...(plgRes?.plugins || []).map((p) => ({ ...p, installScope: "server" as const })),
-        ...localList.map((p) => ({ ...p, installScope: "local" as const })),
+        ...(isElectron ? localList.map((p) => ({ ...p, installScope: "local" as const })) : []),
       ]
       setPlugins(combinedPlugins)
       const drafts: Record<string, Record<string, unknown>> = {}
       for (const p of combinedPlugins) {
-        drafts[p.id] = { ...(p.settingsValues || {}) }
+        const isEditableByUser = p.installScope === "local" || p.canEdit !== false
+        drafts[p.id] = isEditableByUser
+          ? { ...(p.settingsValues || {}) }
+          : { ...(p.settingsValues || {}), ...(p.userSettingsValues || {}) }
       }
       setPluginDrafts(drafts)
       if (updCfg) setClientUpdaterCfg(updCfg)
@@ -220,11 +263,11 @@ export function SettingsModal({
 
   const filteredCore = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return CORE_SECTIONS
-    return CORE_SECTIONS.filter(
+    if (!q) return visibleCoreSections
+    return visibleCoreSections.filter(
       (s) => s.label.toLowerCase().includes(q) || s.keywords.toLowerCase().includes(q)
     )
-  }, [search])
+  }, [search, visibleCoreSections])
 
   const filteredPlugins = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -395,13 +438,13 @@ export function SettingsModal({
       Boolean(targetServer) && !areVersionsCompatible(serverVersionDisplay, targetServer)
     const clientNeeds =
       Boolean(targetClient) && !areVersionsCompatible(clientVersionDisplay, targetClient)
-    if (serverNeeds && (isAdmin || isLocalDocker)) {
+    if (serverNeeds && isAdmin) {
       await handleUpdateServerVersion(targetServer)
     }
-    if (clientNeeds) {
+    if (clientNeeds && isElectron) {
       await handleDownloadClientVersion(targetClient)
     }
-    if (!serverNeeds && !clientNeeds) {
+    if ((!serverNeeds || !isAdmin) && (!clientNeeds || !isElectron)) {
       await onRefreshUpdateStatus(true)
     }
   }
@@ -416,12 +459,47 @@ export function SettingsModal({
         if (updated) {
           setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? updated : p)))
         }
-      } else {
+      } else if (plugin.canEdit !== false) {
         const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
           settingsValues: pluginDrafts[plugin.id] || {},
         })
         setPlugins((prev) =>
-          prev.map((p) => (p.id === plugin.id ? { ...res.plugin, installScope: "server" as const } : p))
+          prev.map((p) =>
+            p.id === plugin.id
+              ? {
+                  ...res.plugin,
+                  installScope: "server" as const,
+                  canEdit: plugin.canEdit,
+                  canDelete: plugin.canDelete,
+                }
+              : p
+          )
+        )
+      } else {
+        // Regular user saving personal `scope: "user"` fields on a global shared plugin
+        const userOnlyDraft: Record<string, unknown> = {}
+        const curDraft = pluginDrafts[plugin.id] || {}
+        for (const f of plugin.settingsSchema) {
+          if (f.scope === "user" && curDraft[f.key] !== undefined) {
+            userOnlyDraft[f.key] = curDraft[f.key]
+          }
+        }
+        const saved = await client.patch<{
+          enabledOverride: boolean | null
+          settingsValues: Record<string, unknown>
+        }>(`/api/plugins/${plugin.id}/user-settings`, {
+          settingsValues: userOnlyDraft,
+        })
+        setPlugins((prev) =>
+          prev.map((p) =>
+            p.id === plugin.id
+              ? {
+                  ...p,
+                  userSettingsValues: saved.settingsValues,
+                  userEnabledOverride: saved.enabledOverride,
+                }
+              : p
+          )
         )
       }
       toast.success(`Настройки плагина «${plugin.name}» сохранены`)
@@ -439,18 +517,149 @@ export function SettingsModal({
         if (updated) {
           setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? updated : p)))
         }
-      } else {
+      } else if (plugin.canEdit !== false) {
         const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
           enabled: !plugin.enabled,
         })
         setPlugins((prev) =>
-          prev.map((p) => (p.id === plugin.id ? { ...res.plugin, installScope: "server" as const } : p))
+          prev.map((p) =>
+            p.id === plugin.id
+              ? {
+                  ...res.plugin,
+                  installScope: "server" as const,
+                  canEdit: plugin.canEdit,
+                  canDelete: plugin.canDelete,
+                }
+              : p
+          )
         )
+      } else {
+        const curActive = plugin.enabled && plugin.userEnabledOverride !== false
+        const saved = await client.patch<{
+          enabledOverride: boolean | null
+          settingsValues: Record<string, unknown>
+        }>(`/api/plugins/${plugin.id}/user-settings`, {
+          enabledOverride: !curActive,
+        })
+        setPlugins((prev) =>
+          prev.map((p) =>
+            p.id === plugin.id ? { ...p, userEnabledOverride: saved.enabledOverride } : p
+          )
+        )
+        toast.success(!curActive ? `Плагин «${plugin.name}» включён для вас` : `Плагин «${plugin.name}» отключён для вас`)
       }
     } catch (err) {
       toast.error(err, "Ошибка переключения плагина")
     }
   }
+
+  async function handlePluginRuntimeAction(plugin: InstalledPlugin, action: "start" | "restart" | "stop") {
+    setRuntimeBusyId(plugin.id)
+    try {
+      const res = await client.post<{ ok: boolean; status: PluginRuntimeStatus }>(
+        `/api/plugins/${plugin.id}/runtime/${action}`
+      )
+      setPlugins((prev) =>
+        prev.map((p) => (p.id === plugin.id ? { ...p, runtimeStatus: res.status } : p))
+      )
+      if (res.status.logsTail) {
+        setPluginLogsMap((prev) => ({ ...prev, [plugin.id]: res.status.logsTail || [] }))
+      }
+      toast.success(
+        action === "stop"
+          ? `Сервис «${plugin.name}» остановлен`
+          : `Сервис «${plugin.name}» ${res.status.state === "running" ? "запущен" : res.status.state}`
+      )
+    } catch (err) {
+      toast.error(err, "Ошибка управления сервисом плагина")
+    } finally {
+      setRuntimeBusyId(null)
+    }
+  }
+
+  async function handleRefreshPluginLogs(pluginId: string) {
+    try {
+      const res = await client.get<{ status: PluginRuntimeStatus; logs: PluginRuntimeLogEntry[] }>(
+        `/api/plugins/${pluginId}/runtime`
+      )
+      setPlugins((prev) =>
+        prev.map((p) => (p.id === pluginId ? { ...p, runtimeStatus: res.status } : p))
+      )
+      setPluginLogsMap((prev) => ({ ...prev, [pluginId]: res.logs || [] }))
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleInvokePluginUiAction(plugin: InstalledPlugin, actionId: string, target?: "server" | "desktop") {
+    const key = `${plugin.id}:${actionId}`
+    setActionBusyKey(key)
+    try {
+      if (target === "desktop") {
+        const assets = plugin.manifest?.desktop?.assets || []
+        if (assets.length > 0) {
+          await handleInstallDesktopAssets(plugin)
+        } else {
+          toast.info("Действие выполнено в Desktop-приложении")
+        }
+        return
+      }
+      const res = await client.post<{ ok: boolean; result?: { message?: string } }>(
+        `/api/plugins/${plugin.id}/action`,
+        { actionId }
+      )
+      const msg =
+        res.result && typeof res.result === "object" && typeof res.result.message === "string"
+          ? res.result.message
+          : "Действие выполнено"
+      toast.success(msg)
+      await handleRefreshPluginLogs(plugin.id)
+    } catch (err) {
+      toast.error(err, "Ошибка выполнения действия плагина")
+    } finally {
+      setActionBusyKey(null)
+    }
+  }
+
+  async function handleInstallDesktopAssets(plugin: InstalledPlugin) {
+    const assets = plugin.manifest?.desktop?.assets || []
+    if (!window.lessgravityDesktop?.pluginsDesktopInstallAssets || assets.length === 0) return
+    setInstallingAssetsId(plugin.id)
+    const tid = toast.loading(`Загрузка Desktop-ассетов для «${plugin.name}»...`)
+    try {
+      const res = await window.lessgravityDesktop.pluginsDesktopInstallAssets(plugin.id, assets)
+      setDesktopAssetsMap((prev) => ({ ...prev, [plugin.id]: res.status }))
+      if (res.ok) {
+        toast.success(`Установлено ассетов: ${res.status.installed.length}`, { id: tid })
+      } else {
+        toast.error(res.error || "Ошибка установки ассетов", { id: tid })
+      }
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setInstallingAssetsId(null)
+    }
+  }
+
+  useEffect(() => {
+    if (!open || !section.startsWith("plugin:")) return
+    const pid = section.slice("plugin:".length)
+    const found = plugins.find((p) => p.id === pid)
+    if (!found) return
+    if (found.installScope !== "local" && (found.runtime === "server" || found.runtime === "cross-platform")) {
+      handleRefreshPluginLogs(found.id).catch(() => {})
+    }
+    if (
+      isElectron &&
+      found.manifest?.desktop?.assets?.length &&
+      window.lessgravityDesktop?.pluginsDesktopAssetsStatus
+    ) {
+      window.lessgravityDesktop
+        .pluginsDesktopAssetsStatus(found.id)
+        .then((st) => setDesktopAssetsMap((prev) => ({ ...prev, [found.id]: st })))
+        .catch(() => {})
+    }
+  }, [open, section, isElectron])
 
   function renderPluginField(pluginId: string, field: PluginSettingField) {
     const values = pluginDrafts[pluginId] || {}
@@ -775,10 +984,16 @@ export function SettingsModal({
                           className={`px-1 py-0.5 rounded text-[8.5px] font-medium ${
                             p.installScope === "local"
                               ? "bg-cyan-500/15 text-cyan-300"
-                              : "bg-emerald-500/15 text-emerald-300"
+                              : p.scope === "user" || !p.isShared
+                                ? "bg-violet-500/15 text-violet-300"
+                                : "bg-emerald-500/15 text-emerald-300"
                           }`}
                         >
-                          {p.installScope === "local" ? "ПК" : "Сервер"}
+                          {p.installScope === "local"
+                            ? "ПК"
+                            : p.scope === "user" || !p.isShared
+                              ? "Личный"
+                              : "Общий"}
                         </span>
                         {p.settingsSchema.length > 0 && (
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9px] font-mono text-zinc-400">
@@ -808,13 +1023,8 @@ export function SettingsModal({
               <h2 className="text-sm font-semibold text-white truncate">
                 {activePlugin
                   ? `Плагин: ${activePlugin.name}`
-                  : CORE_SECTIONS.find((c) => c.id === section)?.label || "Настройки"}
+                  : visibleCoreSections.find((c) => c.id === section)?.label || "Настройки"}
               </h2>
-              {!isAdmin && (section === "agent" || section === "sandbox" || section === "gateway") && (
-                <p className="text-[11px] text-amber-300/80 mt-0.5">
-                  Серверные параметры доступны только для просмотра (требуется роль Admin).
-                </p>
-              )}
             </div>
             <div className="flex items-center gap-2">
               {isAdmin && serverSettings && (section === "agent" || section === "sandbox" || section === "gateway") && (
@@ -1092,12 +1302,19 @@ export function SettingsModal({
                         disabled={!isAdmin}
                         onChange={(v) => patchServerField("allowPcBridge", v)}
                       />
+                      <ToggleRow
+                        label="Разрешить персональные серверные плагины"
+                        desc="Позволяет пользователям запускать изолированные фоновые сервисы (например, личных ботов) в области «Для себя»"
+                        checked={serverSettings.allowUserServerPlugins !== false}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("allowUserServerPlugins", v)}
+                      />
                     </div>
                   </div>
                 )}
 
-                {/* 4. IMPORT FROM PC */}
-                {section === "import" && (
+                {/* 4. IMPORT FROM PC (Desktop App only) */}
+                {section === "import" && isElectron && (
                   <div className="space-y-4">
                     <div className="rounded-2xl border border-violet-500/25 bg-[#11131d] p-5 space-y-3">
                       <div className="flex items-center gap-2.5">
@@ -1201,8 +1418,8 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {/* 6. UPDATES & 2-DIGIT VERSIONING */}
-                {section === "updates" && (
+                {/* 6. UPDATES & 2-DIGIT VERSIONING (Desktop client card in Electron; Server card for Admin) */}
+                {section === "updates" && canManageUpdates && (
                   <div className="space-y-4">
                     {/* Compatibility Banner */}
                     <div
@@ -1265,14 +1482,15 @@ export function SettingsModal({
                       </div>
                     </div>
 
-                    {/* Side-by-Side Client & Server Version Plates */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                      {/* Client Card */}
+                    {/* Side-by-Side Client & Server Version Plates (strictly filtered by Electron / Admin) */}
+                    <div className={`grid grid-cols-1 ${isElectron && isAdmin ? "md:grid-cols-2" : ""} gap-3.5`}>
+                      {/* Client Card (Desktop App ONLY) */}
+                      {isElectron && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2 text-xs font-semibold text-white">
                             <Laptop className="w-4 h-4 text-cyan-400" />
-                            <span>Клиент (Desktop / Web)</span>
+                            <span>Клиент Desktop</span>
                           </div>
                           <span className="px-2 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-500/30 font-mono text-xs font-bold text-cyan-200">
                             v{clientVersionDisplay}
@@ -1393,8 +1611,10 @@ export function SettingsModal({
                           </div>
                         )}
                       </div>
+                      )}
 
-                      {/* Server Docker Card */}
+                      {/* Server Docker Card (Admin ONLY) */}
+                      {isAdmin && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2 text-xs font-semibold text-white">
@@ -1406,21 +1626,20 @@ export function SettingsModal({
                           </span>
                         </div>
                         <ToggleRow
-                          label="Автообновление сервера (админ)"
+                          label="Автообновление сервера"
                           desc="Разрешить автоматическое обновление Docker-образа при несовместимости версий"
                           checked={
                             serverSettings?.serverAutoUpdateEnabled ??
                             updateStatus?.serverAutoUpdateEnabled ??
                             true
                           }
-                          disabled={!isAdmin}
                           onChange={handleToggleServerAutoUpdate}
                         />
                         <div className="space-y-1.5 pt-1">
                           <label className="text-[11px] text-zinc-400">Выбрать / сменить версию сервера</label>
                           <div className="flex gap-2">
                             <select
-                              disabled={serverBusy || (!isAdmin && !isLocalDocker)}
+                              disabled={serverBusy}
                               value={selectedServerVer}
                               onChange={(e) => setSelectedServerVer(e.target.value)}
                               className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
@@ -1436,7 +1655,7 @@ export function SettingsModal({
                             </select>
                             <button
                               type="button"
-                              disabled={serverBusy || isServerUpToDate || (!isAdmin && !isLocalDocker)}
+                              disabled={serverBusy || isServerUpToDate}
                               onClick={() => handleUpdateServerVersion()}
                               title={
                                 isServerUpToDate
@@ -1527,9 +1746,10 @@ export function SettingsModal({
                           )
                         })()}
                       </div>
+                      )}
                     </div>
 
-                    {serverUpdateCommands && serverUpdateCommands.length > 0 && (
+                    {isAdmin && serverUpdateCommands && serverUpdateCommands.length > 0 && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#0a0c12] p-4 space-y-2">
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-semibold text-zinc-200">Команды обновления для удалённого Docker-хоста</span>
@@ -1553,8 +1773,29 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {/* 7. DYNAMIC PER-PLUGIN SETTINGS PANEL */}
-                {activePlugin && (
+                {/* 7. DYNAMIC PER-PLUGIN SETTINGS & RUNTIME PANEL */}
+                {activePlugin && (() => {
+                  const runtimeKey: PluginRuntimeTarget = activePlugin.runtime || "sandbox"
+                  const rtBadge = RUNTIME_BADGE_META[runtimeKey]
+                  const isPersonal = activePlugin.scope === "user" || !activePlugin.isShared
+                  const canEditPlugin = activePlugin.installScope === "local" || activePlugin.canEdit !== false
+                  const effectiveActive = activePlugin.enabled && activePlugin.userEnabledOverride !== false
+                  const editableFields = canEditPlugin
+                    ? activePlugin.settingsSchema
+                    : activePlugin.settingsSchema.filter((f) => f.scope === "user")
+                  const hasServerWorker =
+                    activePlugin.installScope !== "local" &&
+                    (runtimeKey === "server" || runtimeKey === "cross-platform") &&
+                    Boolean(activePlugin.manifest?.engine?.entry)
+                  const rtStatus = activePlugin.runtimeStatus
+                  const logs = pluginLogsMap[activePlugin.id] || rtStatus?.logsTail || []
+                  const desktopAssets = activePlugin.manifest?.desktop?.assets || []
+                  const desktopAssetStatus = desktopAssetsMap[activePlugin.id]
+                  const uiActions = (activePlugin.manifest?.ui?.actions || []).filter(
+                    (a) => a.target !== "desktop" || isElectron
+                  )
+
+                  return (
                   <div key={activePlugin.id} className="space-y-4">
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 flex flex-wrap items-center justify-between gap-3">
                       <div className="min-w-0">
@@ -1567,6 +1808,19 @@ export function SettingsModal({
                           <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-200 text-[10px]">
                             {activePlugin.format === "claude-code" ? "Claude Code" : "Lessgravity"}
                           </span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                              isPersonal
+                                ? "bg-violet-500/15 text-violet-200 border-violet-500/30"
+                                : "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+                            }`}
+                          >
+                            {isPersonal ? <User className="w-2.5 h-2.5" /> : <Server className="w-2.5 h-2.5" />}
+                            <span>{isPersonal ? "Для себя" : "Общий"}</span>
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${rtBadge.cls}`}>
+                            {rtBadge.label}
+                          </span>
                         </div>
                         <p className="text-xs text-zinc-400 mt-1">{activePlugin.description}</p>
                       </div>
@@ -1574,19 +1828,241 @@ export function SettingsModal({
                         type="button"
                         onClick={() => togglePluginFromSettings(activePlugin)}
                         className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer border ${
-                          activePlugin.enabled
+                          effectiveActive
                             ? "bg-emerald-500/20 border-emerald-500/35 text-emerald-200"
                             : "bg-zinc-800 border-white/[0.08] text-zinc-400"
                         }`}
                       >
-                        {activePlugin.enabled ? "Плагин включён" : "Плагин выключен"}
+                        {canEditPlugin
+                          ? activePlugin.enabled
+                            ? "Плагин включён"
+                            : "Плагин выключен"
+                          : effectiveActive
+                            ? "Активен для меня"
+                            : "Отключён для меня"}
                       </button>
                     </div>
 
-                    {activePlugin.settingsSchema.length > 0 ? (
+                    {!isElectron && runtimeKey === "desktop" && (
+                      <div className="rounded-2xl border border-cyan-500/25 bg-cyan-500/[0.06] px-4 py-3 text-xs text-cyan-200 flex items-center gap-2.5">
+                        <Laptop className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <span>Этот плагин выполняется в Desktop-приложении и автоматически активируется при запуске на компьютере.</span>
+                      </div>
+                    )}
+
+                    {/* Server Worker Runtime Lifecycle & Logs */}
+                    {hasServerWorker && (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Cpu className="w-4 h-4 text-emerald-400" />
+                            <span className="text-xs font-semibold text-white">Серверный рантайм 24/7</span>
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                                rtStatus?.state === "running"
+                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                  : rtStatus?.state === "error"
+                                    ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                                    : "bg-zinc-700/40 text-zinc-300 border-white/[0.08]"
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  rtStatus?.state === "running"
+                                    ? "bg-emerald-400 animate-pulse"
+                                    : rtStatus?.state === "error"
+                                      ? "bg-rose-400"
+                                      : "bg-zinc-500"
+                                }`}
+                              />
+                              {rtStatus?.state === "running"
+                                ? `Работает${rtStatus.pid ? ` · PID ${rtStatus.pid}` : ""}`
+                                : rtStatus?.state === "error"
+                                  ? "Ошибка"
+                                  : rtStatus?.state === "starting"
+                                    ? "Запуск..."
+                                    : "Остановлен"}
+                            </span>
+                          </div>
+                          {canEditPlugin && (
+                            <div className="flex items-center gap-1.5">
+                              {rtStatus?.state === "running" ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={runtimeBusyId === activePlugin.id}
+                                    onClick={() => handlePluginRuntimeAction(activePlugin, "restart")}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-zinc-200 cursor-pointer disabled:opacity-40"
+                                  >
+                                    <RotateCw className="w-3 h-3" /> Перезапустить
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={runtimeBusyId === activePlugin.id}
+                                    onClick={() => handlePluginRuntimeAction(activePlugin, "stop")}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[11px] text-rose-200 cursor-pointer disabled:opacity-40"
+                                  >
+                                    <Square className="w-3 h-3" /> Стоп
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={runtimeBusyId === activePlugin.id || !activePlugin.enabled}
+                                  onClick={() => handlePluginRuntimeAction(activePlugin, "start")}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-40"
+                                >
+                                  <Play className="w-3 h-3" /> Запустить
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = showLogsPluginId === activePlugin.id ? null : activePlugin.id
+                                  setShowLogsPluginId(next)
+                                  if (next) handleRefreshPluginLogs(activePlugin.id).catch(() => {})
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300 cursor-pointer"
+                              >
+                                <Terminal className="w-3 h-3" /> Логи ({logs.length})
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        {rtStatus?.lastError && (
+                          <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3 py-2 text-[11px] text-rose-200 font-mono">
+                            {rtStatus.lastError}
+                          </div>
+                        )}
+                        {showLogsPluginId === activePlugin.id && (
+                          <div className="rounded-xl bg-[#07080d] border border-white/[0.07] p-3 max-h-44 overflow-y-auto font-mono text-[10.5px] space-y-1">
+                            {logs.length === 0 ? (
+                              <div className="text-zinc-500">Логи пусты</div>
+                            ) : (
+                              logs.map((entry, idx) => (
+                                <div
+                                  key={`${entry.ts}-${idx}`}
+                                  className={
+                                    entry.level === "error"
+                                      ? "text-rose-300"
+                                      : entry.level === "warn"
+                                        ? "text-amber-300"
+                                        : "text-zinc-300"
+                                  }
+                                >
+                                  <span className="text-zinc-600 mr-2">
+                                    {new Date(entry.ts).toLocaleTimeString("ru-RU")}
+                                  </span>
+                                  {entry.message}
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Declarative UI Actions */}
+                    {uiActions.length > 0 && (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2.5">
+                        <div className="text-xs font-semibold text-white">Действия плагина</div>
+                        <div className="flex flex-wrap gap-2">
+                          {uiActions.map((act) => {
+                            const busy = actionBusyKey === `${activePlugin.id}:${act.id}`
+                            return (
+                              <button
+                                key={act.id}
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleInvokePluginUiAction(activePlugin, act.id, act.target)}
+                                title={act.description}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer transition disabled:opacity-50 ${
+                                  act.variant === "primary"
+                                    ? "bg-violet-600 hover:bg-violet-500 text-white"
+                                    : act.variant === "danger"
+                                      ? "bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-200"
+                                      : "bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-zinc-100"
+                                }`}
+                              >
+                                {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                                <span>{act.label}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Desktop VSIX / Binary Assets Manager (Desktop App ONLY) */}
+                    {isElectron && desktopAssets.length > 0 && (
+                      <div className="rounded-2xl border border-cyan-500/25 bg-[#11131d] p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Laptop className="w-4 h-4 text-cyan-400" />
+                            <span className="text-xs font-semibold text-white">
+                              Desktop-компоненты ({desktopAssetStatus?.installed.length || 0}/{desktopAssets.length})
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={installingAssetsId === activePlugin.id}
+                              onClick={() => handleInstallDesktopAssets(activePlugin)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                            >
+                              {installingAssetsId === activePlugin.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              <span>Скачать / обновить</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => window.lessgravityDesktop?.pluginsDesktopOpenAssetsDir?.(activePlugin.id)}
+                              className="p-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 cursor-pointer"
+                              title="Открыть папку ассетов"
+                            >
+                              <FolderOpen className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="space-y-1.5">
+                          {desktopAssets.map((a) => {
+                            const inst = desktopAssetStatus?.installed.find((x) => x.id === a.id)
+                            return (
+                              <div
+                                key={a.id}
+                                className="px-3 py-2 rounded-xl bg-[#090a10] border border-white/[0.05] flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-medium text-zinc-100 truncate">
+                                    {a.label || a.id} <span className="font-mono text-[10px] text-cyan-300 uppercase">{a.kind}</span>
+                                  </div>
+                                  <div className="text-[10.5px] font-mono text-zinc-500 truncate">{a.url}</div>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] shrink-0 ${
+                                    inst
+                                      ? "bg-emerald-500/15 text-emerald-300"
+                                      : "bg-zinc-800 text-zinc-400"
+                                  }`}
+                                >
+                                  {inst ? `${(inst.sizeBytes / 1024).toFixed(0)} КБ` : "Не скачан"}
+                                </span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {editableFields.length > 0 ? (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                         <div className="flex items-center justify-between">
-                          <div className="text-xs font-semibold text-white">Параметры плагина</div>
+                          <div className="text-xs font-semibold text-white">
+                            {canEditPlugin ? "Параметры плагина" : "Ваши личные параметры плагина"}
+                          </div>
                           <button
                             type="button"
                             disabled={savingPluginId === activePlugin.id}
@@ -1598,13 +2074,13 @@ export function SettingsModal({
                             ) : (
                               <Check className="w-3.5 h-3.5" />
                             )}
-                            <span>Сохранить настройки плагина</span>
+                            <span>Сохранить настройки</span>
                           </button>
                         </div>
 
                         {(() => {
                           const groups = new Map<string, PluginSettingField[]>()
-                          for (const field of activePlugin.settingsSchema) {
+                          for (const field of editableFields) {
                             const g = field.section || "Основные параметры"
                             const list = groups.get(g) || []
                             list.push(field)
@@ -1622,7 +2098,49 @@ export function SettingsModal({
                       </div>
                     ) : (
                       <div className="rounded-2xl border border-dashed border-white/[0.09] bg-white/[0.01] p-6 text-center text-xs text-zinc-500">
-                        У этого плагина нет дополнительных пользовательских полей (<code>settingsSchema</code>).
+                        {canEditPlugin
+                          ? <>У этого плагина нет дополнительных пользовательских полей (<code>settingsSchema</code>).</>
+                          : "Параметры этого общего плагина уже настроены и применяются автоматически."}
+                      </div>
+                    )}
+
+                    {/* Permissions & Provider / Route Capabilities */}
+                    {((activePlugin.permissions && activePlugin.permissions.length > 0) ||
+                      activePlugin.manifest?.engine?.providerMiddleware ||
+                      (activePlugin.manifest?.engine?.routes && activePlugin.manifest.engine.routes.length > 0)) && (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2.5">
+                        <div className="text-xs font-semibold text-white">Интеграция и права доступа</div>
+                        {activePlugin.manifest?.engine?.providerMiddleware && (
+                          <div className="text-[11px] text-zinc-300">
+                            <span className="text-zinc-500">Провайдеры: </span>
+                            <span className="font-mono text-amber-300">
+                              {activePlugin.manifest.engine.providerMiddleware.providers.join(", ")}
+                            </span>
+                          </div>
+                        )}
+                        {activePlugin.manifest?.engine?.routes && activePlugin.manifest.engine.routes.length > 0 && (
+                          <div className="text-[11px] text-zinc-300 space-y-0.5">
+                            <div className="text-zinc-500">API-эндпоинты:</div>
+                            {activePlugin.manifest.engine.routes.map((r, idx) => (
+                              <div key={idx} className="font-mono text-[10.5px] text-cyan-300">
+                                {r.method} /api/plugins/ext/{activePlugin.id}
+                                {r.path} <span className="text-zinc-500">({r.auth || "user"})</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {activePlugin.permissions && activePlugin.permissions.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {activePlugin.permissions.map((perm) => (
+                              <span
+                                key={perm}
+                                className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] font-mono text-[10px] text-zinc-300"
+                              >
+                                {perm}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1694,7 +2212,8 @@ export function SettingsModal({
                       </div>
                     )}
                   </div>
-                )}
+                  )
+                })()}
               </>
             )}
           </div>

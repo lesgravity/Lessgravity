@@ -670,17 +670,23 @@ export function PromptComposer({
                 <div className="absolute left-0 bottom-11 z-50 w-72 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                   <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] text-zinc-400 border-b border-white/[0.07]">
                     <span>Уровень разрешений</span>
-                    <button
-                      type="button"
-                      onClick={() => onTogglePcBridge(!pcBridgeState?.enabled)}
-                      className={`px-1.5 py-0.5 rounded font-mono cursor-pointer ${
-                        effectivePcOnline
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-zinc-700/50 text-zinc-400"
-                      }`}
-                    >
-                      ПК: {effectivePcOnline ? "ON" : "OFF"}
-                    </button>
+                    {window.lessgravityDesktop ? (
+                      <button
+                        type="button"
+                        onClick={() => onTogglePcBridge(!pcBridgeState?.enabled)}
+                        className={`px-1.5 py-0.5 rounded font-mono cursor-pointer ${
+                          effectivePcOnline
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-zinc-700/50 text-zinc-400"
+                        }`}
+                      >
+                        ПК: {effectivePcOnline ? "ON" : "OFF"}
+                      </button>
+                    ) : effectivePcOnline ? (
+                      <span className="px-1.5 py-0.5 rounded font-mono bg-emerald-500/15 text-emerald-300">
+                        ПК: ON
+                      </span>
+                    ) : null}
                   </div>
 
                   {(

@@ -562,14 +562,16 @@ export function SandboxInspector({
                 <ChevronsUpDown className="w-3.5 h-3.5" />
               )}
             </button>
-            <button
-              type="button"
-              onClick={onOpenOrCreateFollowg}
-              className="p-1.5 rounded-md text-zinc-400 hover:text-cyan-300 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
-              title={hasFollowg ? "Открыть temp/.followg (файлы синхронизации)" : "Создать temp/.followg"}
-            >
-              <Link2 className="w-3.5 h-3.5" />
-            </button>
+            {(Boolean(window.lessgravityDesktop) || pcOnline || hasFollowg) && (
+              <button
+                type="button"
+                onClick={onOpenOrCreateFollowg}
+                className="p-1.5 rounded-md text-zinc-400 hover:text-cyan-300 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+                title={hasFollowg ? "Открыть temp/.followg (файлы синхронизации)" : "Создать temp/.followg"}
+              >
+                <Link2 className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenOrCreateIgnoreg}
@@ -578,19 +580,21 @@ export function SandboxInspector({
             >
               <Filter className="w-3.5 h-3.5" />
             </button>
-            <button
-              type="button"
-              disabled={syncingFollowg || !activeSessionId}
-              onClick={onSyncFollowg}
-              className="p-1.5 rounded-md text-cyan-300 hover:bg-white/[0.06] disabled:opacity-40 transition cursor-pointer shrink-0"
-              title={
-                trackedCount > 0
-                  ? `Синхронизировать с ПК (${trackedCount} файл.)`
-                  : "Синхронизировать файлы из temp/.followg с ПК"
-              }
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncingFollowg ? "animate-spin" : ""}`} />
-            </button>
+            {(Boolean(window.lessgravityDesktop) || pcOnline || hasFollowg) && (
+              <button
+                type="button"
+                disabled={syncingFollowg || !activeSessionId}
+                onClick={onSyncFollowg}
+                className="p-1.5 rounded-md text-cyan-300 hover:bg-white/[0.06] disabled:opacity-40 transition cursor-pointer shrink-0"
+                title={
+                  trackedCount > 0
+                    ? `Синхронизировать с ПК (${trackedCount} файл.)`
+                    : "Синхронизировать файлы из temp/.followg с ПК"
+                }
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingFollowg ? "animate-spin" : ""}`} />
+              </button>
+            )}
           </div>
 
           {/* Nested File Tree */}

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
 import { cancelActiveOAuthHelper, runLocalOAuthHelper, type LocalOAuthFlowOptions } from "./oauth-helper"
 import { PcBridgeClient } from "./pc-bridge-client"
+import { DesktopPluginRuntime, type DesktopPluginAssetSpec } from "./plugin-runtime"
 import {
   readExternalSessionsForImport,
   readPluginDirectoryFiles,
@@ -30,6 +31,7 @@ let mainWindow: BrowserWindow | null = null
 let dockerManager: DockerDeployManager
 let pcBridge: PcBridgeClient
 let desktopUpdater: DesktopUpdater
+let desktopPluginRuntime: DesktopPluginRuntime
 let profilesPath: string
 
 function loadProfiles(): SavedServerProfile[] {
@@ -163,6 +165,7 @@ app.whenReady().then(() => {
     }
   })
   desktopUpdater = new DesktopUpdater(userData)
+  desktopPluginRuntime = new DesktopPluginRuntime(userData)
   desktopUpdater.onProgress((progress) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("updater:progress", progress)
@@ -229,6 +232,20 @@ app.whenReady().then(() => {
       return false
     }
   })
+  ipcMain.handle("plugins:desktop-assets-status", (_e, pluginId: string) =>
+    desktopPluginRuntime.getAssetsStatus(pluginId)
+  )
+  ipcMain.handle(
+    "plugins:desktop-install-assets",
+    (_e, pluginId: string, assets: DesktopPluginAssetSpec[]) =>
+      desktopPluginRuntime.installAssets(pluginId, assets)
+  )
+  ipcMain.handle("plugins:desktop-remove-assets", (_e, pluginId: string) =>
+    desktopPluginRuntime.removeAssets(pluginId)
+  )
+  ipcMain.handle("plugins:desktop-open-assets-dir", (_e, pluginId: string) =>
+    desktopPluginRuntime.openAssetsDir(pluginId)
+  )
 
   // Desktop 2-digit Version Auto-Updater
   ipcMain.handle("updater:get-config", () => desktopUpdater.getConfig())

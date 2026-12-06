@@ -247,7 +247,7 @@ export function ProxiesView({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div className={`grid grid-cols-1 ${isAdmin ? "lg:grid-cols-2" : ""} gap-5`}>
         {/* Bulk add HTTP/SOCKS5/VLESS/SS/Trojan */}
         <PanelCard
           title="Добавить прокси / туннели (URI)"
@@ -270,7 +270,8 @@ export function ProxiesView({
           </button>
         </PanelCard>
 
-        {/* sing-box Sidecar + Subscriptions */}
+        {/* sing-box Sidecar + Subscriptions (Admin only) */}
+        {isAdmin && (
         <PanelCard
           title="sing-box Sidecar и подписки"
           subtitle="Каждая VLESS/SS/Trojan нода получает свой изолированный локальный порт (127.0.0.1:20100+)"
@@ -369,6 +370,7 @@ export function ProxiesView({
             </div>
           )}
         </PanelCard>
+        )}
       </div>
 
       {/* Proxy Pool & Canary Matrix */}

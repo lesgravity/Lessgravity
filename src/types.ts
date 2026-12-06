@@ -72,6 +72,13 @@ export interface DesktopBridgeApi {
   pluginsReadFolder: (folderPath: string) => Promise<Record<string, string>>
   pluginsReadLocalStore: () => Promise<InstalledPlugin[]>
   pluginsWriteLocalStore: (plugins: InstalledPlugin[]) => Promise<boolean>
+  pluginsDesktopAssetsStatus?: (pluginId: string) => Promise<DesktopPluginAssetsStatus>
+  pluginsDesktopInstallAssets?: (
+    pluginId: string,
+    assets: PluginDesktopAssetDef[]
+  ) => Promise<{ ok: boolean; status: DesktopPluginAssetsStatus; error?: string }>
+  pluginsDesktopRemoveAssets?: (pluginId: string) => Promise<boolean>
+  pluginsDesktopOpenAssetsDir?: (pluginId: string) => Promise<boolean>
   updaterGetConfig: () => Promise<ClientUpdaterConfig>
   updaterSetConfig: (patch: Partial<ClientUpdaterConfig>) => Promise<ClientUpdaterConfig>
   updaterListReleases: () => Promise<DesktopReleaseInfo[]>
@@ -583,6 +590,7 @@ export interface ServerSettings {
   sandboxStrictIsolation?: boolean
   maxTerminalsPerSession?: number
   terminalCompactOutput?: boolean
+  allowUserServerPlugins?: boolean
   serverAutoUpdateEnabled?: boolean
   pinnedServerVersion?: string
 }
@@ -611,6 +619,130 @@ export type PluginSettingFieldType =
   | "textarea"
   | "string_array"
 
+export type PluginRuntimeTarget = "sandbox" | "server" | "desktop" | "cross-platform"
+export type PluginInstallScope = "user" | "global"
+export type PluginCapability = "agent" | "service" | "provider" | "routes" | "events" | "desktop" | "ui"
+export type PluginPermission =
+  | "sessions:read"
+  | "sessions:write"
+  | "messages:send"
+  | "models:read"
+  | "accounts:read"
+  | "providers:intercept"
+  | "events:subscribe"
+  | "network:outbound"
+  | "storage:kv"
+  | "routes:register"
+  | "desktop:assets"
+  | "desktop:sidecar"
+  | "sandbox:exec"
+
+export interface PluginRouteDef {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "ALL"
+  path: string
+  auth?: "public" | "user" | "admin"
+  description?: string
+}
+
+export interface PluginProviderMiddlewareDef {
+  providers: string[]
+  hooks?: Array<"beforeRequest" | "afterResponse" | "resolveHeaders">
+}
+
+export interface PluginEngineConfig {
+  entry?: string
+  service?: {
+    autoStart?: boolean
+    restartOnCrash?: boolean
+    maxRestarts?: number
+  }
+  events?: string[]
+  routes?: PluginRouteDef[]
+  providerMiddleware?: PluginProviderMiddlewareDef
+}
+
+export interface PluginDesktopAssetDef {
+  id: string
+  label?: string
+  kind: "vsix" | "zip" | "binary" | "file"
+  url: string
+  filename?: string
+  sha256?: string
+  extract?: boolean
+}
+
+export interface PluginDesktopConfig {
+  entry?: string
+  assets?: PluginDesktopAssetDef[]
+  minClientVersion?: string
+}
+
+export interface PluginUiActionDef {
+  id: string
+  label: string
+  description?: string
+  variant?: "primary" | "secondary" | "danger"
+  target?: "server" | "desktop"
+}
+
+export interface PluginUiConfig {
+  actions?: PluginUiActionDef[]
+  statusBadge?: string
+}
+
+export interface PluginManifest {
+  id?: string
+  name: string
+  version: string
+  description: string
+  author?: string | { name: string; email?: string; url?: string }
+  homepage?: string
+  repository?: string
+  license?: string
+  keywords?: string[]
+  icon?: string
+  runtime?: PluginRuntimeTarget
+  allowedScopes?: PluginInstallScope[]
+  capabilities?: PluginCapability[]
+  permissions?: PluginPermission[]
+  engine?: PluginEngineConfig
+  desktop?: PluginDesktopConfig
+  ui?: PluginUiConfig
+  minEngineVersion?: string
+  minClientVersion?: string
+  settingsSchema?: PluginSettingField[]
+}
+
+export interface PluginRuntimeLogEntry {
+  ts: string
+  level: "info" | "warn" | "error"
+  message: string
+}
+
+export interface PluginRuntimeStatus {
+  state: "idle" | "starting" | "running" | "stopped" | "error" | "disabled" | "unsupported"
+  pid?: number
+  startedAt?: string
+  lastError?: string
+  restarts: number
+  logsTail?: PluginRuntimeLogEntry[]
+}
+
+export interface DesktopPluginAssetsStatus {
+  pluginId: string
+  assetsDir: string
+  installed: Array<{
+    id: string
+    kind: "vsix" | "zip" | "binary" | "file"
+    url: string
+    path: string
+    extractedDir: string | null
+    sha256: string
+    sizeBytes: number
+    downloadedAt: string
+  }>
+}
+
 export interface PluginSettingField {
   key: string
   label: string
@@ -624,6 +756,7 @@ export interface PluginSettingField {
   step?: number
   options?: Array<{ value: string; label: string }>
   section?: string
+  scope?: "install" | "user"
 }
 
 export interface PluginSkill {
@@ -648,8 +781,10 @@ export interface PluginRule {
 
 export interface InstalledPlugin {
   id: string
-  /** Where this plugin lives: "server" (PostgreSQL on Engine) or "local" (stored only on this PC). */
+  /** Legacy client-local storage marker ("local") vs server-stored ("server"). */
   installScope?: "server" | "local"
+  /** Canonical ownership scope: "user" ("Для себя", 24/7 on server) or "global" ("Для всех", server-wide). */
+  scope?: PluginInstallScope
   ownerUserId: string | null
   isShared: boolean
   slug: string
@@ -661,6 +796,11 @@ export interface InstalledPlugin {
   source: "builtin" | "local" | "claude-local" | "github" | "custom"
   sourceUrl: string
   enabled: boolean
+  runtime?: PluginRuntimeTarget
+  capabilities?: PluginCapability[]
+  permissions?: PluginPermission[]
+  allowedScopes?: PluginInstallScope[]
+  manifest?: PluginManifest
   skills: PluginSkill[]
   rules: PluginRule[]
   agents: Array<{ id: string; name: string; description: string; systemPrompt: string; model?: string }>
@@ -668,6 +808,11 @@ export interface InstalledPlugin {
   hooks: Array<{ event: string; matcher?: string; command?: string; description?: string }>
   settingsSchema: PluginSettingField[]
   settingsValues: Record<string, unknown>
+  runtimeStatus?: PluginRuntimeStatus
+  userSettingsValues?: Record<string, unknown>
+  userEnabledOverride?: boolean | null
+  canEdit?: boolean
+  canDelete?: boolean
   createdAt: string
   updatedAt: string
 }

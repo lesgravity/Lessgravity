@@ -27,6 +27,14 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   pluginsReadFolder: (folderPath: string) => ipcRenderer.invoke("plugins:read-folder", folderPath),
   pluginsReadLocalStore: () => ipcRenderer.invoke("plugins:read-local-store"),
   pluginsWriteLocalStore: (plugins: unknown[]) => ipcRenderer.invoke("plugins:write-local-store", plugins),
+  pluginsDesktopAssetsStatus: (pluginId: string) =>
+    ipcRenderer.invoke("plugins:desktop-assets-status", pluginId),
+  pluginsDesktopInstallAssets: (pluginId: string, assets: unknown[]) =>
+    ipcRenderer.invoke("plugins:desktop-install-assets", pluginId, assets),
+  pluginsDesktopRemoveAssets: (pluginId: string) =>
+    ipcRenderer.invoke("plugins:desktop-remove-assets", pluginId),
+  pluginsDesktopOpenAssetsDir: (pluginId: string) =>
+    ipcRenderer.invoke("plugins:desktop-open-assets-dir", pluginId),
   updaterGetConfig: () => ipcRenderer.invoke("updater:get-config"),
   updaterSetConfig: (patch: Record<string, unknown>) => ipcRenderer.invoke("updater:set-config", patch),
   updaterListReleases: () => ipcRenderer.invoke("updater:list-releases"),

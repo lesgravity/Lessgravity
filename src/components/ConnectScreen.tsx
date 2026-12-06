@@ -738,7 +738,7 @@ export function ConnectScreen({
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className={isElectron ? "grid grid-cols-1 lg:grid-cols-2 gap-6" : "max-w-xl mx-auto"}>
           {/* Card 1: Manual / Remote Server Connect */}
           <div className="rounded-2xl border border-white/[0.08] bg-[#11121b]/90 p-6 shadow-xl">
             <div className="flex items-center gap-3 mb-4">
@@ -777,7 +777,7 @@ export function ConnectScreen({
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1.5 flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-violet-400" />
-                  API ключ (Master из <code className="text-violet-300">.env</code> или User Key)
+                  API ключ доступа
                 </label>
                 <div className="relative">
                   <input
@@ -790,7 +790,7 @@ export function ConnectScreen({
                       }
                     }}
                     className="w-full rounded-xl bg-[#0b0c12] border border-white/[0.09] pl-3.5 pr-9 py-2.5 text-sm font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
-                    placeholder="lg_admin_... или lg_usr_..."
+                    placeholder="lg_..."
                   />
                   <button
                     type="button"
@@ -802,7 +802,7 @@ export function ConnectScreen({
                   </button>
                 </div>
                 <p className="text-[11px] text-zinc-500 mt-1.5">
-                  Master-ключ открывает полную админку; пользовательский ключ — личные аккаунты и квоты.
+                  Введите ваш персональный API-ключ доступа к серверу Lessgravity.
                 </p>
               </div>
 
@@ -818,7 +818,8 @@ export function ConnectScreen({
             </div>
           </div>
 
-          {/* Card 2: 1-Click Local Docker Engine Deploy */}
+          {/* Card 2: 1-Click Local Docker Engine Deploy (Desktop App only) */}
+          {isElectron && (
           <div className="rounded-2xl border border-white/[0.08] bg-[#11121b]/90 p-6 shadow-xl flex flex-col justify-between">
             <div>
               <div className="flex items-center gap-3 mb-4">
@@ -833,8 +834,7 @@ export function ConnectScreen({
                 </div>
               </div>
 
-              {isElectron ? (
-                <div className="space-y-3.5">
+              <div className="space-y-3.5">
                   <div className="rounded-xl bg-[#0b0c12] border border-white/[0.07] p-3 text-xs space-y-1.5">
                     <div className="flex justify-between">
                       <span className="text-zinc-400">Docker CLI</span>
@@ -1028,23 +1028,9 @@ export function ConnectScreen({
                     </pre>
                   )}
                 </div>
-              ) : (
-                <div className="space-y-3 text-xs text-zinc-400">
-                  <p>
-                    Вы открыли веб-версию Lessgravity. Для 1-клик установки контейнера используйте Desktop-приложение, или запустите движок на любом сервере одной командой:
-                  </p>
-                  <pre className="rounded-xl bg-[#090a10] border border-white/[0.08] p-3 font-mono text-[11px] text-cyan-200 overflow-x-auto">{`docker run -d --name lessgravity-engine \\
-  -p 8787:8787 \\
-  -e LESSGRAVITY_ADMIN_KEY=lg_admin_secret \\
-  -v lessgravity_data:/data \\
-  ghcr.io/lesgravity/lessgravity-engine:latest`}</pre>
-                  <p className="text-[11px] text-zinc-500">
-                    Затем вставьте URL сервера и ваш ключ из <code className="text-zinc-300">.env</code> слева.
-                  </p>
-                </div>
-              )}
             </div>
           </div>
+          )}
         </div>
       </div>
 

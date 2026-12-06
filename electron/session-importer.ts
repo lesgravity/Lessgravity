@@ -1528,7 +1528,7 @@ export function readPluginDirectoryFiles(dirPath: string): Record<string, string
   if (!existsSync(root)) return files
 
   const walk = (cur: string, depth: number) => {
-    if (depth > 4 || Object.keys(files).length >= 50) return
+    if (depth > 4 || Object.keys(files).length >= 80) return
     let entries
     try {
       entries = readdirSync(cur, { withFileTypes: true })
@@ -1551,7 +1551,8 @@ export function readPluginDirectoryFiles(dirPath: string): Record<string, string
           rel === "CLAUDE.md" ||
           rel === "AGENTS.md" ||
           /(^|\/)SKILL\.md$/i.test(rel) ||
-          /^(?:commands|agents|rules)\/[^/]+\.md$/i.test(rel)
+          /^(?:commands|agents|rules)\/[^/]+\.md$/i.test(rel) ||
+          /^(?:server|desktop|scripts)\/[^/]+(?:\/[^/]+)?\.(?:mjs|cjs|js|json|sh)$/i.test(rel)
         ) {
           const text = safeReadText(full, 256 * 1024)
           if (text !== null) files[rel] = text

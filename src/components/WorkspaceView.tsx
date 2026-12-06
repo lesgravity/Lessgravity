@@ -564,7 +564,7 @@ export function WorkspaceView({
         toggleSandboxPane(!showSandboxPane)
       } else if (detail.type === "export_markdown" && activeSession) {
         exportSessionToMarkdown(activeSession, activeProject, messages)
-      } else if (detail.type === "open_session_import") {
+      } else if (detail.type === "open_session_import" && window.lessgravityDesktop) {
         setImportModalOpen(true)
       }
     }
@@ -1278,6 +1278,7 @@ export function WorkspaceView({
     }
   }
 
+  const isElectron = Boolean(window.lessgravityDesktop)
   const effectivePcOnline = pcBridgeState ? pcBridgeState.connected : serverPcOnline
   const sandboxFileCount = sandboxFiles.filter((f) => f.type === "file").length
 
@@ -1347,7 +1348,7 @@ export function WorkspaceView({
             onDeleteSession={(id) => {
               handleDeleteSession(id).catch(() => {})
             }}
-            onOpenImport={() => setImportModalOpen(true)}
+            onOpenImport={isElectron ? () => setImportModalOpen(true) : undefined}
             onClose={() => setShowSessionsPane(false)}
           />
           <ResizeHandle
@@ -2039,14 +2040,16 @@ export function WorkspaceView({
         />
       )}
 
-      <SessionImportModal
-        open={importModalOpen}
-        client={client}
-        onClose={() => setImportModalOpen(false)}
-        onImported={() => {
-          loadSessionsAndModels().catch(() => {})
-        }}
-      />
+      {isElectron && (
+        <SessionImportModal
+          open={importModalOpen}
+          client={client}
+          onClose={() => setImportModalOpen(false)}
+          onImported={() => {
+            loadSessionsAndModels().catch(() => {})
+          }}
+        />
+      )}
 
       {lightboxImage && (
         <div

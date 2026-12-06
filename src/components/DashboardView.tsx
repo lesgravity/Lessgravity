@@ -191,9 +191,11 @@ function MiniSparkline({ series }: { series: AccountStatsEntry["stats"]["series"
 
 export function DashboardView({
   client,
+  isAdmin = false,
   onNavigate,
 }: {
   client: EngineApiClient
+  isAdmin?: boolean
   onNavigate: (tab: "accounts" | "proxies" | "workspace" | "gateway") => void
 }) {
   const [overview, setOverview] = useState<OverviewData | null>(null)
@@ -432,32 +434,36 @@ export function DashboardView({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() => handleToggleAutoRefresh(!autoEnabled)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] cursor-pointer transition ${
-              autoEnabled
-                ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/25"
-                : "bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:bg-white/[0.08]"
-            }`}
-            title="Фоновое автообновление квот"
-          >
-            {autoEnabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-            Авто
-          </button>
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleToggleAutoRefresh(!autoEnabled)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] cursor-pointer transition ${
+                  autoEnabled
+                    ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/25"
+                    : "bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:bg-white/[0.08]"
+                }`}
+                title="Фоновое автообновление квот"
+              >
+                {autoEnabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                Авто
+              </button>
 
-          <select
-            value={intervalSec}
-            onChange={(e) => handleChangeInterval(Number(e.target.value))}
-            className="px-2 py-1.5 rounded-xl bg-[#0d0e17] border border-white/[0.09] text-[11px] text-zinc-300 cursor-pointer"
-            title="Интервал обновления квот"
-          >
-            <option value={60}>1 мин</option>
-            <option value={120}>2 мин</option>
-            <option value={300}>5 мин</option>
-            <option value={600}>10 мин</option>
-            <option value={1800}>30 мин</option>
-          </select>
+              <select
+                value={intervalSec}
+                onChange={(e) => handleChangeInterval(Number(e.target.value))}
+                className="px-2 py-1.5 rounded-xl bg-[#0d0e17] border border-white/[0.09] text-[11px] text-zinc-300 cursor-pointer"
+                title="Интервал обновления квот"
+              >
+                <option value={60}>1 мин</option>
+                <option value={120}>2 мин</option>
+                <option value={300}>5 мин</option>
+                <option value={600}>10 мин</option>
+                <option value={1800}>30 мин</option>
+              </select>
+            </>
+          )}
 
           <button
             type="button"
