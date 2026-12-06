@@ -2,7 +2,15 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
-import { cancelActiveOAuthHelper, runLocalOAuthHelper, type LocalOAuthFlowOptions } from "./oauth-helper"
+import {
+  cancelActiveOAuthHelper,
+  clearOAuthCookies,
+  closeInAppAuthWindow,
+  openInAppAuthWindow,
+  runLocalOAuthHelper,
+  type InAppAuthWindowOptions,
+  type LocalOAuthFlowOptions,
+} from "./oauth-helper"
 import { PcBridgeClient } from "./pc-bridge-client"
 import { DesktopPluginRuntime, type DesktopPluginAssetSpec } from "./plugin-runtime"
 import {
@@ -279,10 +287,19 @@ app.whenReady().then(() => {
       }
     })
   )
-  ipcMain.handle("oauth:cancel", () => {
+  ipcMain.handle("oauth:cancel", async () => {
     cancelActiveOAuthHelper()
+    await closeInAppAuthWindow()
     return true
   })
+  ipcMain.handle("oauth:open-window", (_e, options: InAppAuthWindowOptions) =>
+    openInAppAuthWindow(options)
+  )
+  ipcMain.handle("oauth:close-window", async () => {
+    await closeInAppAuthWindow()
+    return true
+  })
+  ipcMain.handle("oauth:clear-cookies", () => clearOAuthCookies())
   ipcMain.handle("shell:open-external", (_e, url: string) => shell.openExternal(url))
   ipcMain.handle("shell:open-path", (_e, targetPath: string) => shell.openPath(targetPath))
   ipcMain.handle("dialog:pick-folder", async (_e, defaultPath?: string, title?: string) => {

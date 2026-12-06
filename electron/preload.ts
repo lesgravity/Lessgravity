@@ -60,10 +60,35 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
     authUrl: string
     callbackPort?: number
     callbackPath?: string
-    mode?: "system_browser" | "isolated_proxy"
+    mode?: "embedded" | "system_browser" | "isolated_proxy"
+    authMode?: "browser_callback" | "plugin_auth_code"
+    title?: string
     proxyRules?: string
+    engineProxy?: {
+      engineUrl: string
+      authToken: string
+      proxyMode?: "auto" | "direct" | "specific" | "pool"
+      proxyId?: string | null
+      proxyCountry?: string | null
+      preferGoogleClean?: boolean
+    }
   }) => ipcRenderer.invoke("oauth:launch", options),
   cancelOAuthHelper: () => ipcRenderer.invoke("oauth:cancel"),
+  openInAppAuthWindow: (options: {
+    authUrl: string
+    title?: string
+    proxyRules?: string
+    engineProxy?: {
+      engineUrl: string
+      authToken: string
+      proxyMode?: "auto" | "direct" | "specific" | "pool"
+      proxyId?: string | null
+      proxyCountry?: string | null
+      preferGoogleClean?: boolean
+    }
+  }) => ipcRenderer.invoke("oauth:open-window", options),
+  closeInAppAuthWindow: () => ipcRenderer.invoke("oauth:close-window"),
+  clearOAuthCookies: () => ipcRenderer.invoke("oauth:clear-cookies"),
   openExternal: (url: string) => ipcRenderer.invoke("shell:open-external", url),
   openPath: (targetPath: string) => ipcRenderer.invoke("shell:open-path", targetPath),
   pickFolder: (defaultPath?: string, title?: string) =>
