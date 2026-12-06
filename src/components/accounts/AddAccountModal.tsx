@@ -45,6 +45,8 @@ export function AddAccountModal({
     callbackPort: number
     callbackPath: string
     statusText: string
+    authMode?: "browser_callback" | "plugin_auth_code"
+    pluginName?: string
   } | null>(null)
   const [manualCallbackInput, setManualCallbackInput] = useState("")
   const [copiedUrl, setCopiedUrl] = useState(false)
@@ -300,6 +302,8 @@ export function AddAccountModal({
         authUrl: string
         callbackPort: number
         callbackPath: string
+        authMode?: "browser_callback" | "plugin_auth_code"
+        pluginName?: string
       }>("/api/accounts/oauth/start", {
         provider: card.id,
         isShared: isAdmin,
@@ -308,17 +312,30 @@ export function AddAccountModal({
         proxyCountry: routeCfg.proxyCountry,
       })
 
+      const isPluginAuthCode = startRes.authMode === "plugin_auth_code"
       setOauthWaiting({
         provider: card,
         state: startRes.state,
         authUrl: startRes.authUrl,
         callbackPort: startRes.callbackPort,
         callbackPath: startRes.callbackPath,
-        statusText:
-          mode === "system_browser"
+        authMode: startRes.authMode,
+        pluginName: startRes.pluginName,
+        statusText: isPluginAuthCode
+          ? `Вход через официальный плагин ${startRes.pluginName || card.name} (agy --hub). Войдите в Google в открывшемся браузере, скопируйте код со страницы antigravity.google и вставьте его в поле ниже.`
+          : mode === "system_browser"
             ? "Открыли ваш браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически."
             : "Открыто прокси-окно входа. Завершите авторизацию.",
       })
+
+      if (isPluginAuthCode) {
+        if (window.lessgravityDesktop) {
+          window.lessgravityDesktop.openExternal(startRes.authUrl).catch(() => {})
+        } else {
+          window.open(startRes.authUrl, "_blank")
+        }
+        return
+      }
 
       if (window.lessgravityDesktop) {
         const helperRes = await window.lessgravityDesktop.launchOAuthHelper({
@@ -520,13 +537,19 @@ export function AddAccountModal({
 
               <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3.5 space-y-2">
                 <div className="text-[11px] text-zinc-400">
-                  Если браузер на другом устройстве или порт занят — вставьте итоговый URL (или code) после входа:
+                  {oauthWaiting.authMode === "plugin_auth_code"
+                    ? "Вставьте код авторизации (или полную ссылку со страницы antigravity.google):"
+                    : "Если браузер на другом устройстве или порт занят — вставьте итоговый URL (или code) после входа:"}
                 </div>
                 <div className="flex gap-2">
                   <input
                     value={manualCallbackInput}
                     onChange={(e) => setManualCallbackInput(e.target.value)}
-                    placeholder={`http://localhost:${oauthWaiting.callbackPort}${oauthWaiting.callbackPath}?code=...`}
+                    placeholder={
+                      oauthWaiting.authMode === "plugin_auth_code"
+                        ? "Вставьте код авторизации из браузера..."
+                        : `http://localhost:${oauthWaiting.callbackPort}${oauthWaiting.callbackPath}?code=...`
+                    }
                     className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100"
                   />
                   <button
