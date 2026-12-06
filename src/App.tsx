@@ -349,6 +349,20 @@ export function App() {
       setUpdateStatus(res)
       if (res.serverUpdateProgress && res.serverUpdateProgress.status !== "idle") {
         setServerSelfUpdateProgress(res.serverUpdateProgress)
+        if (
+          ["pulling", "preparing", "restarting"].includes(res.serverUpdateProgress.status) &&
+          !serverSelfPollActiveRef.current
+        ) {
+          // Auto-resume live polling if an update is already running on the server (e.g. after reload or modal close)
+          void pollServerSelfUpdate({
+            cleanTarget: res.serverUpdateProgress.targetTag || "latest",
+            initialImage: res.serverUpdateProgress.image || "",
+            initialBootId: res.bootId || null,
+            beforeVersion: formatTwoDigitVersion(res.serverVersion || latestAuth?.server.version || "0.0"),
+          })
+        }
+      } else if (res.serverUpdateProgress?.status === "idle" && !serverSelfPollActiveRef.current) {
+        setServerSelfUpdateProgress((prev) => (prev && prev.status !== "done" ? null : prev))
       }
     } catch {
       // Fallback when connected to an older server that doesn't expose /api/updates/status yet:
@@ -425,6 +439,184 @@ export function App() {
     refreshUpdateStatus(false).catch(() => {})
   }, [client, auth?.server.version, runtimeClientVersion])
 
+  async function pollServerSelfUpdate(opts: {
+    cleanTarget: string
+    initialImage: string
+    initialBootId: string | null
+    beforeVersion: string
+    toastId?: string
+  }): Promise<{ ok: boolean; restarted?: boolean; error?: string }> {
+    if (!client) return { ok: false, error: "Нет подключения к серверу" }
+    if (serverSelfPollActiveRef.current) return { ok: true }
+    const { cleanTarget, initialImage, initialBootId, beforeVersion } = opts
+    const tid =
+      opts.toastId ??
+      toast.loading(
+        `Сервер обновляется до ${cleanTarget === "latest" ? "последней версии" : `v${cleanTarget}`}...`,
+        { id: "lg:docker-update" }
+      )
+
+    serverSelfPollActiveRef.current = true
+    try {
+      // Separate timeouts: slow GHCR pulls can legitimately take >3 min, while the actual
+      // container swap/restart should come back within 3 minutes once `restarting` starts.
+      const MAX_PULL_MS = 15 * 60_000
+      const STALL_MS = 3.5 * 60_000
+      const RESTART_TIMEOUT_MS = 180_000
+
+      const pullDeadline = Date.now() + MAX_PULL_MS
+      let lastActivityAt = Date.now()
+      let lastFingerprint = ""
+      let restartDeadline: number | null = null
+      let sawActivePhase = false
+      let sawRestarting = false
+      let sawDisconnect = false
+      let consecutiveIdlePolls = 0
+
+      const completeUpdate = async (reportedVersion?: string) => {
+        const freshMe = await client.get<AuthMeResponse>("/api/auth/me").catch(() => null)
+        if (freshMe?.server) setAuth(freshMe)
+        await refreshUpdateStatus(true)
+        const resolvedVer = formatTwoDigitVersion(
+          freshMe?.server.version || reportedVersion || (cleanTarget !== "latest" ? cleanTarget : beforeVersion)
+        )
+        const doneMsg = `Сервер успешно обновлён до v${resolvedVer}`
+        setServerSelfUpdateProgress({
+          status: "done",
+          phase: "done",
+          targetTag: resolvedVer,
+          image: initialImage,
+          percent: 100,
+          message: doneMsg,
+        })
+        toast.success(doneMsg, { id: tid })
+        return { ok: true, restarted: true }
+      }
+
+      while (true) {
+        const now = Date.now()
+        if (restartDeadline !== null) {
+          if (now >= restartDeadline) {
+            const timeoutErr = "Сервер не ответил после перезапуска за 3 минуты."
+            setServerSelfUpdateProgress({
+              status: "error",
+              phase: "error",
+              targetTag: cleanTarget,
+              image: initialImage,
+              percent: 0,
+              message: timeoutErr,
+              error: timeoutErr,
+            })
+            toast.error(timeoutErr, { id: tid })
+            return { ok: false, error: timeoutErr }
+          }
+        } else if (now >= pullDeadline || now - lastActivityAt >= STALL_MS) {
+          const pullErr =
+            "Загрузка образа идёт слишком медленно — сервер продолжает обновление в фоне. Проверьте статус позже."
+          setServerSelfUpdateProgress({
+            status: "error",
+            phase: "error",
+            targetTag: cleanTarget,
+            image: initialImage,
+            percent: 0,
+            message: pullErr,
+            error: pullErr,
+          })
+          toast.error(pullErr, { id: tid })
+          return { ok: false, error: pullErr }
+        }
+
+        await new Promise((r) => setTimeout(r, 1500))
+        try {
+          const poll = await client.get<{
+            supported: boolean
+            bootId?: string
+            serverVersion?: string
+            progress: ServerSelfUpdateProgress
+          }>("/api/updates/server-progress")
+          const prog = poll.progress
+          const pollVer = poll.serverVersion ? formatTwoDigitVersion(poll.serverVersion) : null
+
+          // 100% reliable restart detection via bootId, disconnect, version change (even for "latest"!) or post-restarting idle
+          const bootChanged = Boolean(initialBootId && poll.bootId && poll.bootId !== initialBootId)
+          const versionChanged = Boolean(pollVer && beforeVersion !== "0.0" && pollVer !== beforeVersion)
+          if (bootChanged || sawDisconnect || (sawRestarting && prog.status === "idle") || (prog.status === "idle" && versionChanged)) {
+            return await completeUpdate(pollVer || undefined)
+          }
+
+          const fp = [
+            prog.status,
+            prog.percent,
+            prog.downloadedBytes ?? 0,
+            prog.totalBytes ?? 0,
+            prog.layersDone ?? 0,
+            prog.message,
+            prog.updatedAt || "",
+          ].join("|")
+          if (fp !== lastFingerprint) {
+            lastFingerprint = fp
+            lastActivityAt = Date.now()
+          }
+
+          setServerSelfUpdateProgress(prog)
+          if (prog.status === "pulling" || prog.status === "preparing") {
+            sawActivePhase = true
+            consecutiveIdlePolls = 0
+          } else if (prog.status === "restarting") {
+            sawActivePhase = true
+            sawRestarting = true
+            consecutiveIdlePolls = 0
+            if (restartDeadline === null) restartDeadline = Date.now() + RESTART_TIMEOUT_MS
+          } else if (prog.status === "error") {
+            toast.error(prog.error || prog.message || "Ошибка обновления сервера", { id: tid })
+            return { ok: false, error: prog.error || prog.message }
+          } else if (prog.status === "done") {
+            return await completeUpdate(pollVer || undefined)
+          } else if (prog.status === "idle") {
+            consecutiveIdlePolls++
+            // Fallback for older servers without bootId if container restarted cleanly between two polls
+            const freshMe = await client.get<AuthMeResponse>("/api/auth/me").catch(() => null)
+            const freshVer = freshMe?.server ? formatTwoDigitVersion(freshMe.server.version) : null
+            if (freshVer && beforeVersion !== "0.0" && freshVer !== beforeVersion) {
+              return await completeUpdate(freshVer)
+            }
+            if (sawActivePhase || consecutiveIdlePolls >= 6) {
+              return await completeUpdate(freshVer || pollVer || undefined)
+            }
+          }
+        } catch {
+          // Server is momentarily unreachable while swapping containers
+          sawDisconnect = true
+          sawRestarting = true
+          if (restartDeadline === null) restartDeadline = Date.now() + RESTART_TIMEOUT_MS
+          setServerSelfUpdateProgress((prev) => ({
+            status: "restarting",
+            phase: "restarting",
+            targetTag: cleanTarget,
+            image: prev?.image || initialImage,
+            percent: 100,
+            message: "Перезапуск сервера, ожидание запуска...",
+          }))
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setServerSelfUpdateProgress({
+        status: "error",
+        phase: "error",
+        targetTag: cleanTarget,
+        image: initialImage,
+        percent: 0,
+        message: msg,
+        error: msg,
+      })
+      toast.error(msg, { id: tid })
+      return { ok: false, error: msg }
+    } finally {
+      serverSelfPollActiveRef.current = false
+    }
+  }
+
   async function triggerServerSelfUpdate(
     targetTagRaw: string
   ): Promise<{ ok: boolean; restarted?: boolean; error?: string }> {
@@ -438,11 +630,12 @@ export function App() {
       `Сервер обновляется до ${cleanTarget === "latest" ? "последней версии" : `v${cleanTarget}`}...`,
       { id: "lg:docker-update" }
     )
-    serverSelfPollActiveRef.current = true
     try {
       const startRes = await client.post<{
         ok: boolean
         image?: string
+        bootId?: string
+        serverVersion?: string
         progress?: ServerSelfUpdateProgress
         error?: string
       }>("/api/updates/apply-server", { targetVersion: cleanTarget })
@@ -450,6 +643,7 @@ export function App() {
         const err = startRes.error || "Сервер не смог начать самообновление"
         setServerSelfUpdateProgress({
           status: "error",
+          phase: "error",
           targetTag: cleanTarget,
           image: startRes.image || "",
           percent: 0,
@@ -460,93 +654,21 @@ export function App() {
         return { ok: false, error: err }
       }
       if (startRes.progress) setServerSelfUpdateProgress(startRes.progress)
-
-      const deadline = Date.now() + 180_000
-      let sawRestarting = false
-      let sawDisconnect = false
-      const beforeVersion = formatTwoDigitVersion(updateStatus?.serverVersion || auth?.server.version || "0.0")
-
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 1400))
-        try {
-          const poll = await client.get<{ supported: boolean; progress: ServerSelfUpdateProgress }>(
-            "/api/updates/server-progress"
-          )
-          const prog = poll.progress
-          if (sawDisconnect || (sawRestarting && prog.status === "idle")) {
-            // Container restarted and came back online!
-            await refreshUpdateStatus(true)
-            const freshMe = await client.get<AuthMeResponse>("/api/auth/me").catch(() => null)
-            if (freshMe?.server) setAuth(freshMe)
-            const newVer = formatTwoDigitVersion(freshMe?.server.version || cleanTarget)
-            const doneMsg = `Сервер успешно обновлён до v${newVer}`
-            setServerSelfUpdateProgress({
-              status: "done",
-              targetTag: newVer,
-              image: startRes.image || "",
-              percent: 100,
-              message: doneMsg,
-            })
-            toast.success(doneMsg, { id: tid })
-            return { ok: true, restarted: true }
-          }
-          setServerSelfUpdateProgress(prog)
-          if (prog.status === "restarting") {
-            sawRestarting = true
-          } else if (prog.status === "error") {
-            toast.error(prog.error || prog.message || "Ошибка обновления сервера", { id: tid })
-            return { ok: false, error: prog.error || prog.message }
-          } else if (prog.status === "done") {
-            await refreshUpdateStatus(true)
-            toast.success(prog.message || "Сервер обновлён", { id: tid })
-            return { ok: true, restarted: true }
-          } else if (prog.status === "idle" && cleanTarget !== "latest" && beforeVersion !== cleanTarget) {
-            // Check if server already came back on the new version quickly
-            const freshMe = await client.get<AuthMeResponse>("/api/auth/me").catch(() => null)
-            if (freshMe?.server && formatTwoDigitVersion(freshMe.server.version) === cleanTarget) {
-              setAuth(freshMe)
-              await refreshUpdateStatus(true)
-              const doneMsg = `Сервер успешно обновлён до v${cleanTarget}`
-              setServerSelfUpdateProgress({
-                status: "done",
-                targetTag: cleanTarget,
-                image: startRes.image || "",
-                percent: 100,
-                message: doneMsg,
-              })
-              toast.success(doneMsg, { id: tid })
-              return { ok: true, restarted: true }
-            }
-          }
-        } catch {
-          // Server is momentarily unreachable while swapping containers
-          sawDisconnect = true
-          sawRestarting = true
-          setServerSelfUpdateProgress((prev) => ({
-            status: "restarting",
-            targetTag: cleanTarget,
-            image: prev?.image || startRes.image || "",
-            percent: 100,
-            message: "Перезапуск сервера, ожидание запуска...",
-          }))
-        }
-      }
-
-      const timeoutErr = "Сервер не ответил после перезапуска за 3 минуты."
-      setServerSelfUpdateProgress({
-        status: "error",
-        targetTag: cleanTarget,
-        image: startRes.image || "",
-        percent: 0,
-        message: timeoutErr,
-        error: timeoutErr,
+      const beforeVersion = formatTwoDigitVersion(
+        startRes.serverVersion || updateStatus?.serverVersion || auth?.server.version || "0.0"
+      )
+      return await pollServerSelfUpdate({
+        cleanTarget,
+        initialImage: startRes.image || startRes.progress?.image || "",
+        initialBootId: startRes.bootId || updateStatus?.bootId || null,
+        beforeVersion,
+        toastId: tid,
       })
-      toast.error(timeoutErr, { id: tid })
-      return { ok: false, error: timeoutErr }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setServerSelfUpdateProgress({
         status: "error",
+        phase: "error",
         targetTag: cleanTarget,
         image: "",
         percent: 0,
@@ -555,8 +677,6 @@ export function App() {
       })
       toast.error(msg, { id: tid })
       return { ok: false, error: msg }
-    } finally {
-      serverSelfPollActiveRef.current = false
     }
   }
 

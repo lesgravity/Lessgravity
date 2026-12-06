@@ -927,9 +927,14 @@ export interface DesktopReleaseInfo {
 
 export interface ServerSelfUpdateProgress {
   status: "idle" | "pulling" | "preparing" | "restarting" | "done" | "error"
+  phase?: "idle" | "pulling" | "extracting" | "preparing" | "restarting" | "done" | "error"
   targetTag: string
   image: string
   percent: number
+  downloadedBytes?: number
+  totalBytes?: number
+  layersDone?: number
+  layersTotal?: number
   message: string
   error?: string
   updatedAt?: string
@@ -957,6 +962,7 @@ export interface UpdateStatusResponse {
   dockerImage: string
   isLocalDeploy: boolean
   selfUpdateSupported?: boolean
+  bootId?: string
   serverUpdateProgress?: ServerSelfUpdateProgress
   checkedAt: string
   fetchError: string | null

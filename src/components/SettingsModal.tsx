@@ -212,6 +212,11 @@ export function SettingsModal({
   }, [open, initialSection, visibleCoreSections])
 
   useEffect(() => {
+    if (!open || section !== "updates") return
+    onRefreshUpdateStatus(false).catch(() => {})
+  }, [open, section])
+
+  useEffect(() => {
     if (!open) return
     let cancelled = false
     setLoading(true)
@@ -1767,10 +1772,14 @@ export function SettingsModal({
                               )}
                               <span>
                                 {serverBusy
-                                  ? serverSelfUpdateProgress?.status === "pulling" &&
-                                    serverSelfUpdateProgress.percent > 0
-                                    ? `${serverSelfUpdateProgress.percent}%`
-                                    : "Обновление..."
+                                  ? serverSelfUpdateProgress?.status === "restarting"
+                                    ? "Перезапуск..."
+                                    : serverSelfUpdateProgress?.status === "preparing"
+                                      ? "Подготовка..."
+                                      : serverSelfUpdateProgress?.status === "pulling" &&
+                                          serverSelfUpdateProgress.percent > 0
+                                        ? `${serverSelfUpdateProgress.percent}%`
+                                        : "Обновление..."
                                   : isServerUpToDate
                                     ? "Актуальна"
                                     : canApplyServerDirectly
@@ -1789,6 +1798,10 @@ export function SettingsModal({
                                   message: serverSelfUpdateProgress.error || serverSelfUpdateProgress.message,
                                   image: serverSelfUpdateProgress.image,
                                   percent: serverSelfUpdateProgress.percent,
+                                  downloadedBytes: serverSelfUpdateProgress.downloadedBytes || 0,
+                                  totalBytes: serverSelfUpdateProgress.totalBytes || 0,
+                                  layersDone: serverSelfUpdateProgress.layersDone || 0,
+                                  layersTotal: serverSelfUpdateProgress.layersTotal || 0,
                                   isRunning: ["pulling", "preparing", "restarting"].includes(
                                     serverSelfUpdateProgress.status
                                   ),
@@ -1799,12 +1812,20 @@ export function SettingsModal({
                                     message: dockerUpdateProgress.error || dockerUpdateProgress.message,
                                     image: dockerUpdateProgress.image,
                                     percent: 0,
+                                    downloadedBytes: 0,
+                                    totalBytes: 0,
+                                    layersDone: 0,
+                                    layersTotal: 0,
                                     isRunning: ["pulling", "building", "recreating", "waiting_health"].includes(
                                       dockerUpdateProgress.status
                                     ),
                                   }
                                 : null
                           if (!activeProg) return null
+                          const mbText =
+                            activeProg.totalBytes > 0
+                              ? `${(activeProg.downloadedBytes / (1024 * 1024)).toFixed(1)} / ${(activeProg.totalBytes / (1024 * 1024)).toFixed(1)} МБ`
+                              : null
                           return (
                             <div
                               className={`rounded-xl border p-2.5 space-y-1.5 text-[11px] ${
@@ -1815,23 +1836,44 @@ export function SettingsModal({
                                     : "border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-100"
                               }`}
                             >
-                              <div className="flex items-center gap-2">
-                                {activeProg.isRunning && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
-                                <span className="leading-snug">{activeProg.message}</span>
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {activeProg.isRunning && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                                  <span className="leading-snug">{activeProg.message}</span>
+                                </div>
+                                {activeProg.isRunning && activeProg.percent > 0 && (
+                                  <span className="font-mono text-[10px] font-semibold text-emerald-300 shrink-0">
+                                    {activeProg.percent}%
+                                  </span>
+                                )}
                               </div>
-                              {activeProg.isRunning && activeProg.percent > 0 && (
+                              {activeProg.isRunning && (
                                 <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
                                   <div
-                                    className="h-full bg-emerald-400 transition-[width] duration-200"
-                                    style={{ width: `${Math.min(100, activeProg.percent)}%` }}
+                                    className={`h-full bg-emerald-400 transition-[width] duration-300 ${
+                                      activeProg.status === "restarting" || activeProg.percent <= 8
+                                        ? "animate-pulse"
+                                        : ""
+                                    }`}
+                                    style={{ width: `${Math.max(6, Math.min(100, activeProg.percent || 12))}%` }}
                                   />
                                 </div>
                               )}
-                              {activeProg.image && (
-                                <div className="text-[10px] font-mono opacity-75 truncate">
-                                  {activeProg.image}
-                                </div>
-                              )}
+                              <div className="flex items-center justify-between gap-2 text-[10px] font-mono opacity-75">
+                                <span className="truncate">{activeProg.image || ""}</span>
+                                {(mbText || activeProg.layersTotal > 0) && activeProg.isRunning && (
+                                  <span className="shrink-0">
+                                    {[
+                                      mbText,
+                                      activeProg.layersTotal > 0
+                                        ? `слои ${activeProg.layersDone}/${activeProg.layersTotal}`
+                                        : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           )
                         })()}
