@@ -49,21 +49,24 @@ function maskApiKey(key: string): string {
 function renderRoleBadge(p: ServerProfile) {
   if (p.isMasterAdmin) {
     return (
-      <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/35 font-medium shrink-0">
-        Master Admin
+      <span
+        title="Master Admin (.env)"
+        className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/35 font-medium whitespace-nowrap shrink-0"
+      >
+        Master
       </span>
     )
   }
   if (p.role === "admin") {
     return (
-      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 font-medium shrink-0">
+      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 font-medium whitespace-nowrap shrink-0">
         Admin
       </span>
     )
   }
   if (p.role === "user") {
     return (
-      <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/30 font-medium shrink-0">
+      <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/30 font-medium whitespace-nowrap shrink-0">
         User
       </span>
     )
@@ -696,19 +699,20 @@ export function ConnectScreen({
                       <span className="text-sm font-medium text-zinc-100 truncate">{p.name}</span>
                     </div>
                     <div className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">{p.url}</div>
-                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                    <div className="flex items-center gap-1.5 mt-1.5 flex-nowrap overflow-hidden">
                       {p.username ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-mono text-zinc-300 bg-white/[0.05] px-1.5 py-0.5 rounded">
-                          <User className="w-2.5 h-2.5 text-zinc-400" />@{p.username}
+                        <span className="inline-flex items-center gap-1 text-[10px] font-mono text-zinc-300 bg-white/[0.05] px-1.5 py-0.5 rounded min-w-0 truncate">
+                          <User className="w-2.5 h-2.5 text-zinc-400 shrink-0" />
+                          <span className="truncate">@{p.username}</span>
                         </span>
                       ) : (
-                        <span className="text-[10px] font-mono text-zinc-500">
+                        <span className="text-[10px] font-mono text-zinc-500 truncate min-w-0">
                           {maskApiKey(p.apiKey)}
                         </span>
                       )}
                       {renderRoleBadge(p)}
                       {p.isLocalDocker && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 whitespace-nowrap shrink-0">
                           Local Docker
                         </span>
                       )}

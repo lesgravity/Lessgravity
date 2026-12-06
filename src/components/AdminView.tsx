@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react"
 import {
+  BarChart3,
   Check,
+  ChevronRight,
   Container,
   Copy,
   KeyRound,
@@ -18,6 +20,7 @@ import {
 import type { EngineApiClient } from "../api"
 import { toast } from "../toast"
 import type { DockerStatus, ServerSettings, UserQuotas } from "../types"
+import { DashboardView } from "./DashboardView"
 import { PanelCard } from "./Logo"
 
 interface UserRecord {
@@ -51,24 +54,25 @@ interface AuditLogRow {
 export function AdminView({
   client,
   isLocalDeploy,
+  onNavigate,
 }: {
   client: EngineApiClient
   isLocalDeploy: boolean
+  onNavigate?: (tab: "accounts" | "proxies" | "workspace" | "gateway") => void
 }) {
   const [subTab, setSubTab] = useState<"settings" | "users" | "security">("settings")
   const [settings, setSettings] = useState<ServerSettings | null>(null)
   const [dohText, setDohText] = useState("")
   const [users, setUsers] = useState<UserRecord[]>([])
+  const [inspectedUser, setInspectedUser] = useState<UserRecord | null>(null)
+  const [updatingPermUserId, setUpdatingPermUserId] = useState<string | null>(null)
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([])
   const [saving, setSaving] = useState(false)
   const [freshKey, setFreshKey] = useState<string | null>(null)
   const [copiedKey, setCopiedKey] = useState(false)
 
-  // New user form
+  // New user form (access permissions only — no artificial RPM/token limits!)
   const [newUsername, setNewUsername] = useState("")
-  const [newRpm, setNewRpm] = useState(60)
-  const [newDailyTokens, setNewDailyTokens] = useState(2_000_000)
-  const [newAllowedModels, setNewAllowedModels] = useState("*")
   const [newCanUseShared, setNewCanUseShared] = useState(true)
   const [newCanAddOwn, setNewCanAddOwn] = useState(true)
   const [newCanUseSandbox, setNewCanUseSandbox] = useState(true)
@@ -136,19 +140,17 @@ export function AdminView({
     const username = newUsername.trim()
     if (!username) return
     try {
-      const allowedModels = newAllowedModels
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
       const res = await client.post<{ initialApiKey: { key: string } | null }>("/api/users", {
         username,
         displayName: username,
         role: "user",
         createInitialKey: true,
         quotas: {
-          maxRequestsPerMinute: Math.max(1, newRpm || 60),
-          maxDailyTokens: Math.max(1000, newDailyTokens || 2_000_000),
-          allowedModels: allowedModels.length > 0 ? allowedModels : ["*"],
+          maxRequestsPerMinute: 0,
+          maxDailyTokens: 0,
+          maxMonthlyTokens: 0,
+          allowedProviders: ["*"],
+          allowedModels: ["*"],
           canUseSharedAccounts: newCanUseShared,
           canAddOwnAccounts: newCanAddOwn,
           canUseSandbox: newCanUseSandbox,
@@ -162,6 +164,30 @@ export function AdminView({
       await loadAll()
     } catch (err) {
       toast.error(err, "Не удалось создать пользователя")
+    }
+  }
+
+  async function handleToggleUserPermission(
+    u: UserRecord,
+    key: "canUseSharedAccounts" | "canAddOwnAccounts" | "canUseSandbox" | "canUsePcBridge",
+    nextValue: boolean
+  ) {
+    setUpdatingPermUserId(u.id)
+    try {
+      const nextQuotas: UserQuotas = {
+        ...u.quotas,
+        maxRequestsPerMinute: 0,
+        maxDailyTokens: 0,
+        maxMonthlyTokens: 0,
+        allowedModels: ["*"],
+        [key]: nextValue,
+      }
+      await client.patch(`/api/users/${u.id}`, { quotas: nextQuotas })
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, quotas: nextQuotas } : x)))
+    } catch (err) {
+      toast.error(err, "Не удалось обновить права доступа")
+    } finally {
+      setUpdatingPermUserId(null)
     }
   }
 
@@ -502,113 +528,87 @@ export function AdminView({
         </div>
       )}
 
-      {/* SUBTAB 2: Users & Scoped User API Keys */}
-      {subTab === "users" && (
+      {/* SUBTAB 2: Users, Permissions & Per-User Quota Overview */}
+      {subTab === "users" && inspectedUser && (
+        <DashboardView
+          client={client}
+          isAdmin={true}
+          targetUser={inspectedUser}
+          onBack={() => setInspectedUser(null)}
+          onNavigate={onNavigate || (() => {})}
+        />
+      )}
+
+      {subTab === "users" && !inspectedUser && (
         <div className="space-y-5">
           <PanelCard
-            title="Создать пользователя и выдать ограниченный User API Key"
-            subtitle="Лимиты запросов, доступные модели и права доступа к ресурсам сервера"
+            title="Создать пользователя и выдать User API Key"
+            subtitle="Настройте права доступа к ресурсам сервера; нажмите на любого пользователя ниже, чтобы открыть его обзор квот"
           >
-            <div className="space-y-3 text-xs">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Логин (username)</label>
-                  <input
-                    value={newUsername}
-                    onChange={(e) => setNewUsername(e.target.value)}
-                    placeholder="Имя пользователя"
-                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-zinc-100 placeholder:text-zinc-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Лимит запросов (RPM / мин)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={newRpm}
-                    onChange={(e) => setNewRpm(Math.max(0, Number(e.target.value)))}
-                    placeholder="60"
-                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 font-mono text-zinc-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Дневной лимит токенов</label>
-                  <input
-                    type="number"
-                    min={1000}
-                    step={100000}
-                    value={newDailyTokens}
-                    onChange={(e) => setNewDailyTokens(Math.max(0, Number(e.target.value)))}
-                    placeholder="2000000"
-                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 font-mono text-zinc-100"
-                  />
-                </div>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end text-xs">
+              <div className="md:col-span-4">
+                <label className="block text-[11px] text-zinc-400 mb-1">Логин (username)</label>
+                <input
+                  value={newUsername}
+                  onChange={(e) => setNewUsername(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newUsername.trim()) handleCreateUser()
+                  }}
+                  placeholder="Имя пользователя"
+                  className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-zinc-100 placeholder:text-zinc-600"
+                />
               </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
-                <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">
-                    Разрешённые модели <span className="text-zinc-500">(* = все, или маски через запятую)</span>
+              <div className="md:col-span-8">
+                <div className="block text-[11px] text-zinc-400 mb-1">Права доступа</div>
+                <div className="min-h-[36px] flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-[#090a10]/60 border border-white/[0.06] px-3 py-1.5">
+                  <label
+                    className="flex items-center gap-1.5 text-zinc-300 cursor-pointer"
+                    title="Разрешить тратить квоты общих (админских) подписок и API-ключей сервера"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={newCanUseShared}
+                      onChange={(e) => setNewCanUseShared(e.target.checked)}
+                      className="accent-violet-500"
+                    />
+                    Общие аккаунты
                   </label>
-                  <input
-                    value={newAllowedModels}
-                    onChange={(e) => setNewAllowedModels(e.target.value)}
-                    placeholder="* или claude-*, deepseek-*"
-                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 font-mono text-zinc-100 placeholder:text-zinc-600"
-                  />
-                </div>
-                <div>
-                  <div className="block text-[11px] text-zinc-400 mb-1">Права доступа</div>
-                  <div className="min-h-[34px] flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-[#090a10]/60 border border-white/[0.06] px-3 py-1.5">
-                    <label
-                      className="flex items-center gap-1.5 text-zinc-300 cursor-pointer"
-                      title="Разрешить тратить квоты общих (админских) подписок и API-ключей сервера"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={newCanUseShared}
-                        onChange={(e) => setNewCanUseShared(e.target.checked)}
-                        className="accent-violet-500"
-                      />
-                      Общие аккаунты
-                    </label>
-                    <label
-                      className="flex items-center gap-1.5 text-zinc-300 cursor-pointer"
-                      title="Разрешить пользователю добавлять свои личные подписки и API-ключи на сервер"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={newCanAddOwn}
-                        onChange={(e) => setNewCanAddOwn(e.target.checked)}
-                        className="accent-violet-500"
-                      />
-                      Свои аккаунты
-                    </label>
-                    <label
-                      className="flex items-center gap-1.5 text-zinc-300 cursor-pointer"
-                      title="Разрешить запуск shell-команд и хранение файлов в серверной Docker-песочнице"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={newCanUseSandbox}
-                        onChange={(e) => setNewCanUseSandbox(e.target.checked)}
-                        className="accent-violet-500"
-                      />
-                      Песочница
-                    </label>
-                    <label
-                      className="flex items-center gap-1.5 text-zinc-300 cursor-pointer"
-                      title="Разрешить подключение своего ПК через Local PC Bridge к серверному агенту"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={newCanUsePcBridge}
-                        onChange={(e) => setNewCanUsePcBridge(e.target.checked)}
-                        className="accent-violet-500"
-                      />
-                      PC Bridge
-                    </label>
-                  </div>
+                  <label
+                    className="flex items-center gap-1.5 text-zinc-300 cursor-pointer"
+                    title="Разрешить пользователю добавлять свои личные подписки и API-ключи на сервер"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={newCanAddOwn}
+                      onChange={(e) => setNewCanAddOwn(e.target.checked)}
+                      className="accent-violet-500"
+                    />
+                    Свои аккаунты
+                  </label>
+                  <label
+                    className="flex items-center gap-1.5 text-zinc-300 cursor-pointer"
+                    title="Разрешить запуск shell-команд и хранение файлов в серверной Docker-песочнице"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={newCanUseSandbox}
+                      onChange={(e) => setNewCanUseSandbox(e.target.checked)}
+                      className="accent-violet-500"
+                    />
+                    Песочница
+                  </label>
+                  <label
+                    className="flex items-center gap-1.5 text-zinc-300 cursor-pointer"
+                    title="Разрешить подключение своего ПК через Local PC Bridge к серверному агенту"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={newCanUsePcBridge}
+                      onChange={(e) => setNewCanUsePcBridge(e.target.checked)}
+                      className="accent-violet-500"
+                    />
+                    PC Bridge
+                  </label>
                 </div>
               </div>
             </div>
@@ -622,92 +622,164 @@ export function AdminView({
             </button>
           </PanelCard>
 
-          <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
-            {users.map((u) => (
-              <PanelCard
-                key={u.id}
-                title={
-                  u.displayName && u.displayName !== u.username
-                    ? `${u.displayName} (@${u.username})`
-                    : `@${u.username}`
-                }
-                subtitle={`Роль: ${u.role} · RPM: ${u.quotas.maxRequestsPerMinute}/м · Дневная квота: ${u.quotas.maxDailyTokens.toLocaleString()} tok · Модели: ${(u.quotas.allowedModels || ["*"]).join(", ")} · Общие акк: ${u.quotas.canUseSharedAccounts ? "Да" : "Нет"} · Свои акк: ${u.quotas.canAddOwnAccounts ? "Да" : "Нет"} · Песочница: ${u.quotas.canUseSandbox ? "Да" : "Нет"} · PC Bridge: ${u.quotas.canUsePcBridge ? "Да" : "Нет"}`}
-                action={
-                  <div className="flex items-center gap-1.5">
-                    {u.id !== "admin" && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleIssueKey(u.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 text-violet-200 text-xs cursor-pointer"
+          <div className="space-y-3">
+            {users.map((u) => {
+              const titleText =
+                u.displayName && u.displayName !== u.username
+                  ? `${u.displayName} (@${u.username})`
+                  : `@${u.username}`
+              const permBusy = updatingPermUserId === u.id
+              return (
+                <div
+                  key={u.id}
+                  className="rounded-2xl border border-white/[0.08] bg-[#11131d] hover:border-violet-500/35 transition overflow-hidden"
+                >
+                  {/* Clickable User Header -> Opens full DashboardView for this specific user */}
+                  <div className="px-4 py-3.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setInspectedUser(u)}
+                      className="flex-1 min-w-0 text-left group cursor-pointer"
+                      title={`Открыть обзор квот пользователя @${u.username}`}
+                    >
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-semibold text-white group-hover:text-violet-200 transition truncate">
+                          {titleText}
+                        </span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                            u.role === "admin"
+                              ? "bg-violet-500/15 text-violet-200 border-violet-500/30"
+                              : "bg-cyan-500/15 text-cyan-200 border-cyan-500/30"
+                          }`}
                         >
-                          <KeyRound className="w-3.5 h-3.5" /> Новый ключ
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await client.del(`/api/users/${u.id}`)
-                              toast.success(`Пользователь @${u.username} удалён`)
-                              await loadAll()
-                            } catch (err) {
-                              toast.error(err, "Не удалось удалить пользователя")
-                            }
-                          }}
-                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                }
-              >
-                {u.id === "admin" ? (
-                  <p className="text-xs text-zinc-400">
-                    Мастер-ключ администратора задаётся <strong>исключительно через .env</strong> на сервере (<code>LESSGRAVITY_ADMIN_KEY</code>) и не может быть выгружен через API.
-                  </p>
-                ) : u.apiKeys.length === 0 ? (
-                  <p className="text-xs text-zinc-500">Нет активных ключей</p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {u.apiKeys.map((k) => (
-                      <div
-                        key={k.id}
-                        className="flex items-center justify-between rounded-lg bg-[#0b0c12] px-3 py-2 text-xs font-mono"
+                          {u.role === "admin" ? "Admin" : "User"}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] text-violet-300/80 group-hover:text-violet-200 transition">
+                          <BarChart3 className="w-3 h-3" />
+                          <span>Обзор квот</span>
+                          <ChevronRight className="w-3 h-3" />
+                        </span>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setInspectedUser(u)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-200 text-xs font-medium cursor-pointer transition"
                       >
-                        <div className="flex items-center gap-2">
-                          <span className="text-zinc-200">{k.keyPrefix}...</span>
-                          <span className="text-zinc-500">{k.name}</span>
-                          {k.revoked && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
-                              REVOKED
-                            </span>
-                          )}
-                        </div>
-                        {!k.revoked && (
+                        <BarChart3 className="w-3.5 h-3.5" /> Квоты
+                      </button>
+                      {u.id !== "admin" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleIssueKey(u.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 text-violet-200 text-xs cursor-pointer"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" /> Новый ключ
+                          </button>
                           <button
                             type="button"
                             onClick={async () => {
                               try {
-                                await client.del(`/api/api-keys/${k.id}`)
-                                toast.info("API-ключ отозван")
+                                await client.del(`/api/users/${u.id}`)
+                                toast.success(`Пользователь @${u.username} удалён`)
                                 await loadAll()
                               } catch (err) {
-                                toast.error(err, "Не удалось отозвать ключ")
+                                toast.error(err, "Не удалось удалить пользователя")
                               }
                             }}
-                            className="text-rose-400 hover:underline text-[11px] cursor-pointer"
+                            className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 cursor-pointer"
+                            title="Удалить пользователя"
                           >
-                            Отозвать
+                            <Trash2 className="w-4 h-4" />
                           </button>
-                        )}
-                      </div>
-                    ))}
+                        </>
+                      )}
+                    </div>
                   </div>
-                )}
-              </PanelCard>
-            ))}
+
+                  {/* Body: Permissions & API Keys */}
+                  <div className="p-4 space-y-3">
+                    {u.id !== "admin" && (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs rounded-xl bg-[#090a10]/60 border border-white/[0.06] px-3 py-2">
+                        <span className="text-[11px] text-zinc-500 mr-1">Права доступа:</span>
+                        {(
+                          [
+                            ["canUseSharedAccounts", "Общие аккаунты"],
+                            ["canAddOwnAccounts", "Свои аккаунты"],
+                            ["canUseSandbox", "Песочница"],
+                            ["canUsePcBridge", "PC Bridge"],
+                          ] as const
+                        ).map(([permKey, label]) => (
+                          <label
+                            key={permKey}
+                            className={`flex items-center gap-1.5 text-zinc-300 ${
+                              permBusy ? "opacity-50" : "cursor-pointer"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={permBusy}
+                              checked={Boolean(u.quotas[permKey])}
+                              onChange={(e) => handleToggleUserPermission(u, permKey, e.target.checked)}
+                              className="accent-violet-500"
+                            />
+                            <span>{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+
+                    {u.id === "admin" ? (
+                      <p className="text-xs text-zinc-400">
+                        Мастер-ключ администратора задаётся <strong>исключительно через .env</strong> на сервере (<code>LESSGRAVITY_ADMIN_KEY</code>) и не может быть выгружен через API.
+                      </p>
+                    ) : u.apiKeys.length === 0 ? (
+                      <p className="text-xs text-zinc-500">Нет активных ключей</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {u.apiKeys.map((k) => (
+                          <div
+                            key={k.id}
+                            className="flex items-center justify-between rounded-lg bg-[#0b0c12] px-3 py-2 text-xs font-mono"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="text-zinc-200">{k.keyPrefix}...</span>
+                              <span className="text-zinc-500">{k.name}</span>
+                              {k.revoked && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
+                                  REVOKED
+                                </span>
+                              )}
+                            </div>
+                            {!k.revoked && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await client.del(`/api/api-keys/${k.id}`)
+                                    toast.info("API-ключ отозван")
+                                    await loadAll()
+                                  } catch (err) {
+                                    toast.error(err, "Не удалось отозвать ключ")
+                                  }
+                                }}
+                                className="text-rose-400 hover:underline text-[11px] cursor-pointer"
+                              >
+                                Отозвать
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
           </div>
         </div>
       )}

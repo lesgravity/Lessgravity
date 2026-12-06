@@ -412,6 +412,74 @@ async function persistLocalPlugins(list: InstalledPlugin[]): Promise<void> {
   emitLocalPluginsChanged()
 }
 
+export async function persistLocalPluginsPublic(list: InstalledPlugin[]): Promise<void> {
+  await persistLocalPlugins(list)
+}
+
+let legacyMigrationInFlight: Promise<number> | null = null
+
+/**
+ * Automatically migrates any obsolete PC-only local plugins (from pre-v2.9 builds)
+ * into personal 24/7 server plugins (`scope: "user"`) and clears the legacy local store.
+ */
+export async function migrateLegacyLocalPluginsToServer(
+  postPlugin: (body: Record<string, unknown>) => Promise<unknown>,
+  existingServerSlugs: Set<string>
+): Promise<number> {
+  if (legacyMigrationInFlight) return legacyMigrationInFlight
+  legacyMigrationInFlight = (async () => {
+    const legacy = await listLocalPlugins().catch(() => [] as InstalledPlugin[])
+    if (legacy.length === 0) return 0
+    let migrated = 0
+    const remaining: InstalledPlugin[] = []
+    for (const p of legacy) {
+      if (existingServerSlugs.has(p.slug.toLowerCase())) {
+        migrated++
+        continue
+      }
+      try {
+        const inferredFormat =
+          p.format === "lessgravity" &&
+          p.source !== "custom" &&
+          p.source !== "builtin" &&
+          !p.manifest?.engine &&
+          !p.manifest?.desktop
+            ? "claude-code"
+            : p.format
+        await postPlugin({
+          slug: p.slug,
+          name: p.name,
+          version: p.version,
+          description: (p.description || "").replace(/^Lessgravity plugin \(/i, "Claude Code plugin ("),
+          author: p.author,
+          format: inferredFormat,
+          source: p.source,
+          sourceUrl: p.sourceUrl,
+          scope: "user",
+          isShared: false,
+          enabled: p.enabled,
+          skills: p.skills,
+          rules: p.rules,
+          agents: p.agents,
+          mcpServers: p.mcpServers,
+          hooks: p.hooks,
+          settingsSchema: p.settingsSchema,
+          settingsValues: p.settingsValues,
+        })
+        existingServerSlugs.add(p.slug.toLowerCase())
+        migrated++
+      } catch {
+        remaining.push(p)
+      }
+    }
+    await persistLocalPlugins(remaining)
+    return migrated
+  })().finally(() => {
+    legacyMigrationInFlight = null
+  })
+  return legacyMigrationInFlight
+}
+
 export async function upsertLocalPlugin(plugin: InstalledPlugin): Promise<InstalledPlugin> {
   const list = await listLocalPlugins()
   const now = new Date().toISOString()

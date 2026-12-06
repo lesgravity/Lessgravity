@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowDownToLine,
+  ArrowLeft,
   ArrowUpFromLine,
   Award,
   BarChart3,
@@ -192,10 +193,14 @@ function MiniSparkline({ series }: { series: AccountStatsEntry["stats"]["series"
 export function DashboardView({
   client,
   isAdmin = false,
+  targetUser,
+  onBack,
   onNavigate,
 }: {
   client: EngineApiClient
   isAdmin?: boolean
+  targetUser?: { id: string; username: string; displayName?: string; role?: "admin" | "user" } | null
+  onBack?: () => void
   onNavigate: (tab: "accounts" | "proxies" | "workspace" | "gateway") => void
 }) {
   const [overview, setOverview] = useState<OverviewData | null>(null)
@@ -217,9 +222,10 @@ export function DashboardView({
   async function load() {
     setLoading(true)
     try {
+      const qs = targetUser?.id ? `?userId=${encodeURIComponent(targetUser.id)}` : ""
       const [ov, st] = await Promise.all([
-        client.get<OverviewData>("/api/dashboard/overview"),
-        client.get<AccountsStatsResponse>("/api/accounts/stats"),
+        client.get<OverviewData>(`/api/dashboard/overview${qs}`),
+        client.get<AccountsStatsResponse>(`/api/accounts/stats${qs}`),
       ])
       setOverview(ov)
       setStats(st)
@@ -243,7 +249,7 @@ export function DashboardView({
       clearInterval(timer)
       unsubscribe()
     }
-  }, [client])
+  }, [client, targetUser?.id])
 
   async function handleRefreshAllQuotas() {
     setRefreshingAll(true)
@@ -394,20 +400,38 @@ export function DashboardView({
         }`
 
   return (
-    <div className="h-full overflow-y-auto p-5 sm:p-6 space-y-5 lg-fade-in">
+    <div className={targetUser ? "space-y-5 lg-fade-in" : "h-full overflow-y-auto p-5 sm:p-6 space-y-5 lg-fade-in"}>
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-xs font-medium text-zinc-200 cursor-pointer shrink-0 transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>К пользователям</span>
+            </button>
+          )}
           <span className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-gradient-to-br from-violet-500/20 to-cyan-500/15 border border-violet-500/30 shrink-0">
             <Gauge className="w-5 h-5 text-violet-300" />
           </span>
           <div className="min-w-0">
             <h1 className="text-lg font-bold text-white tracking-tight truncate">
-              Квоты, балансы и телеметрия
+              {targetUser
+                ? `Обзор квот · ${
+                    targetUser.displayName && targetUser.displayName !== targetUser.username
+                      ? `${targetUser.displayName} (@${targetUser.username})`
+                      : `@${targetUser.username}`
+                  }`
+                : "Квоты, балансы и телеметрия"}
             </h1>
             <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
-              Живые лимиты подписок, точные расходы API и аналитика трафика · обновлено{" "}
-              {formatRelativeTime(stats?.freshness.lastQuotaCheckAt || stats?.generatedAt)}
+              {targetUser
+                ? "Персональная статистика запросов, расходов, моделей и доступных аккаунтов пользователя"
+                : "Живые лимиты подписок, точные расходы API и аналитика трафика"}{" "}
+              · обновлено {formatRelativeTime(stats?.freshness.lastQuotaCheckAt || stats?.generatedAt)}
             </p>
           </div>
         </div>
@@ -434,7 +458,7 @@ export function DashboardView({
             ))}
           </div>
 
-          {isAdmin && (
+          {isAdmin && !targetUser && (
             <>
               <button
                 type="button"

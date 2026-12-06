@@ -36,7 +36,12 @@ import {
   type DisplayCurrency,
   type EngineApiClient,
 } from "../api"
-import { listLocalPlugins, subscribeLocalPlugins, updateLocalPlugin } from "../local-plugins"
+import {
+  listLocalPlugins,
+  migrateLegacyLocalPluginsToServer,
+  subscribeLocalPlugins,
+  updateLocalPlugin,
+} from "../local-plugins"
 import { toast } from "../toast"
 import type {
   AuthMeResponse,
@@ -130,6 +135,15 @@ export function SettingsModal({
   const [loading, setLoading] = useState(false)
   const [savingServer, setSavingServer] = useState(false)
   const [serverSettings, setServerSettings] = useState<ServerSettings | null>(null)
+  const [userAgentPrefs, setUserAgentPrefs] = useState<{
+    autoCompactEnabled: boolean
+    autoCompactAtPct: number
+    customSystemPromptPrefix: string
+    rotationStrategy: ServerSettings["rotationStrategy"]
+    autoRotateOn429: boolean
+    autoRefreshOn401: boolean
+    autoSkipOn403: boolean
+  } | null>(null)
   const [dbInfo, setDbInfo] = useState<{
     backend?: "postgres" | "pglite"
     engine?: string
@@ -178,10 +192,10 @@ export function SettingsModal({
   const visibleCoreSections = useMemo(
     () =>
       CORE_SECTIONS.filter((s) => {
-        if (s.id === "general") return true
+        if (s.id === "general" || s.id === "agent") return true
         if (s.id === "import") return isElectron
         if (s.id === "updates") return canManageUpdates
-        // "agent", "sandbox", "gateway" are server-wide admin configurations
+        // "sandbox", "gateway" are server-wide admin configurations
         return isAdmin
       }),
     [isAdmin, isElectron, canManageUpdates]
@@ -202,7 +216,7 @@ export function SettingsModal({
     let cancelled = false
     setLoading(true)
     const loadAll = async () => {
-      const [setRes, plgRes, localList, updCfg] = await Promise.all([
+      const [setRes, prefRes, plgRes, updCfg] = await Promise.all([
         client
           .get<{
             settings: ServerSettings
@@ -216,16 +230,54 @@ export function SettingsModal({
             }
           }>("/api/settings")
           .catch(() => null),
+        client
+          .get<{
+            effective?: {
+              autoCompactEnabled: boolean
+              autoCompactAtPct: number
+              customSystemPromptPrefix: string
+              rotationStrategy: ServerSettings["rotationStrategy"]
+              autoRotateOn429: boolean
+              autoRefreshOn401: boolean
+              autoSkipOn403: boolean
+            }
+          }>("/api/user/preferences")
+          .catch(() => null),
         client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null),
-        listLocalPlugins().catch(() => [] as InstalledPlugin[]),
         window.lessgravityDesktop?.updaterGetConfig?.().catch(() => null) ?? Promise.resolve(null),
       ])
       if (cancelled) return
       if (setRes?.settings) setServerSettings(setRes.settings)
       if (setRes?.database) setDbInfo(setRes.database)
+      if (prefRes?.effective) {
+        setUserAgentPrefs(prefRes.effective)
+      } else if (setRes?.settings) {
+        setUserAgentPrefs({
+          autoCompactEnabled: setRes.settings.autoCompactEnabled !== false,
+          autoCompactAtPct: setRes.settings.autoCompactAtPct ?? 0.75,
+          customSystemPromptPrefix: "",
+          rotationStrategy: setRes.settings.rotationStrategy || "highest_quota",
+          autoRotateOn429: setRes.settings.autoRotateOn429 !== false,
+          autoRefreshOn401: setRes.settings.autoRefreshOn401 !== false,
+          autoSkipOn403: setRes.settings.autoSkipOn403 !== false,
+        })
+      }
+      let srvPlugins = plgRes?.plugins || []
+      if (isElectron && plgRes) {
+        const existingSlugs = new Set(srvPlugins.map((p) => p.slug.toLowerCase()))
+        const migrated = await migrateLegacyLocalPluginsToServer(
+          (body) => client.post("/api/plugins", body),
+          existingSlugs
+        )
+        if (migrated > 0 && !cancelled) {
+          const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
+          if (refreshed?.plugins) srvPlugins = refreshed.plugins
+        }
+      }
+      const remainingLocal = isElectron ? await listLocalPlugins().catch(() => [] as InstalledPlugin[]) : []
       const combinedPlugins: InstalledPlugin[] = [
-        ...(plgRes?.plugins || []).map((p) => ({ ...p, installScope: "server" as const })),
-        ...(isElectron ? localList.map((p) => ({ ...p, installScope: "local" as const })) : []),
+        ...srvPlugins.map((p) => ({ ...p, installScope: "server" as const })),
+        ...remainingLocal.map((p) => ({ ...p, installScope: "local" as const })),
       ]
       setPlugins(combinedPlugins)
       const drafts: Record<string, Record<string, unknown>> = {}
@@ -284,7 +336,30 @@ export function SettingsModal({
     setServerSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
   }
 
+  function patchUserAgentPref<K extends keyof NonNullable<typeof userAgentPrefs>>(
+    key: K,
+    value: NonNullable<typeof userAgentPrefs>[K]
+  ) {
+    setUserAgentPrefs((prev) => (prev ? { ...prev, [key]: value } : prev))
+  }
+
   async function saveServerSettings() {
+    if (!isAdmin && section === "agent" && userAgentPrefs) {
+      setSavingServer(true)
+      try {
+        const res = await client.patch<{ effective: NonNullable<typeof userAgentPrefs> }>(
+          "/api/user/preferences",
+          userAgentPrefs
+        )
+        if (res.effective) setUserAgentPrefs(res.effective)
+        toast.success("Ваши настройки агента сохранены")
+      } catch (err) {
+        toast.error(err, "Не удалось сохранить настройки агента")
+      } finally {
+        setSavingServer(false)
+      }
+      return
+    }
     if (!serverSettings || !isAdmin) return
     setSavingServer(true)
     try {
@@ -1027,7 +1102,8 @@ export function SettingsModal({
               </h2>
             </div>
             <div className="flex items-center gap-2">
-              {isAdmin && serverSettings && (section === "agent" || section === "sandbox" || section === "gateway") && (
+              {((isAdmin && serverSettings && (section === "agent" || section === "sandbox" || section === "gateway")) ||
+                (!isAdmin && userAgentPrefs && section === "agent")) && (
                 <button
                   type="button"
                   disabled={savingServer}
@@ -1139,17 +1215,35 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {/* 2. AGENT & CONTEXT */}
-                {section === "agent" && serverSettings && (
+                {/* 2. AGENT & CONTEXT (Editable by ALL users: personal preferences for users, global defaults for admin!) */}
+                {section === "agent" && (isAdmin ? serverSettings : userAgentPrefs) && (() => {
+                  const cfg = isAdmin ? serverSettings! : userAgentPrefs!
+                  const setAutoCompact = (v: boolean) =>
+                    isAdmin ? patchServerField("autoCompactEnabled", v) : patchUserAgentPref("autoCompactEnabled", v)
+                  const setCompactPct = (v: number) =>
+                    isAdmin ? patchServerField("autoCompactAtPct", v) : patchUserAgentPref("autoCompactAtPct", v)
+                  const setPromptPrefix = (v: string) =>
+                    isAdmin
+                      ? patchServerField("customSystemPromptPrefix", v)
+                      : patchUserAgentPref("customSystemPromptPrefix", v)
+                  const setStrategy = (v: ServerSettings["rotationStrategy"]) =>
+                    isAdmin ? patchServerField("rotationStrategy", v) : patchUserAgentPref("rotationStrategy", v)
+                  const setRotate429 = (v: boolean) =>
+                    isAdmin ? patchServerField("autoRotateOn429", v) : patchUserAgentPref("autoRotateOn429", v)
+                  const setRefresh401 = (v: boolean) =>
+                    isAdmin ? patchServerField("autoRefreshOn401", v) : patchUserAgentPref("autoRefreshOn401", v)
+                  const setSkip403 = (v: boolean) =>
+                    isAdmin ? patchServerField("autoSkipOn403", v) : patchUserAgentPref("autoSkipOn403", v)
+
+                  return (
                   <div className="space-y-4">
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                       <div className="text-xs font-semibold text-white mb-1">Контекстное окно и память</div>
                       <ToggleRow
                         label="Автоматическое сжатие контекста"
                         desc="При заполнении окна модели история сворачивается в сводку без потери важных фактов"
-                        checked={serverSettings.autoCompactEnabled !== false}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("autoCompactEnabled", v)}
+                        checked={cfg.autoCompactEnabled !== false}
+                        onChange={setAutoCompact}
                       />
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
                         <div>
@@ -1160,28 +1254,29 @@ export function SettingsModal({
                           type="number"
                           min={50}
                           max={95}
-                          disabled={!isAdmin}
-                          value={Math.round((serverSettings.autoCompactAtPct ?? 0.8) * 100)}
+                          value={Math.round((cfg.autoCompactAtPct ?? 0.75) * 100)}
                           onChange={(e) =>
-                            patchServerField(
-                              "autoCompactAtPct",
-                              Math.max(0.5, Math.min(0.95, Number(e.target.value) / 100))
-                            )
+                            setCompactPct(Math.max(0.5, Math.min(0.95, Number(e.target.value) / 100)))
                           }
-                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
+                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono"
                         />
                       </div>
                       <div className="space-y-1.5 pt-2">
                         <label className="text-xs font-medium text-zinc-200">
-                          Глобальный системный префикс (для всех сессий)
+                          {isAdmin
+                            ? "Глобальный системный префикс (для всех сессий)"
+                            : "Личный системный префикс (для ваших сессий)"}
                         </label>
                         <textarea
                           rows={3}
-                          disabled={!isAdmin}
-                          value={serverSettings.customSystemPromptPrefix || ""}
-                          onChange={(e) => patchServerField("customSystemPromptPrefix", e.target.value)}
-                          placeholder="Дополнительные инструкции для всех агентов сервера..."
-                          className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 disabled:opacity-50"
+                          value={cfg.customSystemPromptPrefix || ""}
+                          onChange={(e) => setPromptPrefix(e.target.value)}
+                          placeholder={
+                            isAdmin
+                              ? "Дополнительные инструкции для всех агентов сервера..."
+                              : "Дополнительные инструкции, которые будут добавляться ко всем вашим сессиям..."
+                          }
+                          className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
                         />
                       </div>
                     </div>
@@ -1191,12 +1286,9 @@ export function SettingsModal({
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
                         <div className="text-xs font-medium text-zinc-100">Стратегия ротации аккаунтов</div>
                         <select
-                          disabled={!isAdmin}
-                          value={serverSettings.rotationStrategy}
-                          onChange={(e) =>
-                            patchServerField("rotationStrategy", e.target.value as ServerSettings["rotationStrategy"])
-                          }
-                          className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 disabled:opacity-50"
+                          value={cfg.rotationStrategy}
+                          onChange={(e) => setStrategy(e.target.value as ServerSettings["rotationStrategy"])}
+                          className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
                         >
                           <option value="highest_quota">Максимальная квота</option>
                           <option value="tiered_priority">Приоритет тарифа</option>
@@ -1206,25 +1298,23 @@ export function SettingsModal({
                       </div>
                       <ToggleRow
                         label="Авторотация при 429 (Rate Limit)"
-                        checked={serverSettings.autoRotateOn429}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("autoRotateOn429", v)}
+                        checked={cfg.autoRotateOn429}
+                        onChange={setRotate429}
                       />
                       <ToggleRow
                         label="Автообновление OAuth токена при 401"
-                        checked={serverSettings.autoRefreshOn401}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("autoRefreshOn401", v)}
+                        checked={cfg.autoRefreshOn401}
+                        onChange={setRefresh401}
                       />
                       <ToggleRow
                         label="Пропускать аккаунт при 403 Forbidden"
-                        checked={serverSettings.autoSkipOn403}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("autoSkipOn403", v)}
+                        checked={cfg.autoSkipOn403}
+                        onChange={setSkip403}
                       />
                     </div>
                   </div>
-                )}
+                  )
+                })()}
 
                 {/* 3. SANDBOX & TERMINALS */}
                 {section === "sandbox" && serverSettings && (

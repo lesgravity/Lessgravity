@@ -36,6 +36,7 @@ import type { EngineApiClient } from "../api"
 import {
   deleteLocalPlugin,
   listLocalPlugins,
+  migrateLegacyLocalPluginsToServer,
   searchGitHubPluginsDirect,
   slugifyClientPluginName,
   subscribeLocalPlugins,
@@ -262,18 +263,33 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   async function loadPlugins() {
     setLoading(true)
     try {
-      const [localList, serverRes] = await Promise.all([
-        isElectron ? listLocalPlugins().catch(() => [] as InstalledPlugin[]) : Promise.resolve([]),
-        client
-          .get<{ plugins: InstalledPlugin[] }>("/api/plugins")
-          .then((r) => ({ ok: true as const, plugins: r.plugins || [] }))
-          .catch((err: unknown) => ({ ok: false as const, err })),
-      ])
-      setLegacyLocalPlugins(localList)
+      const serverRes = await client
+        .get<{ plugins: InstalledPlugin[] }>("/api/plugins")
+        .then((r) => ({ ok: true as const, plugins: r.plugins || [] }))
+        .catch((err: unknown) => ({ ok: false as const, err }))
+
       if (serverRes.ok) {
-        setServerPlugins(serverRes.plugins)
+        let currentServer = serverRes.plugins
+        // Silently migrate any obsolete pre-v2.9 local PC plugins to personal ("Для себя") 24/7 server plugins
+        if (isElectron) {
+          const existingSlugs = new Set(currentServer.map((p) => p.slug.toLowerCase()))
+          const migratedCount = await migrateLegacyLocalPluginsToServer(
+            (body) => client.post("/api/plugins", body),
+            existingSlugs
+          )
+          if (migratedCount > 0) {
+            const refreshed = await client
+              .get<{ plugins: InstalledPlugin[] }>("/api/plugins")
+              .catch(() => null)
+            if (refreshed?.plugins) currentServer = refreshed.plugins
+          }
+        }
+        setServerPlugins(currentServer)
+        const remainingLocal = isElectron ? await listLocalPlugins().catch(() => [] as InstalledPlugin[]) : []
+        setLegacyLocalPlugins(remainingLocal)
       } else {
         setServerPlugins([])
+        setLegacyLocalPlugins([])
         toast.error(serverRes.err, "Не удалось загрузить плагины")
       }
     } finally {

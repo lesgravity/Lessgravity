@@ -1782,6 +1782,7 @@ export function App() {
             <AdminView
               client={client}
               isLocalDeploy={activeProfile.isLocalDocker || auth.server.isLocalDeploy}
+              onNavigate={(next) => switchTab(next)}
             />
           </div>
         )}

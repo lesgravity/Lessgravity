@@ -11,9 +11,9 @@ const isWin = process.platform === "win32"
 const bin = isWin ? "npx.cmd" : "npx"
 const args = [
   "electron-builder",
+  "--config",
+  "scripts/builder-config.mjs",
   ...process.argv.slice(2),
-  `-c.mac.bundleShortVersion=${shortVersion}`,
-  `-c.mac.bundleVersion=${shortVersion}`,
 ]
 const res = spawnSync(bin, args, {
   stdio: "inherit",
