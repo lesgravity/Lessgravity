@@ -440,14 +440,14 @@ export function AddAccountModal({
         proxyMode: routeCfg.proxyMode,
         statusText: useEmbedded
           ? isPluginAuthCode
-            ? `Открыли встроенное окно входа (${proxyLabel}). Войдите в Google — Lessgravity сам перехватит код и подключит аккаунт через ${startRes.pluginName || card.name}. Куки сохраняются в appData.`
-            : `Открыли встроенное окно входа (${proxyLabel}). Войдите в аккаунт и нажмите «Разрешить» — куки сохраняются в appData, вход завершится автоматически.`
+            ? `Открыли защищённое окно браузера (${proxyLabel}, куки сохраняются в appData). Войдите в Google и нажмите «Copy to clipboard» — Lessgravity сам подхватит код и подключит аккаунт через ${startRes.pluginName || card.name}.`
+            : `Открыли защищённое окно браузера (${proxyLabel}, куки сохраняются в appData). Войдите в аккаунт и нажмите «Разрешить» — вход завершится автоматически.`
           : isPluginAuthCode
-            ? `Вход через официальный плагин ${startRes.pluginName || card.name} (agy --hub). Войдите в Google в открывшемся браузере, скопируйте код со страницы antigravity.google и вставьте его в поле ниже.`
+            ? `Вход через официальный плагин ${startRes.pluginName || card.name} (agy --hub). Войдите в Google в браузере и нажмите «Copy to clipboard» (или вставьте код ниже).`
             : "Открыли ваш браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически.",
       })
 
-      if (window.lessgravityDesktop && (useEmbedded || !isPluginAuthCode)) {
+      if (window.lessgravityDesktop) {
         const proxyTag = startRes.resolvedProxyName ? ` (${startRes.resolvedProxyName})` : ""
         const helperRes = await window.lessgravityDesktop.launchOAuthHelper({
           authUrl: startRes.authUrl,
@@ -489,8 +489,6 @@ export function AddAccountModal({
         ) {
           toast.error(helperRes.error, `Ошибка входа (${card.name})`)
         }
-      } else if (window.lessgravityDesktop) {
-        window.lessgravityDesktop.openExternal(startRes.authUrl).catch(() => {})
       } else {
         window.open(startRes.authUrl, "_blank")
       }
@@ -740,7 +738,7 @@ export function AddAccountModal({
               <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3.5 space-y-2">
                 <div className="text-[11px] text-zinc-400">
                   {oauthWaiting.authMode === "plugin_auth_code"
-                    ? "Резервный ввод вручную — если открыли во внешнем браузере, вставьте код со страницы antigravity.google:"
+                    ? "После нажатия «Copy to clipboard» код подхватится сам — либо вставьте его вручную сюда:"
                     : "Если браузер на другом устройстве или порт занят — вставьте итоговый URL (или code) после входа:"}
                 </div>
                 <div className="flex gap-2">
