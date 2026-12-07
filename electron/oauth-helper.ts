@@ -439,6 +439,9 @@ async function startEngineProxyBridge(cfg: EngineTunnelProxyConfig): Promise<Loc
 
   server.on("connect", (req, clientSocket, head) => {
     activeSockets.add(clientSocket)
+    if ("setNoDelay" in clientSocket && typeof clientSocket.setNoDelay === "function") {
+      clientSocket.setNoDelay(true)
+    }
     const target = parseConnectAuthority(req.url || "")
     if (!target) {
       clientSocket.write("HTTP/1.1 400 Bad Request\r\n\r\n")
