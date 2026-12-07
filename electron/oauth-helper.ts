@@ -757,6 +757,7 @@ export async function runLocalOAuthHelper(
     let authWin: BrowserWindow | null = null
     let managedProc: ChildProcess | null = null
     let callbackServer: http.Server | null = null
+    let callbackServerV6: http.Server | null = null
     let proxyBridge: LocalProxyBridge | null = null
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null
     let clipboardPollTimer: ReturnType<typeof setInterval> | null = null
@@ -780,6 +781,11 @@ export async function runLocalOAuthHelper(
       }
       try {
         callbackServer?.close()
+      } catch {
+        // ignore
+      }
+      try {
+        callbackServerV6?.close()
       } catch {
         // ignore
       }
@@ -931,7 +937,7 @@ export async function runLocalOAuthHelper(
       return
     }
 
-    callbackServer = http.createServer((req, res) => {
+    const handleCallbackRequest: http.RequestListener = (req, res) => {
       try {
         const parsed = new URL(req.url || "/", `http://localhost:${callbackPort}`)
         const validPaths = new Set([
@@ -977,7 +983,9 @@ export async function runLocalOAuthHelper(
         res.end("Callback parse error")
         finish({ ok: false, error: err instanceof Error ? err.message : String(err) })
       }
-    })
+    }
+
+    callbackServer = http.createServer(handleCallbackRequest)
 
     callbackServer.on("error", (err) => {
       finish({
@@ -987,6 +995,17 @@ export async function runLocalOAuthHelper(
     })
 
     callbackServer.listen(callbackPort, "127.0.0.1", () => {
+      // Also bind IPv6 loopback (::1) best-effort so `http://localhost:<port>` resolves in <5ms in Chrome on macOS/Linux/Win
+      try {
+        const v6 = http.createServer(handleCallbackRequest)
+        v6.on("error", () => {
+          // Non-fatal if IPv6 is disabled on host
+        })
+        v6.listen(callbackPort, "::1")
+        callbackServerV6 = v6
+      } catch {
+        // ignore
+      }
       openAuthSurface().catch((err) => {
         finish({ ok: false, error: err instanceof Error ? err.message : String(err) })
       })
