@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import {
   AlertTriangle,
   ArrowUpCircle,
+  Bell,
   Bot,
   Check,
   CheckCircle2,
@@ -13,8 +14,10 @@ import {
   EyeOff,
   FolderOpen,
   Globe,
+  Languages,
   Laptop,
   Loader2,
+  Palette,
   Play,
   Puzzle,
   RefreshCw,
@@ -36,6 +39,7 @@ import {
   type DisplayCurrency,
   type EngineApiClient,
 } from "../api"
+import { detectSystemLanguage, useI18n, type AppLanguageSetting } from "../i18n"
 import {
   listLocalPlugins,
   migrateLegacyLocalPluginsToServer,
@@ -43,9 +47,11 @@ import {
   subscribeLocalPlugins,
   updateLocalPlugin,
 } from "../local-plugins"
+import { APP_THEMES, useAppTheme, type AppThemeId } from "../theme"
 import { toast } from "../toast"
 import type {
   AuthMeResponse,
+  AutoUpdatePolicy,
   ClientUpdateProgress,
   ClientUpdaterConfig,
   DesktopPluginAssetsStatus,
@@ -70,6 +76,7 @@ const RUNTIME_BADGE_META: Record<PluginRuntimeTarget, { label: string; cls: stri
 }
 
 export type SettingsSectionId =
+  | "app"
   | "general"
   | "agent"
   | "sandbox"
@@ -99,22 +106,33 @@ interface SettingsModalProps {
 }
 
 const CORE_SECTIONS: Array<{
-  id: Exclude<SettingsSectionId, `plugin:${string}`>
-  label: string
+  id: Exclude<SettingsSectionId, `plugin:${string}` | "general">
+  labelKey:
+    | "settings.section.app"
+    | "settings.section.agent"
+    | "settings.section.sandbox"
+    | "settings.section.import"
+    | "settings.section.gateway"
+    | "settings.section.updates"
   keywords: string
   icon: typeof Settings
 }> = [
-  { id: "general", label: "Общие", keywords: "валюта тема анимации интерфейс общие currency", icon: Sliders },
-  { id: "agent", label: "Агент и контекст", keywords: "контекст сжатие ротация модели системный промпт effort", icon: Bot },
-  { id: "sandbox", label: "Терминалы и песочница", keywords: "песочница изоляция терминалы cli токены bridge безопасность", icon: Terminal },
-  { id: "import", label: "Импорт с ПК", keywords: "импорт claude codex antigravity gemini copilot zcode сессии проекты", icon: Download },
-  { id: "gateway", label: "Шлюз и PostgreSQL", keywords: "postgresql бд база прокси doh ipv4 квоты логи", icon: Database },
-  { id: "updates", label: "Обновления и версии", keywords: "версия автообновление docker клиент релиз update version", icon: ArrowUpCircle },
+  {
+    id: "app",
+    labelKey: "settings.section.app",
+    keywords: "приложение app язык language тема стиль style расцветка цвет theme валюта обновления плагины автообновление bridge",
+    icon: Sliders,
+  },
+  { id: "agent", labelKey: "settings.section.agent", keywords: "контекст сжатие ротация модели системный промпт effort", icon: Bot },
+  { id: "sandbox", labelKey: "settings.section.sandbox", keywords: "песочница изоляция терминалы cli токены bridge безопасность", icon: Terminal },
+  { id: "import", labelKey: "settings.section.import", keywords: "импорт claude codex antigravity gemini copilot zcode сессии проекты", icon: Download },
+  { id: "gateway", labelKey: "settings.section.gateway", keywords: "postgresql бд база прокси doh ipv4 квоты логи", icon: Database },
+  { id: "updates", labelKey: "settings.section.updates", keywords: "версия автообновление docker клиент сервер релиз update version", icon: ArrowUpCircle },
 ]
 
 export function SettingsModal({
   open,
-  initialSection = "general",
+  initialSection = "app",
   client,
   auth,
   isAdmin,
@@ -131,7 +149,11 @@ export function SettingsModal({
   onRefreshUpdateStatus,
   onClose,
 }: SettingsModalProps) {
-  const [section, setSection] = useState<SettingsSectionId>(initialSection)
+  const { t, lang, langSetting, setLangSetting } = useI18n()
+  const { theme, setTheme, compactUi, setCompactUi } = useAppTheme()
+  const [section, setSection] = useState<SettingsSectionId>(
+    initialSection === "general" ? "app" : initialSection
+  )
   const [search, setSearch] = useState("")
   const [loading, setLoading] = useState(false)
   const [savingServer, setSavingServer] = useState(false)
@@ -144,6 +166,8 @@ export function SettingsModal({
     autoRotateOn429: boolean
     autoRefreshOn401: boolean
     autoSkipOn403: boolean
+    pluginAutoUpdate: boolean
+    desktopNotifications: boolean
   } | null>(null)
   const [dbInfo, setDbInfo] = useState<{
     backend?: "postgres" | "pglite"
@@ -162,11 +186,28 @@ export function SettingsModal({
   const [reduceMotion, setReduceMotion] = useState<boolean>(
     () => localStorage.getItem("lg:reduceMotion") === "1"
   )
-  const [clientUpdaterCfg, setClientUpdaterCfg] = useState<ClientUpdaterConfig>({
-    clientAutoUpdateEnabled: localStorage.getItem("lg:clientAutoUpdate") !== "0",
-    pinnedClientVersion: "",
-    lastCheckedAt: null,
+  const [desktopNotif, setDesktopNotif] = useState<boolean>(
+    () => localStorage.getItem("lg:desktopNotifications") !== "0"
+  )
+  const [clientUpdaterCfg, setClientUpdaterCfg] = useState<ClientUpdaterConfig>(() => {
+    const savedPolicy = localStorage.getItem("lg:clientAutoUpdatePolicy")
+    const policy: AutoUpdatePolicy =
+      savedPolicy === "always" || savedPolicy === "incompatible_only" || savedPolicy === "manual"
+        ? savedPolicy
+        : localStorage.getItem("lg:clientAutoUpdate") === "0"
+          ? "manual"
+          : "incompatible_only"
+    return {
+      clientAutoUpdateEnabled: policy !== "manual",
+      clientAutoUpdatePolicy: policy,
+      pinnedClientVersion: "",
+      lastCheckedAt: null,
+    }
   })
+
+  // Plugin update busy states
+  const [checkingPlugins, setCheckingPlugins] = useState(false)
+  const [updatingPluginId, setUpdatingPluginId] = useState<string | null>(null)
 
   // Version switching / updating state
   const [selectedClientVer, setSelectedClientVer] = useState("")
@@ -193,7 +234,7 @@ export function SettingsModal({
   const visibleCoreSections = useMemo(
     () =>
       CORE_SECTIONS.filter((s) => {
-        if (s.id === "general" || s.id === "agent") return true
+        if (s.id === "app" || s.id === "agent") return true
         if (s.id === "import") return isElectron
         if (s.id === "updates") return canManageUpdates
         // "sandbox", "gateway" are server-wide admin configurations
@@ -208,12 +249,13 @@ export function SettingsModal({
       setSection(initialSection)
       return
     }
-    const allowed = visibleCoreSections.some((s) => s.id === initialSection)
-    setSection(allowed ? initialSection : "general")
+    const mapped = initialSection === "general" ? "app" : initialSection
+    const allowed = visibleCoreSections.some((s) => s.id === mapped)
+    setSection(allowed ? mapped : "app")
   }, [open, initialSection, visibleCoreSections])
 
   useEffect(() => {
-    if (!open || section !== "updates") return
+    if (!open || (section !== "updates" && section !== "app")) return
     onRefreshUpdateStatus(false).catch(() => {})
   }, [open, section])
 
@@ -246,6 +288,8 @@ export function SettingsModal({
               autoRotateOn429: boolean
               autoRefreshOn401: boolean
               autoSkipOn403: boolean
+              pluginAutoUpdate?: boolean
+              desktopNotifications?: boolean
             }
           }>("/api/user/preferences")
           .catch(() => null),
@@ -256,7 +300,11 @@ export function SettingsModal({
       if (setRes?.settings) setServerSettings(setRes.settings)
       if (setRes?.database) setDbInfo(setRes.database)
       if (prefRes?.effective) {
-        setUserAgentPrefs(prefRes.effective)
+        setUserAgentPrefs({
+          ...prefRes.effective,
+          pluginAutoUpdate: prefRes.effective.pluginAutoUpdate !== false,
+          desktopNotifications: prefRes.effective.desktopNotifications !== false,
+        })
       } else if (setRes?.settings) {
         setUserAgentPrefs({
           autoCompactEnabled: setRes.settings.autoCompactEnabled !== false,
@@ -266,6 +314,8 @@ export function SettingsModal({
           autoRotateOn429: setRes.settings.autoRotateOn429 !== false,
           autoRefreshOn401: setRes.settings.autoRefreshOn401 !== false,
           autoSkipOn403: setRes.settings.autoSkipOn403 !== false,
+          pluginAutoUpdate: true,
+          desktopNotifications: true,
         })
       }
       let srvPlugins = plgRes?.plugins || []
@@ -323,9 +373,9 @@ export function SettingsModal({
     const q = search.trim().toLowerCase()
     if (!q) return visibleCoreSections
     return visibleCoreSections.filter(
-      (s) => s.label.toLowerCase().includes(q) || s.keywords.toLowerCase().includes(q)
+      (s) => t(s.labelKey).toLowerCase().includes(q) || s.keywords.toLowerCase().includes(q)
     )
-  }, [search, visibleCoreSections])
+  }, [search, visibleCoreSections, lang])
 
   const filteredPlugins = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -379,29 +429,227 @@ export function SettingsModal({
     }
   }
 
-  async function handleToggleClientAutoUpdate(next: boolean) {
-    localStorage.setItem("lg:clientAutoUpdate", next ? "1" : "0")
-    setClientUpdaterCfg((prev) => ({ ...prev, clientAutoUpdateEnabled: next }))
+  async function handleClientAutoUpdatePolicy(nextPolicy: AutoUpdatePolicy) {
+    const enabled = nextPolicy !== "manual"
+    localStorage.setItem("lg:clientAutoUpdatePolicy", nextPolicy)
+    localStorage.setItem("lg:clientAutoUpdate", enabled ? "1" : "0")
+    setClientUpdaterCfg((prev) => ({
+      ...prev,
+      clientAutoUpdateEnabled: enabled,
+      clientAutoUpdatePolicy: nextPolicy,
+    }))
     if (window.lessgravityDesktop?.updaterSetConfig) {
       try {
-        const saved = await window.lessgravityDesktop.updaterSetConfig({ clientAutoUpdateEnabled: next })
+        const saved = await window.lessgravityDesktop.updaterSetConfig({
+          clientAutoUpdateEnabled: enabled,
+          clientAutoUpdatePolicy: nextPolicy,
+        })
         setClientUpdaterCfg(saved)
       } catch {
         // ignore
       }
     }
-    toast.success(next ? "Автообновление клиента включено" : "Автообновление клиента отключено")
+    client.patch("/api/user/preferences", { clientAutoUpdatePolicy: nextPolicy }).catch(() => {})
+    toast.success(
+      nextPolicy === "always"
+        ? lang === "en"
+          ? "App auto-update: Always (every new release)"
+          : "Автообновление приложения: Всегда (все новые версии)"
+        : nextPolicy === "incompatible_only"
+          ? lang === "en"
+            ? "App auto-update: Only on incompatibility"
+            : "Автообновление приложения: Только при несовместимости"
+          : lang === "en"
+            ? "App auto-update: Manual only"
+            : "Автообновление приложения: Только вручную"
+    )
   }
 
-  async function handleToggleServerAutoUpdate(next: boolean) {
+  async function handleServerAutoUpdatePolicy(nextPolicy: AutoUpdatePolicy) {
     if (!isAdmin) return
+    const enabled = nextPolicy !== "manual"
     try {
-      await client.patch("/api/updates/config", { serverAutoUpdateEnabled: next })
-      patchServerField("serverAutoUpdateEnabled", next)
+      await client.patch("/api/updates/config", {
+        serverAutoUpdateEnabled: enabled,
+        serverAutoUpdatePolicy: nextPolicy,
+      })
+      patchServerField("serverAutoUpdateEnabled", enabled)
+      patchServerField("serverAutoUpdatePolicy", nextPolicy)
       await onRefreshUpdateStatus(false)
-      toast.success(next ? "Автообновление сервера включено" : "Автообновление сервера отключено")
+      toast.success(
+        nextPolicy === "always"
+          ? "Автообновление сервера: Всегда"
+          : nextPolicy === "incompatible_only"
+            ? "Автообновление сервера: Только при несовместимости"
+            : "Автообновление сервера отключено"
+      )
     } catch (err) {
       toast.error(err, "Не удалось обновить настройку сервера")
+    }
+  }
+
+  async function handleToggleUserPluginAutoUpdate(next: boolean) {
+    setUserAgentPrefs((prev) => (prev ? { ...prev, pluginAutoUpdate: next } : prev))
+    try {
+      await client.patch("/api/user/preferences", { pluginAutoUpdate: next })
+      const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
+      if (refreshed?.plugins) {
+        setPlugins((prev) => [
+          ...refreshed.plugins.map((p) => ({ ...p, installScope: "server" as const })),
+          ...prev.filter((p) => p.installScope === "local"),
+        ])
+      }
+      toast.success(
+        next
+          ? "Автообновление ваших плагинов включено"
+          : "Автообновление ваших плагинов отключено"
+      )
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить настройку автообновления плагинов")
+    }
+  }
+
+  async function handleToggleServerPluginAutoUpdate(next: boolean) {
+    if (!isAdmin) return
+    patchServerField("serverPluginAutoUpdate", next)
+    try {
+      const res = await client.patch<{ settings: ServerSettings }>("/api/settings", {
+        serverPluginAutoUpdate: next,
+      })
+      if (res.settings) setServerSettings(res.settings)
+      const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
+      if (refreshed?.plugins) {
+        setPlugins((prev) => [
+          ...refreshed.plugins.map((p) => ({ ...p, installScope: "server" as const })),
+          ...prev.filter((p) => p.installScope === "local"),
+        ])
+      }
+      toast.success(
+        next
+          ? "Автообновление серверных плагинов включено"
+          : "Автообновление серверных плагинов отключено"
+      )
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить настройку серверных плагинов")
+    }
+  }
+
+  async function handleCheckAllPluginUpdates() {
+    setCheckingPlugins(true)
+    const tid = toast.loading("Проверка обновлений плагинов...")
+    try {
+      const res = await client.post<{ checked: number; updatesAvailable: number }>("/api/plugins/check-updates")
+      const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
+      if (refreshed?.plugins) {
+        setPlugins((prev) => [
+          ...refreshed.plugins.map((p) => ({ ...p, installScope: "server" as const })),
+          ...prev.filter((p) => p.installScope === "local"),
+        ])
+      }
+      toast.success(
+        res.updatesAvailable > 0
+          ? `Найдено обновлений плагинов: ${res.updatesAvailable} (проверено: ${res.checked})`
+          : `Все плагины актуальны (проверено: ${res.checked})`,
+        { id: tid }
+      )
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setCheckingPlugins(false)
+    }
+  }
+
+  async function handleToggleSinglePluginAutoUpdate(plugin: InstalledPlugin, next: boolean) {
+    if (plugin.installScope === "local" || plugin.canEdit === false) return
+    try {
+      const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
+        autoUpdate: next,
+      })
+      setPlugins((prev) =>
+        prev.map((p) =>
+          p.id === plugin.id
+            ? {
+                ...p,
+                ...res.plugin,
+                autoUpdate: next,
+                effectiveAutoUpdate:
+                  next &&
+                  (p.scope === "global"
+                    ? serverSettings?.serverPluginAutoUpdate !== false
+                    : userAgentPrefs?.pluginAutoUpdate !== false),
+                installScope: "server" as const,
+                canEdit: plugin.canEdit,
+                canDelete: plugin.canDelete,
+              }
+            : p
+        )
+      )
+      toast.success(
+        next
+          ? `Автообновление для «${plugin.name}» включено`
+          : `Автообновление для «${plugin.name}» выключено`
+      )
+    } catch (err) {
+      toast.error(err, "Не удалось изменить автообновление плагина")
+    }
+  }
+
+  async function handleCheckSinglePluginUpdate(plugin: InstalledPlugin) {
+    setUpdatingPluginId(plugin.id)
+    try {
+      const res = await client.post<{
+        supported: boolean
+        updateAvailable: boolean
+        latestVersion: string | null
+        meta: InstalledPlugin["updateMeta"]
+      }>(`/api/plugins/${plugin.id}/check-update`)
+      setPlugins((prev) =>
+        prev.map((p) => (p.id === plugin.id ? { ...p, updateMeta: res.meta } : p))
+      )
+      if (!res.supported) {
+        toast.info("Этот плагин установлен локально (без привязки к GitHub)")
+      } else if (res.updateAvailable) {
+        toast.success(`Доступно обновление для «${plugin.name}»: v${res.latestVersion || "new"}`)
+      } else {
+        toast.success(`Плагин «${plugin.name}» актуален (v${plugin.version})`)
+      }
+    } catch (err) {
+      toast.error(err, "Ошибка проверки обновления плагина")
+    } finally {
+      setUpdatingPluginId(null)
+    }
+  }
+
+  async function handleManualUpdatePlugin(plugin: InstalledPlugin) {
+    setUpdatingPluginId(plugin.id)
+    const tid = toast.loading(`Обновление плагина «${plugin.name}»...`)
+    try {
+      const res = await client.post<{
+        ok: boolean
+        plugin: InstalledPlugin
+        previousVersion: string
+        newVersion: string
+      }>(`/api/plugins/${plugin.id}/update`)
+      setPlugins((prev) =>
+        prev.map((p) =>
+          p.id === plugin.id
+            ? {
+                ...res.plugin,
+                installScope: "server" as const,
+                canEdit: plugin.canEdit,
+                canDelete: plugin.canDelete,
+              }
+            : p
+        )
+      )
+      toast.success(
+        `Плагин «${plugin.name}» обновлён: v${res.previousVersion} → v${res.newVersion}`,
+        { id: tid }
+      )
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setUpdatingPluginId(null)
     }
   }
 
@@ -981,14 +1229,14 @@ export function SettingsModal({
           <div className="p-3.5 border-b border-white/[0.06] space-y-2.5">
             <div className="flex items-center gap-2 text-sm font-bold text-white">
               <Settings className="w-4 h-4 text-violet-400" />
-              <span>Настройки</span>
+              <span>{t("settings.title")}</span>
             </div>
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Поиск по настройкам..."
+                placeholder={t("settings.search")}
                 className="w-full rounded-xl bg-[#11131d] border border-white/[0.08] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
               />
             </div>
@@ -998,11 +1246,11 @@ export function SettingsModal({
             {/* Core Application & Engine Categories */}
             <div className="space-y-0.5">
               <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                Приложение и движок
+                {t("settings.group.core")}
               </div>
               {filteredCore.map((item) => {
                 const Icon = item.icon
-                const active = section === item.id
+                const active = section === item.id || (section === "general" && item.id === "app")
                 return (
                   <button
                     key={item.id}
@@ -1016,8 +1264,11 @@ export function SettingsModal({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? "text-violet-300" : "text-zinc-500"}`} />
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate">{t(item.labelKey)}</span>
                     </span>
+                    {item.id === "app" && clientReadyToRelaunch && (
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                    )}
                     {item.id === "updates" && !versionsCompatible && (
                       <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
                     )}
@@ -1031,12 +1282,12 @@ export function SettingsModal({
               <div className="px-2.5 pb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                 <span className="flex items-center gap-1.5">
                   <Puzzle className="w-3 h-3 text-violet-400" />
-                  <span>Плагины</span>
+                  <span>{t("settings.group.plugins")}</span>
                 </span>
                 <span className="font-mono">{plugins.length}</span>
               </div>
               {filteredPlugins.length === 0 ? (
-                <div className="px-2.5 py-2 text-[11px] text-zinc-600">Нет плагинов</div>
+                <div className="px-2.5 py-2 text-[11px] text-zinc-600">{t("settings.noPlugins")}</div>
               ) : (
                 filteredPlugins.map((p) => {
                   const sid: SettingsSectionId = `plugin:${p.id}`
@@ -1055,7 +1306,11 @@ export function SettingsModal({
                       <span className="flex items-center gap-2 min-w-0">
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            p.enabled ? "bg-emerald-400" : "bg-zinc-600"
+                            p.updateMeta?.updateAvailable
+                              ? "bg-sky-400 animate-pulse"
+                              : p.enabled
+                                ? "bg-emerald-400"
+                                : "bg-zinc-600"
                           }`}
                         />
                         <span className="truncate">{p.name}</span>
@@ -1090,9 +1345,9 @@ export function SettingsModal({
           </div>
 
           {/* Version summary footer inside Settings sidebar */}
-          <div className="p-3 border-t border-white/[0.06] text-[10px] text-zinc-500 flex items-center justify-between font-mono">
-            <span>Клиент v{clientVersionDisplay}</span>
-            <span>Сервер v{serverVersionDisplay}</span>
+          <div className="p-3 border-t border-white/[0.06] text-[10px] text-zinc-500 flex items-center justify-between gap-2 font-mono">
+            <span className="whitespace-nowrap">{t("settings.footer.client")} v{clientVersionDisplay}</span>
+            <span className="whitespace-nowrap">{t("settings.footer.server")} v{serverVersionDisplay}</span>
           </div>
         </aside>
 
@@ -1104,7 +1359,12 @@ export function SettingsModal({
               <h2 className="text-sm font-semibold text-white truncate">
                 {activePlugin
                   ? `Плагин: ${activePlugin.name}`
-                  : visibleCoreSections.find((c) => c.id === section)?.label || "Настройки"}
+                  : (() => {
+                      const found = visibleCoreSections.find(
+                        (c) => c.id === (section === "general" ? "app" : section)
+                      )
+                      return found ? t(found.labelKey) : t("settings.title")
+                    })()}
               </h2>
             </div>
             <div className="flex items-center gap-2">
@@ -1138,17 +1398,130 @@ export function SettingsModal({
               </div>
             ) : (
               <>
-                {/* 1. GENERAL */}
-                {section === "general" && (
+                {/* 1. DEDICATED APP PAGE ("Приложение") — Language, Color Styles, App Auto-Update, Plugin Auto-Update, Notifications & Desktop */}
+                {(section === "app" || section === "general") && (
                   <div className="space-y-4">
+                    {/* 1A. Color Themes / Styles Gallery */}
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
-                      <div className="text-xs font-semibold text-white">Интерфейс и отображение</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Palette className="w-4 h-4 text-violet-400" />
+                          <div>
+                            <div className="text-xs font-semibold text-white">{t("app.appearance.title")}</div>
+                            <div className="text-[11px] text-zinc-500">{t("app.appearance.desc")}</div>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {APP_THEMES.map((item) => {
+                          const selected = theme === item.id
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                setTheme(item.id as AppThemeId)
+                                client.patch("/api/user/preferences", { appTheme: item.id }).catch(() => {})
+                                toast.success(
+                                  lang === "en"
+                                    ? `Theme applied: ${item.nameEn}`
+                                    : `Применена тема: ${item.nameRu}`
+                                )
+                              }}
+                              className={`text-left rounded-xl border p-3 transition cursor-pointer flex flex-col gap-2 ${
+                                selected
+                                  ? "border-violet-500/60 bg-violet-500/15 shadow-sm"
+                                  : "border-white/[0.08] bg-[#090a10] hover:border-white/[0.18]"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-white truncate">
+                                  {lang === "en" ? item.nameEn : item.nameRu}
+                                </span>
+                                {selected && <Check className="w-3.5 h-3.5 text-violet-300 shrink-0" />}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {item.swatches.map((hex, i) => (
+                                  <span
+                                    key={i}
+                                    className="w-5 h-5 rounded-md border border-white/15 shrink-0"
+                                    style={{ backgroundColor: hex }}
+                                  />
+                                ))}
+                              </div>
+                              <div className="text-[10.5px] text-zinc-400 leading-snug line-clamp-2">
+                                {lang === "en" ? item.descEn : item.descRu}
+                              </div>
+                            </button>
+                          )
+                        })}
+                      </div>
+                      <div className="pt-1">
+                        <ToggleRow
+                          label={t("app.compactUi.title")}
+                          desc={t("app.compactUi.desc")}
+                          checked={compactUi}
+                          onChange={(next) => {
+                            setCompactUi(next)
+                            client.patch("/api/user/preferences", { compactUi: next }).catch(() => {})
+                          }}
+                        />
+                        <ToggleRow
+                          label={t("app.reduceMotion.title")}
+                          desc={t("app.reduceMotion.desc")}
+                          checked={reduceMotion}
+                          onChange={(next) => {
+                            setReduceMotion(next)
+                            localStorage.setItem("lg:reduceMotion", next ? "1" : "0")
+                            document.documentElement.classList.toggle("lg-reduce-motion", next)
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* 1B. Language, Currency, Reasoning Effort & Notifications */}
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-white mb-1">
+                        <Languages className="w-4 h-4 text-cyan-400" />
+                        <span>{t("app.language.title")}</span>
+                      </div>
+
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
                         <div>
-                          <div className="text-xs font-medium text-zinc-100">Валюта отображения расходов</div>
+                          <div className="text-xs font-medium text-zinc-100">{t("app.language.title")}</div>
                           <div className="text-[11px] text-zinc-500">
-                            Автоматическая конвертация через актуальные курсы FX (USD, RUB, CNY, EUR)
+                            {t("app.language.desc")}
+                            {langSetting === "auto"
+                              ? ` (${detectSystemLanguage() === "ru" ? "Русский" : "English"})`
+                              : ""}
                           </div>
+                        </div>
+                        <select
+                          value={langSetting}
+                          onChange={(e) => {
+                            const next = e.target.value as AppLanguageSetting
+                            setLangSetting(next)
+                            client.patch("/api/user/preferences", { appLanguage: next }).catch(() => {})
+                            toast.success(
+                              next === "auto"
+                                ? `Language: Auto (${detectSystemLanguage().toUpperCase()})`
+                                : next === "ru"
+                                  ? "Язык приложения: Русский"
+                                  : "Application language: English"
+                            )
+                          }}
+                          className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
+                        >
+                          <option value="auto">{t("app.language.auto")}</option>
+                          <option value="ru">{t("app.language.ru")}</option>
+                          <option value="en">{t("app.language.en")}</option>
+                        </select>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div>
+                          <div className="text-xs font-medium text-zinc-100">{t("app.currency.title")}</div>
+                          <div className="text-[11px] text-zinc-500">{t("app.currency.desc")}</div>
                         </div>
                         <select
                           value={currency}
@@ -1168,15 +1541,15 @@ export function SettingsModal({
 
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
                         <div>
-                          <div className="text-xs font-medium text-zinc-100">Уровень рассуждений по умолчанию (Effort)</div>
-                          <div className="text-[11px] text-zinc-500">Используется для новых сессий и профилей</div>
+                          <div className="text-xs font-medium text-zinc-100">{t("app.effort.title")}</div>
+                          <div className="text-[11px] text-zinc-500">{t("app.effort.desc")}</div>
                         </div>
                         <select
                           value={defaultEffort}
                           onChange={(e) => {
                             setDefaultEffort(e.target.value)
                             localStorage.setItem("lg:reasoningEffort", e.target.value)
-                            toast.success(`Effort по умолчанию: ${e.target.value}`)
+                            toast.success(`Effort: ${e.target.value}`)
                           }}
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
                         >
@@ -1189,25 +1562,222 @@ export function SettingsModal({
                       </div>
 
                       <ToggleRow
-                        label="Уменьшить анимации интерфейса"
-                        desc="Отключает плавные переходы для максимальной скорости отклика"
-                        checked={reduceMotion}
+                        label={t("app.notifications.title")}
+                        desc={t("app.notifications.desc")}
+                        checked={desktopNotif}
                         onChange={(next) => {
-                          setReduceMotion(next)
-                          localStorage.setItem("lg:reduceMotion", next ? "1" : "0")
-                          document.documentElement.classList.toggle("lg-reduce-motion", next)
+                          setDesktopNotif(next)
+                          localStorage.setItem("lg:desktopNotifications", next ? "1" : "0")
+                          client.patch("/api/user/preferences", { desktopNotifications: next }).catch(() => {})
                         }}
                       />
                     </div>
 
+                    {/* 1C. Application Updates & "Always Auto-Update" Policy */}
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                          <ArrowUpCircle className="w-4 h-4 text-emerald-400" />
+                          <span>{t("app.updates.title")}</span>
+                          <span className="px-2 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-500/30 font-mono text-[11px] font-bold text-cyan-200 whitespace-nowrap">
+                            v{clientVersionDisplay}
+                          </span>
+                          {updateStatus?.clientUpdateAvailable && updateStatus.latestDesktop && (
+                            <span className="px-2 py-0.5 rounded-lg bg-sky-500/15 border border-sky-500/30 font-mono text-[10.5px] text-sky-200 whitespace-nowrap">
+                              → v{formatTwoDigitVersion(updateStatus.latestDesktop.version)}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onRefreshUpdateStatus(true)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{t("app.updates.checkNow")}</span>
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-zinc-100">{t("app.updates.policy")}</label>
+                        <select
+                          value={clientUpdaterCfg.clientAutoUpdatePolicy || "incompatible_only"}
+                          onChange={(e) => handleClientAutoUpdatePolicy(e.target.value as AutoUpdatePolicy)}
+                          className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/50"
+                        >
+                          <option value="always">{t("app.updates.policyAlways")}</option>
+                          <option value="incompatible_only">{t("app.updates.policyIncompatible")}</option>
+                          <option value="manual">{t("app.updates.policyManual")}</option>
+                        </select>
+                        <p className="text-[11px] text-zinc-500">
+                          {clientUpdaterCfg.clientAutoUpdatePolicy === "always"
+                            ? t("app.updates.policyDescAlways")
+                            : clientUpdaterCfg.clientAutoUpdatePolicy === "manual"
+                              ? t("app.updates.policyDescManual")
+                              : t("app.updates.policyDescIncompatible")}
+                        </p>
+                      </div>
+
+                      {isElectron && (
+                        <div className="flex gap-2 pt-1">
+                          <select
+                            disabled={clientBusy}
+                            value={selectedClientVer}
+                            onChange={(e) => setSelectedClientVer(e.target.value)}
+                            className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
+                          >
+                            <option value="">
+                              Последняя (v{latestDesktopVer})
+                            </option>
+                            {uniqueDesktopVersions.map((r) => (
+                              <option key={r.version} value={r.version}>
+                                v{r.version}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={clientBusy || isClientUpToDate}
+                            onClick={() => handleDownloadClientVersion()}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition ${
+                              isClientUpToDate && !clientBusy
+                                ? "bg-white/[0.06] border border-white/[0.08] text-zinc-400 cursor-not-allowed"
+                                : "bg-violet-600 hover:bg-violet-500 text-white cursor-pointer disabled:opacity-50"
+                            }`}
+                          >
+                            {clientBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : isClientUpToDate ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {clientBusy
+                                ? clientUpdateProgress?.percent
+                                  ? `${clientUpdateProgress.percent}%`
+                                  : "..."
+                                : isClientUpToDate
+                                  ? t("app.updates.upToDate")
+                                  : t("app.updates.install")}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {clientUpdateProgress && clientUpdateProgress.status !== "idle" && (
+                        <div
+                          className={`rounded-xl border p-3 space-y-2 text-xs ${
+                            clientReadyToRelaunch
+                              ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-100"
+                              : clientUpdateProgress.status === "error"
+                                ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
+                                : "border-violet-500/30 bg-violet-500/10 text-violet-100"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span>
+                              {clientReadyToRelaunch
+                                ? t("app.updates.relaunchReady", {
+                                    version: formatTwoDigitVersion(clientUpdateProgress.version),
+                                  })
+                                : clientUpdateProgress.message}
+                            </span>
+                          </div>
+                          {["checking", "downloading", "installing"].includes(clientUpdateProgress.status) && (
+                            <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
+                              <div
+                                className="h-full bg-violet-400 transition-[width] duration-200"
+                                style={{
+                                  width: `${Math.max(
+                                    clientUpdateProgress.status === "installing" ? 96 : 6,
+                                    Math.min(100, clientUpdateProgress.percent || 0)
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          )}
+                          {clientReadyToRelaunch && (
+                            <button
+                              type="button"
+                              onClick={() => window.lessgravityDesktop?.updaterRelaunch?.()}
+                              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs cursor-pointer transition"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>
+                                {t("app.updates.relaunchBtn")} (v{formatTwoDigitVersion(clientUpdateProgress.version)})
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 1D. Global Plugin Auto-Update Toggles (Personal + Server for Admin) */}
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                          <Puzzle className="w-4 h-4 text-violet-400" />
+                          <span>{t("app.pluginsAuto.title")}</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={checkingPlugins}
+                          onClick={handleCheckAllPluginUpdates}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-zinc-200 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${checkingPlugins ? "animate-spin" : ""}`} />
+                          <span>{t("app.pluginsAuto.checkAllBtn")}</span>
+                        </button>
+                      </div>
+
+                      <ToggleRow
+                        label={t("app.pluginsAuto.userLabel")}
+                        desc={t("app.pluginsAuto.userDesc")}
+                        checked={userAgentPrefs?.pluginAutoUpdate !== false}
+                        onChange={handleToggleUserPluginAutoUpdate}
+                      />
+
+                      {isAdmin && serverSettings && (
+                        <>
+                          <ToggleRow
+                            label={t("app.pluginsAuto.serverLabel")}
+                            desc={t("app.pluginsAuto.serverDesc")}
+                            checked={serverSettings.serverPluginAutoUpdate !== false}
+                            onChange={handleToggleServerPluginAutoUpdate}
+                          />
+                          <div className="flex items-center justify-between gap-4 pt-2">
+                            <div className="text-xs font-medium text-zinc-100">
+                              {t("app.pluginsAuto.intervalLabel")}
+                            </div>
+                            <input
+                              type="number"
+                              min={15}
+                              max={1440}
+                              value={serverSettings.pluginUpdateCheckIntervalMin ?? 60}
+                              onChange={(e) => {
+                                const val = Math.max(15, Math.min(1440, Number(e.target.value) || 60))
+                                patchServerField("pluginUpdateCheckIntervalMin", val)
+                                client
+                                  .patch("/api/settings", { pluginUpdateCheckIntervalMin: val })
+                                  .catch(() => {})
+                              }}
+                              className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono"
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {/* 1E. Desktop PC Bridge Quick Control */}
                     {isElectron && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                         <div className="flex items-center gap-2 text-xs font-semibold text-white">
                           <Laptop className="w-3.5 h-3.5 text-cyan-400" />
-                          <span>Локальный PC Bridge</span>
+                          <span>{t("app.bridge.title")}</span>
                         </div>
                         <ToggleRow
-                          label="Подключение ПК к серверу (PC Bridge)"
+                          label={t("app.bridge.toggle")}
                           desc={
                             pcBridgeState?.connected
                               ? `Подключён как ${pcBridgeState.hostname} (${pcBridgeState.platform}/${pcBridgeState.arch})`
@@ -1592,12 +2162,18 @@ export function SettingsModal({
                             v{clientVersionDisplay}
                           </span>
                         </div>
-                        <ToggleRow
-                          label="Автообновление клиента"
-                          desc="Подтягивать клиент автоматически при несовместимости версий с сервером"
-                          checked={clientUpdaterCfg.clientAutoUpdateEnabled}
-                          onChange={handleToggleClientAutoUpdate}
-                        />
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] text-zinc-400">{t("app.updates.policy")}</label>
+                          <select
+                            value={clientUpdaterCfg.clientAutoUpdatePolicy || "incompatible_only"}
+                            onChange={(e) => handleClientAutoUpdatePolicy(e.target.value as AutoUpdatePolicy)}
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100"
+                          >
+                            <option value="always">{t("app.updates.policyAlways")}</option>
+                            <option value="incompatible_only">{t("app.updates.policyIncompatible")}</option>
+                            <option value="manual">{t("app.updates.policyManual")}</option>
+                          </select>
+                        </div>
                         <div className="space-y-1.5 pt-1">
                           <label className="text-[11px] text-zinc-400">Выбрать / сменить версию клиента</label>
                           <div className="flex gap-2">
@@ -1721,16 +2297,22 @@ export function SettingsModal({
                             v{serverVersionDisplay}
                           </span>
                         </div>
-                        <ToggleRow
-                          label="Автообновление сервера"
-                          desc="Разрешить автоматическое обновление Docker-образа при несовместимости версий"
-                          checked={
-                            serverSettings?.serverAutoUpdateEnabled ??
-                            updateStatus?.serverAutoUpdateEnabled ??
-                            true
-                          }
-                          onChange={handleToggleServerAutoUpdate}
-                        />
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] text-zinc-400">Режим автообновления сервера</label>
+                          <select
+                            value={
+                              serverSettings?.serverAutoUpdatePolicy ||
+                              updateStatus?.serverAutoUpdatePolicy ||
+                              (serverSettings?.serverAutoUpdateEnabled === false ? "manual" : "incompatible_only")
+                            }
+                            onChange={(e) => handleServerAutoUpdatePolicy(e.target.value as AutoUpdatePolicy)}
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100"
+                          >
+                            <option value="always">Всегда автоматически (все новые версии)</option>
+                            <option value="incompatible_only">Только при несовместимости (MAJOR)</option>
+                            <option value="manual">Только вручную</option>
+                          </select>
+                        </div>
                         <div className="space-y-1.5 pt-1">
                           <label className="text-[11px] text-zinc-400">Выбрать / сменить версию сервера</label>
                           <div className="flex gap-2">
@@ -1982,6 +2564,92 @@ export function SettingsModal({
                       <div className="rounded-2xl border border-cyan-500/25 bg-cyan-500/[0.06] px-4 py-3 text-xs text-cyan-200 flex items-center gap-2.5">
                         <Laptop className="w-4 h-4 text-cyan-400 shrink-0" />
                         <span>Этот плагин выполняется в Desktop-приложении и автоматически активируется при запуске на компьютере.</span>
+                      </div>
+                    )}
+
+                    {/* Plugin Updates & Per-Plugin Auto-Update Toggle (for GitHub/remote plugins) */}
+                    {activePlugin.installScope !== "local" && activePlugin.source !== "builtin" && (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <ArrowUpCircle className="w-4 h-4 text-sky-400" />
+                            <span className="text-xs font-semibold text-white">Обновления плагина</span>
+                            {activePlugin.updateMeta?.updateAvailable && (
+                              <span className="px-2 py-0.5 rounded-lg bg-sky-500/20 border border-sky-500/35 font-mono text-[10.5px] text-sky-200">
+                                {t("plugins.updateAvailable", {
+                                  version: activePlugin.updateMeta.latestVersion || "new",
+                                })}
+                              </span>
+                            )}
+                          </div>
+                          {canEditPlugin && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={updatingPluginId === activePlugin.id}
+                                onClick={() => handleCheckSinglePluginUpdate(activePlugin)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-zinc-200 cursor-pointer disabled:opacity-40"
+                              >
+                                <RefreshCw
+                                  className={`w-3 h-3 ${updatingPluginId === activePlugin.id ? "animate-spin" : ""}`}
+                                />
+                                <span>Проверить</span>
+                              </button>
+                              {(activePlugin.source === "github" ||
+                                activePlugin.sourceUrl?.includes("github.com")) && (
+                                <button
+                                  type="button"
+                                  disabled={updatingPluginId === activePlugin.id}
+                                  onClick={() => handleManualUpdatePlugin(activePlugin)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-40 ${
+                                    activePlugin.updateMeta?.updateAvailable
+                                      ? "bg-sky-600 hover:bg-sky-500 text-white"
+                                      : "bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200"
+                                  }`}
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>
+                                    {activePlugin.updateMeta?.updateAvailable
+                                      ? `${t("plugins.updateBtn")} (v${activePlugin.updateMeta.latestVersion || "latest"})`
+                                      : "Переустановить с GitHub"}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {canEditPlugin &&
+                          (activePlugin.source === "github" ||
+                            activePlugin.sourceUrl?.includes("github.com")) && (() => {
+                            const scopeGlobalEnabled = isPersonal
+                              ? userAgentPrefs?.pluginAutoUpdate !== false
+                              : serverSettings?.serverPluginAutoUpdate !== false
+                            return (
+                              <ToggleRow
+                                label={t("plugins.autoUpdate")}
+                                desc={
+                                  scopeGlobalEnabled
+                                    ? t("plugins.autoUpdateDesc")
+                                    : `${t("plugins.autoUpdateDisabledGlobal")} (${isPersonal ? "Для себя" : "Сервер"})`
+                                }
+                                checked={activePlugin.autoUpdate !== false}
+                                onChange={(next) => handleToggleSinglePluginAutoUpdate(activePlugin, next)}
+                              />
+                            )
+                          })()}
+
+                        {activePlugin.updateMeta?.lastCheckedAt && (
+                          <div className="text-[10.5px] text-zinc-500 font-mono">
+                            {t("plugins.lastChecked")}:{" "}
+                            {new Date(activePlugin.updateMeta.lastCheckedAt).toLocaleString(
+                              lang === "en" ? "en-US" : "ru-RU"
+                            )}
+                            {activePlugin.updateMeta.lastUpdateError
+                              ? ` · ${activePlugin.updateMeta.lastUpdateError}`
+                              : ""}
+                          </div>
+                        )}
                       </div>
                     )}
 

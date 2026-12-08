@@ -219,18 +219,75 @@ export interface UserQuotas {
 
 export type EffortLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
 export type OrchestratorRoleId = "planner" | "worker" | "reviewer" | "fast"
-export type OrchestratorMode = "smart_stages" | "always_pipeline" | "single_chain"
+export type OrchestratorMode = "smart_stages" | "always_pipeline" | "single_chain" | "graph"
+export type OrchestratorNodeKind = "input" | "router" | "model" | "balancer" | "synthesizer"
+export type OrchestratorLoadStrategy =
+  | "highest_quota"
+  | "tiered_priority"
+  | "round_robin"
+  | "weighted"
+  | "lowest_latency"
+export type OrchestratorConditionType =
+  | "always"
+  | "default"
+  | "simple_chat"
+  | "complex_task"
+  | "code"
+  | "keywords"
+  | "regex"
+  | "long_context"
+  | "on_error"
 
 export interface OrchestratorRoleConfig {
   enabled: boolean
   model: string
+  provider?: string
   fallbackModels?: string[]
   effort?: EffortLevel | ""
   instruction?: string
+  loadWeight?: number
+}
+
+export interface OrchestratorGraphNode {
+  id: string
+  kind: OrchestratorNodeKind
+  label: string
+  x: number
+  y: number
+  roleHint?: OrchestratorRoleId | "custom"
+  model?: string
+  provider?: string
+  fallbackModels?: string[]
+  effort?: EffortLevel | ""
+  taskPrompt?: string
+  loadWeight?: number
+  conditionType?: OrchestratorConditionType
+  conditionValue?: string
+  balanceStrategy?: OrchestratorLoadStrategy
+  fanOutMode?: "select_one" | "sequential_pipeline" | "parallel_synthesize"
+  maxSteps?: number
+  enabled?: boolean
+}
+
+export interface OrchestratorGraphEdge {
+  id: string
+  source: string
+  target: string
+  label?: string
+  conditionType?: OrchestratorConditionType
+  conditionValue?: string
+  weight?: number
+}
+
+export interface OrchestratorGraph {
+  nodes: OrchestratorGraphNode[]
+  edges: OrchestratorGraphEdge[]
 }
 
 export interface OrchestratorSchema {
   mode: OrchestratorMode
+  uiMode?: "simple" | "graph"
+  loadStrategy?: OrchestratorLoadStrategy
   description?: string
   roles: {
     planner?: OrchestratorRoleConfig
@@ -238,6 +295,7 @@ export interface OrchestratorSchema {
     reviewer?: OrchestratorRoleConfig
     fast?: OrchestratorRoleConfig
   }
+  graph?: OrchestratorGraph
 }
 
 export type SessionPlanStepStatus = "pending" | "in_progress" | "done" | "failed" | "skipped"
@@ -617,8 +675,13 @@ export interface ServerSettings {
   terminalCompactOutput?: boolean
   allowUserServerPlugins?: boolean
   serverAutoUpdateEnabled?: boolean
+  serverAutoUpdatePolicy?: AutoUpdatePolicy
   pinnedServerVersion?: string
+  serverPluginAutoUpdate?: boolean
+  pluginUpdateCheckIntervalMin?: number
 }
+
+export type AutoUpdatePolicy = "always" | "incompatible_only" | "manual"
 
 export interface SessionTerminalInfo {
   id: string
@@ -804,6 +867,19 @@ export interface PluginRule {
   alwaysApply?: boolean
 }
 
+export interface PluginUpdateMeta {
+  latestVersion?: string | null
+  updateAvailable?: boolean
+  lastCheckedAt?: string | null
+  lastUpdatedAt?: string | null
+  lastUpdateError?: string | null
+  latestRef?: string | null
+  latestCommitSha?: string | null
+  installedCommitSha?: string | null
+  releaseNotes?: string | null
+  releaseUrl?: string | null
+}
+
 export interface InstalledPlugin {
   id: string
   /** Legacy client-local storage marker ("local") vs server-stored ("server"). */
@@ -836,6 +912,9 @@ export interface InstalledPlugin {
   runtimeStatus?: PluginRuntimeStatus
   userSettingsValues?: Record<string, unknown>
   userEnabledOverride?: boolean | null
+  autoUpdate?: boolean | null
+  effectiveAutoUpdate?: boolean
+  updateMeta?: PluginUpdateMeta
   canEdit?: boolean
   canDelete?: boolean
   createdAt: string
@@ -896,6 +975,7 @@ export interface ExternalSessionImportItem {
 
 export interface ClientUpdaterConfig {
   clientAutoUpdateEnabled: boolean
+  clientAutoUpdatePolicy?: AutoUpdatePolicy
   pinnedClientVersion: string
   lastCheckedAt: string | null
 }
@@ -983,6 +1063,7 @@ export interface UpdateStatusResponse {
   availableDesktopVersions: DesktopReleaseInfo[]
   availableEngineVersions: DesktopReleaseInfo[]
   serverAutoUpdateEnabled: boolean
+  serverAutoUpdatePolicy?: AutoUpdatePolicy
   pinnedServerVersion: string
   dockerImage: string
   isLocalDeploy: boolean

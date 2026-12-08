@@ -180,6 +180,16 @@ app.whenReady().then(() => {
     }
   })
 
+  // Background auto-update check for users who enabled "Always auto-update"
+  const initialAutoUpdTimer = setTimeout(() => {
+    desktopUpdater.checkAndAutoInstallIfAlways().catch(() => {})
+  }, 15_000)
+  initialAutoUpdTimer.unref?.()
+  const periodicAutoUpdTimer = setInterval(() => {
+    desktopUpdater.checkAndAutoInstallIfAlways().catch(() => {})
+  }, 30 * 60_000)
+  periodicAutoUpdTimer.unref?.()
+
   ipcMain.handle("desktop:info", () => ({
     isElectron: true,
     platform: process.platform,
@@ -257,9 +267,13 @@ app.whenReady().then(() => {
 
   // Desktop 2-digit Version Auto-Updater
   ipcMain.handle("updater:get-config", () => desktopUpdater.getConfig())
-  ipcMain.handle("updater:set-config", (_e, patch: Partial<ClientUpdaterConfig>) =>
-    desktopUpdater.saveConfig(patch)
-  )
+  ipcMain.handle("updater:set-config", (_e, patch: Partial<ClientUpdaterConfig>) => {
+    const saved = desktopUpdater.saveConfig(patch)
+    if (saved.clientAutoUpdatePolicy === "always") {
+      desktopUpdater.checkAndAutoInstallIfAlways().catch(() => {})
+    }
+    return saved
+  })
   ipcMain.handle("updater:list-releases", () => desktopUpdater.listReleases())
   ipcMain.handle("updater:download-client", (_e, targetVersion?: string) =>
     desktopUpdater.downloadAndOpenRelease(targetVersion)

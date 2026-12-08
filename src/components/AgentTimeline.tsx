@@ -429,6 +429,32 @@ function describeToolAction(
       target = truncateText(String(args.url || ""), 64)
       icon = "web"
       break
+    case "subagent_create":
+      title = "Создан субагент"
+      target = truncateText(
+        [args.role, args.name].filter((x) => typeof x === "string" && x.trim()).join(" · "),
+        64
+      )
+      icon = "cpu"
+      break
+    case "subagent_list":
+      title = "Список субагентов"
+      target = ""
+      icon = "cpu"
+      break
+    case "agent_delegate":
+      title = "Субагент"
+      target = truncateText(
+        String(args.role || args.agent_name || args.task || ""),
+        68
+      )
+      icon = "cpu"
+      break
+    case "agent_delegate_parallel":
+      title = "Параллельные субагенты"
+      target = Array.isArray(args.tasks) ? `${args.tasks.length} задач(и)` : ""
+      icon = "cpu"
+      break
     default: {
       title = isPc ? `${prefix}${name.slice(3)}` : name
       const firstStr = Object.values(args).find((v) => typeof v === "string" && v.trim())
@@ -444,6 +470,14 @@ function describeToolAction(
       if (res.ok === false || (typeof res.error === "string" && res.error.trim())) {
         failed = true
         summary = truncateText(String(res.error || "ошибка"), 48)
+      } else if (typeof res.steps === "number" && typeof res.agent === "string") {
+        const dur = typeof res.durationMs === "number" && res.durationMs > 0 ? ` · ${formatDurationMs(res.durationMs)}` : ""
+        summary = `${pluralStepsRu(res.steps)}${dur}`
+      } else if (Array.isArray(res.results) && typeof res.succeeded === "number") {
+        summary = `${res.succeeded}/${res.results.length} готово`
+      } else if (res.subagent && typeof res.subagent === "object") {
+        const sa = res.subagent as { toolPreset?: string; model?: string }
+        summary = [sa.toolPreset, sa.model].filter(Boolean).join(" · ")
       } else if (typeof res.completed === "number" && typeof res.total === "number") {
         summary = `${res.completed}/${res.total}`
       } else if (Array.isArray(res.files)) {
@@ -1410,6 +1444,109 @@ export function AgentTurnCard({
 
                       {stepOpen && (
                         <div className="border-t border-white/[0.06] bg-[#080910] px-3 py-2 space-y-2 text-[11px] font-mono">
+                          {/* Rich Subagent Cards for subagent_create / agent_delegate / agent_delegate_parallel */}
+                          {(step.toolName === "agent_delegate" ||
+                            step.toolName === "agent_delegate_parallel" ||
+                            step.toolName === "subagent_create") &&
+                            step.resultRaw !== null &&
+                            (() => {
+                              const parsed = safeParseJson(step.resultRaw)
+                              if (!parsed) return null
+                              if (step.toolName === "subagent_create" && parsed.subagent && typeof parsed.subagent === "object") {
+                                const sa = parsed.subagent as {
+                                  name?: string
+                                  role?: string
+                                  model?: string
+                                  toolPreset?: string
+                                  systemPrompt?: string
+                                }
+                                return (
+                                  <div className="font-sans rounded-xl border border-violet-500/25 bg-violet-500/[0.06] p-2.5 space-y-1.5">
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                      <span className="font-semibold text-white">{sa.role || sa.name}</span>
+                                      {sa.name && (
+                                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.07] text-violet-200">
+                                          {sa.name}
+                                        </span>
+                                      )}
+                                      {sa.toolPreset && (
+                                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200">
+                                          {sa.toolPreset}
+                                        </span>
+                                      )}
+                                      {sa.model && (
+                                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200">
+                                          {sa.model}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {sa.systemPrompt && (
+                                      <div className="text-[11px] text-zinc-300 whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto">
+                                        {sa.systemPrompt}
+                                      </div>
+                                    )}
+                                  </div>
+                                )
+                              }
+                              if (step.toolName === "agent_delegate" && typeof parsed.report === "string") {
+                                return (
+                                  <div className="font-sans rounded-xl border border-cyan-500/25 bg-cyan-500/[0.05] p-2.5 space-y-2">
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                      <span className="font-semibold text-white">
+                                        {String(parsed.role || parsed.agent || "Субагент")}
+                                      </span>
+                                      {typeof parsed.model === "string" && parsed.model && (
+                                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200">
+                                          {parsed.model}
+                                        </span>
+                                      )}
+                                      {typeof parsed.toolPreset === "string" && (
+                                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300">
+                                          {parsed.toolPreset}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-xs text-zinc-200 max-h-64 overflow-y-auto">
+                                      <MarkdownContent content={parsed.report} compact />
+                                    </div>
+                                  </div>
+                                )
+                              }
+                              if (step.toolName === "agent_delegate_parallel" && Array.isArray(parsed.results)) {
+                                const list = parsed.results as Array<Record<string, unknown>>
+                                return (
+                                  <div className="font-sans grid grid-cols-1 md:grid-cols-2 gap-2">
+                                    {list.map((r, idx) => (
+                                      <div
+                                        key={String(r.subagentId || idx)}
+                                        className={`rounded-xl border p-2.5 space-y-1.5 ${
+                                          r.ok
+                                            ? "border-cyan-500/25 bg-cyan-500/[0.05]"
+                                            : "border-rose-500/30 bg-rose-500/[0.06]"
+                                        }`}
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                                          <span className="font-semibold text-white">
+                                            {String(r.role || r.agent || `Субагент #${idx + 1}`)}
+                                          </span>
+                                          <span className="font-mono text-[10px] text-zinc-400">
+                                            {typeof r.model === "string" ? r.model : ""}
+                                            {typeof r.steps === "number" ? ` · ${r.steps} ш.` : ""}
+                                          </span>
+                                        </div>
+                                        <div className="text-xs text-zinc-200 max-h-48 overflow-y-auto">
+                                          <MarkdownContent
+                                            content={String(r.report || r.error || "(пусто)")}
+                                            compact
+                                          />
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )
+                              }
+                              return null
+                            })()}
                           {stepDiff && (
                             <div className="font-sans">
                               {stepDiff.path && (

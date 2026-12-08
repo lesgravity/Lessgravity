@@ -27,6 +27,7 @@ import { toast } from "../toast"
 import type {
   EffortLevel,
   ModelRouteRule,
+  OrchestratorGraph,
   OrchestratorMode,
   OrchestratorRoleConfig,
   OrchestratorRoleId,
@@ -34,6 +35,10 @@ import type {
   UnifiedModel,
 } from "../types"
 import { PanelCard, ProviderBadge, QuotaBar } from "./Logo"
+import {
+  buildGraphTemplate,
+  OrchestratorGraphCanvas,
+} from "./orchestrator/OrchestratorGraphCanvas"
 
 const PATTERN_PRESETS = [
   { label: "auto", pattern: "auto", matchType: "exact" as const },
@@ -171,6 +176,7 @@ function slugifyProfileId(raw: string): string {
 interface RoleDraftState {
   enabled: boolean
   model: string
+  provider: string
   fallbackModels: string[]
   effort: EffortLevel | ""
   instruction: string
@@ -183,6 +189,7 @@ function createDefaultRoles(defaultModel: string, fallbackModel = ""): RolesDraf
     planner: {
       enabled: false,
       model: defaultModel,
+      provider: "",
       fallbackModels: [],
       effort: "high",
       instruction: "",
@@ -190,6 +197,7 @@ function createDefaultRoles(defaultModel: string, fallbackModel = ""): RolesDraf
     worker: {
       enabled: true,
       model: defaultModel,
+      provider: "",
       fallbackModels: fallbackModel && fallbackModel !== defaultModel ? [fallbackModel] : [],
       effort: "",
       instruction: "",
@@ -197,6 +205,7 @@ function createDefaultRoles(defaultModel: string, fallbackModel = ""): RolesDraf
     reviewer: {
       enabled: false,
       model: defaultModel,
+      provider: "",
       fallbackModels: [],
       effort: "medium",
       instruction: "",
@@ -204,6 +213,7 @@ function createDefaultRoles(defaultModel: string, fallbackModel = ""): RolesDraf
     fast: {
       enabled: false,
       model: fallbackModel || defaultModel,
+      provider: "",
       fallbackModels: [],
       effort: "low",
       instruction: "",
@@ -222,6 +232,7 @@ function routeToRolesDraft(r: ModelRouteRule, fallbackModel: string): RolesDraft
   ): RoleDraftState => ({
     enabled: cfg ? cfg.enabled !== false : defaultEnabled,
     model: cfg?.model || defaultModel,
+    provider: cfg?.provider || "",
     fallbackModels: Array.isArray(cfg?.fallbackModels) ? [...cfg.fallbackModels] : [],
     effort: cfg?.effort ?? defaultEffort,
     instruction: cfg?.instruction || "",
@@ -232,6 +243,7 @@ function routeToRolesDraft(r: ModelRouteRule, fallbackModel: string): RolesDraft
     worker: {
       enabled: true,
       model: workerModel,
+      provider: orch?.roles?.worker?.provider || "",
       fallbackModels: Array.isArray(orch?.roles?.worker?.fallbackModels)
         ? [...orch.roles.worker.fallbackModels]
         : [...(r.fallbackModels || [])],
@@ -241,6 +253,99 @@ function routeToRolesDraft(r: ModelRouteRule, fallbackModel: string): RolesDraft
     reviewer: mkRole(orch?.roles?.reviewer, false, workerModel, "medium"),
     fast: mkRole(orch?.roles?.fast, false, workerModel, "low"),
   }
+}
+
+function rolesDraftToGraph(roles: RolesDraftMap, mode: OrchestratorMode): OrchestratorGraph {
+  const nodes: OrchestratorGraph["nodes"] = [{ id: "in", kind: "input", label: "Запрос", x: 20, y: 140 }]
+  const edges: OrchestratorGraph["edges"] = []
+  let prevId = "in"
+  let col = 1
+
+  if (mode !== "single_chain" && roles.fast.enabled && roles.fast.model) {
+    nodes.push({ id: "rt", kind: "router", label: "Роутер", x: 24 + col * 240, y: 140 })
+    edges.push({ id: "e_in_rt", source: "in", target: "rt" })
+    col++
+    nodes.push({
+      id: "fast",
+      kind: "model",
+      label: "Быстрый чат",
+      roleHint: "fast",
+      model: roles.fast.model,
+      provider: roles.fast.provider || undefined,
+      fallbackModels: roles.fast.fallbackModels,
+      effort: roles.fast.effort,
+      taskPrompt: roles.fast.instruction,
+      x: 24 + col * 240,
+      y: 28,
+    })
+    edges.push({ id: "e_rt_fast", source: "rt", target: "fast", conditionType: "simple_chat", label: "Простой чат" })
+    prevId = "rt"
+  }
+
+  if (mode !== "single_chain" && roles.planner.enabled && roles.planner.model) {
+    nodes.push({
+      id: "planner",
+      kind: "model",
+      label: "Планировщик",
+      roleHint: "planner",
+      model: roles.planner.model,
+      provider: roles.planner.provider || undefined,
+      fallbackModels: roles.planner.fallbackModels,
+      effort: roles.planner.effort,
+      taskPrompt: roles.planner.instruction,
+      x: 24 + col * 240,
+      y: 210,
+    })
+    edges.push({
+      id: "e_prev_plan",
+      source: prevId,
+      target: "planner",
+      ...(prevId === "rt" ? { conditionType: "default" as const, label: "Сложные" } : {}),
+    })
+    prevId = "planner"
+    col++
+  }
+
+  nodes.push({
+    id: "worker",
+    kind: "model",
+    label: "Исполнитель",
+    roleHint: "worker",
+    model: roles.worker.model,
+    provider: roles.worker.provider || undefined,
+    fallbackModels: roles.worker.fallbackModels,
+    effort: roles.worker.effort,
+    taskPrompt: roles.worker.instruction,
+    x: 24 + col * 240,
+    y: 210,
+  })
+  edges.push({
+    id: "e_prev_work",
+    source: prevId,
+    target: "worker",
+    ...(prevId === "rt" ? { conditionType: "default" as const, label: "Задачи" } : {}),
+  })
+  prevId = "worker"
+  col++
+
+  if (mode !== "single_chain" && roles.reviewer.enabled && roles.reviewer.model) {
+    nodes.push({
+      id: "reviewer",
+      kind: "model",
+      label: "Проверяющий",
+      roleHint: "reviewer",
+      model: roles.reviewer.model,
+      provider: roles.reviewer.provider || undefined,
+      fallbackModels: roles.reviewer.fallbackModels,
+      effort: roles.reviewer.effort,
+      taskPrompt: roles.reviewer.instruction,
+      x: 24 + col * 240,
+      y: 210,
+    })
+    edges.push({ id: "e_work_rev", source: prevId, target: "reviewer", label: "Аудит" })
+  }
+
+  return { nodes, edges }
 }
 
 export function GatewayView({
@@ -266,6 +371,8 @@ export function GatewayView({
   const [matchType, setMatchType] = useState<"exact" | "prefix" | "regex">("exact")
   const [strategy, setStrategy] = useState<ModelRouteRule["strategy"]>("highest_quota")
   const [mode, setMode] = useState<OrchestratorMode>("smart_stages")
+  const [editorMode, setEditorMode] = useState<"simple" | "graph">("simple")
+  const [graphDraft, setGraphDraft] = useState<OrchestratorGraph>(() => buildGraphTemplate("smart_balanced", []))
   const [description, setDescription] = useState("")
   const [roles, setRoles] = useState<RolesDraftMap>(() => createDefaultRoles(""))
   const [isBackgroundDowngrade, setIsBackgroundDowngrade] = useState(false)
@@ -301,6 +408,10 @@ export function GatewayView({
       setRoles((prev) => {
         if (prev.worker.model) return prev
         return createDefaultRoles(realOnly[0].id, realOnly[1]?.id || "")
+      })
+      setGraphDraft((prev) => {
+        const hasAnyModel = prev.nodes.some((n) => Boolean(n.model))
+        return hasAnyModel ? prev : buildGraphTemplate("smart_balanced", realOnly)
       })
     }
   }
@@ -352,6 +463,7 @@ export function GatewayView({
         planner: {
           enabled: true,
           model: flagship,
+          provider: "",
           fallbackModels: coder !== flagship ? [coder] : [],
           effort: "high",
           instruction: "",
@@ -359,6 +471,7 @@ export function GatewayView({
         worker: {
           enabled: true,
           model: coder,
+          provider: "",
           fallbackModels: flagship !== coder ? [flagship] : [],
           effort: "medium",
           instruction: "",
@@ -366,6 +479,7 @@ export function GatewayView({
         reviewer: {
           enabled: true,
           model: flagship,
+          provider: "",
           fallbackModels: [],
           effort: "medium",
           instruction: "",
@@ -373,6 +487,7 @@ export function GatewayView({
         fast: {
           enabled: true,
           model: fast,
+          provider: "",
           fallbackModels: [],
           effort: "low",
           instruction: "",
@@ -386,16 +501,17 @@ export function GatewayView({
       }
       setDescription("Сильная модель строит план, быстрая рабочая модель реализует")
       setRoles({
-        planner: { enabled: true, model: flagship, fallbackModels: [], effort: "high", instruction: "" },
+        planner: { enabled: true, model: flagship, provider: "", fallbackModels: [], effort: "high", instruction: "" },
         worker: {
           enabled: true,
           model: coder,
+          provider: "",
           fallbackModels: flagship !== coder ? [flagship] : [],
           effort: "medium",
           instruction: "",
         },
-        reviewer: { enabled: false, model: flagship, fallbackModels: [], effort: "medium", instruction: "" },
-        fast: { enabled: true, model: fast, fallbackModels: [], effort: "low", instruction: "" },
+        reviewer: { enabled: false, model: flagship, provider: "", fallbackModels: [], effort: "medium", instruction: "" },
+        fast: { enabled: true, model: fast, provider: "", fallbackModels: [], effort: "low", instruction: "" },
       })
     } else if (kind === "work_review") {
       setMode("smart_stages")
@@ -405,10 +521,10 @@ export function GatewayView({
       }
       setDescription("Исполнитель делает задачу, затем Проверяющий аудирует результат")
       setRoles({
-        planner: { enabled: false, model: flagship, fallbackModels: [], effort: "high", instruction: "" },
-        worker: { enabled: true, model: coder, fallbackModels: [], effort: "medium", instruction: "" },
-        reviewer: { enabled: true, model: flagship, fallbackModels: [], effort: "high", instruction: "" },
-        fast: { enabled: false, model: fast, fallbackModels: [], effort: "low", instruction: "" },
+        planner: { enabled: false, model: flagship, provider: "", fallbackModels: [], effort: "high", instruction: "" },
+        worker: { enabled: true, model: coder, provider: "", fallbackModels: [], effort: "medium", instruction: "" },
+        reviewer: { enabled: true, model: flagship, provider: "", fallbackModels: [], effort: "high", instruction: "" },
+        fast: { enabled: false, model: fast, provider: "", fallbackModels: [], effort: "low", instruction: "" },
       })
     } else {
       setMode("single_chain")
@@ -422,10 +538,10 @@ export function GatewayView({
         .filter((id) => id !== flagship)
         .slice(0, 3)
       setRoles({
-        planner: { enabled: false, model: flagship, fallbackModels: [], effort: "high", instruction: "" },
-        worker: { enabled: true, model: flagship, fallbackModels: extras, effort: "", instruction: "" },
-        reviewer: { enabled: false, model: flagship, fallbackModels: [], effort: "medium", instruction: "" },
-        fast: { enabled: false, model: fast, fallbackModels: [], effort: "low", instruction: "" },
+        planner: { enabled: false, model: flagship, provider: "", fallbackModels: [], effort: "high", instruction: "" },
+        worker: { enabled: true, model: flagship, provider: "", fallbackModels: extras, effort: "", instruction: "" },
+        reviewer: { enabled: false, model: flagship, provider: "", fallbackModels: [], effort: "medium", instruction: "" },
+        fast: { enabled: false, model: fast, provider: "", fallbackModels: [], effort: "low", instruction: "" },
       })
     }
   }
@@ -443,9 +559,17 @@ export function GatewayView({
     setPatternTouched(true)
     setMatchType(r.matchType)
     setStrategy(r.strategy)
-    setMode(r.orchestrator?.mode || "single_chain")
+    const isGraph = r.orchestrator?.mode === "graph" && Boolean(r.orchestrator.graph?.nodes?.length)
+    setMode(isGraph ? "graph" : r.orchestrator?.mode || "single_chain")
+    setEditorMode(isGraph ? "graph" : "simple")
+    const draftedRoles = routeToRolesDraft(r, realModels[0]?.id || r.targetModel)
+    setRoles(draftedRoles)
+    setGraphDraft(
+      isGraph && r.orchestrator?.graph
+        ? r.orchestrator.graph
+        : rolesDraftToGraph(draftedRoles, r.orchestrator?.mode || "smart_stages")
+    )
     setDescription(r.orchestrator?.description || "")
-    setRoles(routeToRolesDraft(r, realModels[0]?.id || r.targetModel))
     setIsBackgroundDowngrade(r.isBackgroundDowngrade)
     setOpenRolePicker(null)
   }
@@ -458,8 +582,10 @@ export function GatewayView({
     setMatchType("exact")
     setStrategy("highest_quota")
     setMode("smart_stages")
+    setEditorMode("simple")
     setDescription("")
     setRoles(createDefaultRoles(realModels[0]?.id || "", realModels[1]?.id || ""))
+    setGraphDraft(buildGraphTemplate("smart_balanced", realModels))
     setIsBackgroundDowngrade(false)
     setOpenRolePicker(null)
     setOpenInstructions({ planner: false, worker: false, reviewer: false, fast: false })
@@ -531,7 +657,11 @@ export function GatewayView({
   }
 
   async function handleSaveOrchestrator() {
-    if (!name.trim() || !pattern.trim() || !roles.worker.model.trim()) return
+    const firstGraphModel = graphDraft.nodes.find(
+      (n) => (n.kind === "model" || n.kind === "synthesizer") && n.model?.trim()
+    )
+    const primaryTarget = editorMode === "graph" ? firstGraphModel?.model?.trim() || "" : roles.worker.model.trim()
+    if (!name.trim() || !pattern.trim() || !primaryTarget) return
     setSaving(true)
     try {
       const buildRolePayload = (role: OrchestratorRoleId): OrchestratorRoleConfig | undefined => {
@@ -542,19 +672,38 @@ export function GatewayView({
         return {
           enabled: true,
           model: r.model.trim(),
+          ...(r.provider.trim() ? { provider: r.provider.trim() } : {}),
           fallbackModels: r.fallbackModels.filter((x) => x && x !== r.model.trim()),
           ...(r.effort ? { effort: r.effort } : {}),
           ...(r.instruction.trim() ? { instruction: r.instruction.trim() } : {}),
         }
       }
 
-      const workerCfg = buildRolePayload("worker")!
-      const plannerCfg = buildRolePayload("planner")
-      const reviewerCfg = buildRolePayload("reviewer")
-      const fastCfg = buildRolePayload("fast")
+      const workerCfg =
+        editorMode === "graph"
+          ? {
+              enabled: true,
+              model: primaryTarget,
+              ...(firstGraphModel?.provider ? { provider: firstGraphModel.provider } : {}),
+              fallbackModels: Array.from(
+                new Set(
+                  graphDraft.nodes
+                    .filter((n) => (n.kind === "model" || n.kind === "synthesizer") && n.model)
+                    .map((n) => (n.provider ? `${n.provider}:${n.model}` : n.model!))
+                    .filter((m) => m !== primaryTarget)
+                )
+              ),
+              ...(firstGraphModel?.effort ? { effort: firstGraphModel.effort } : {}),
+              ...(firstGraphModel?.taskPrompt ? { instruction: firstGraphModel.taskPrompt } : {}),
+            }
+          : buildRolePayload("worker")!
+      const plannerCfg = editorMode === "graph" ? undefined : buildRolePayload("planner")
+      const reviewerCfg = editorMode === "graph" ? undefined : buildRolePayload("reviewer")
+      const fastCfg = editorMode === "graph" ? undefined : buildRolePayload("fast")
 
       const orchestrator: OrchestratorSchema = {
-        mode,
+        mode: editorMode === "graph" ? "graph" : mode === "graph" ? "smart_stages" : mode,
+        uiMode: editorMode,
         description: description.trim(),
         roles: {
           worker: workerCfg,
@@ -562,6 +711,7 @@ export function GatewayView({
           ...(reviewerCfg ? { reviewer: reviewerCfg } : {}),
           ...(fastCfg ? { fast: fastCfg } : {}),
         },
+        ...(editorMode === "graph" ? { graph: graphDraft } : {}),
       }
 
       await client.post("/api/model-routes", {
@@ -682,7 +832,10 @@ export function GatewayView({
               const canModify = isAdmin || r.ownerUserId === currentUserId
               const orch = r.orchestrator
               const orchMode = orch?.mode || "single_chain"
-              const modeMeta = MODE_OPTIONS.find((m) => m.id === orchMode) || MODE_OPTIONS[2]
+              const isGraphRoute = orchMode === "graph" && Boolean(orch?.graph?.nodes?.length)
+              const modeMeta = isGraphRoute
+                ? { title: `Блоки (${orch?.graph?.nodes.length || 0} бл. · ${orch?.graph?.edges.length || 0} св.)` }
+                : MODE_OPTIONS.find((m) => m.id === orchMode) || MODE_OPTIONS[2]
               const displayRoles: Array<{ role: OrchestratorRoleId; cfg: OrchestratorRoleConfig }> =
                 orch?.roles
                   ? (["fast", "planner", "worker", "reviewer"] as OrchestratorRoleId[])
@@ -747,7 +900,42 @@ export function GatewayView({
                         <div className="text-[11px] text-zinc-400">{orch.description}</div>
                       )}
 
-                      {/* Role Pipeline Visualization */}
+                      {/* Role Pipeline OR Visual Graph Blocks Preview */}
+                      {isGraphRoute && orch?.graph ? (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {orch.graph.nodes
+                            .filter((n) => n.kind !== "input")
+                            .map((n, idx) => (
+                              <span key={n.id} className="inline-flex items-center gap-1.5">
+                                {idx > 0 && <span className="text-zinc-600 font-mono">→</span>}
+                                <span
+                                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border ${
+                                    n.kind === "balancer"
+                                      ? "bg-cyan-500/15 text-cyan-200 border-cyan-500/30"
+                                      : n.kind === "router"
+                                        ? "bg-amber-500/15 text-amber-200 border-amber-500/30"
+                                        : n.kind === "synthesizer"
+                                          ? "bg-fuchsia-500/15 text-fuchsia-200 border-fuchsia-500/30"
+                                          : "bg-violet-500/15 text-violet-200 border-violet-500/30"
+                                  }`}
+                                >
+                                  <span className="font-medium">{n.label}</span>
+                                  {n.model && (
+                                    <span className="font-mono font-semibold text-white">
+                                      {n.provider ? `${n.provider}:` : ""}
+                                      {n.model}
+                                    </span>
+                                  )}
+                                  {n.loadWeight && n.kind === "model" && (
+                                    <span className="text-[9px] font-mono px-1 rounded bg-black/30 text-cyan-200">
+                                      {n.loadWeight}%
+                                    </span>
+                                  )}
+                                </span>
+                              </span>
+                            ))}
+                        </div>
+                      ) : (
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         {displayRoles.map(({ role, cfg }, idx) => {
                           const meta = ROLE_META[role]
@@ -761,6 +949,7 @@ export function GatewayView({
                                 <RoleIcon role={role} className="w-3 h-3 shrink-0" />
                                 <span className="font-medium">{meta.label}:</span>
                                 <span className="font-mono font-semibold text-white">
+                                  {cfg.provider ? `${cfg.provider}:` : ""}
                                   {cfg.model}
                                 </span>
                                 {cfg.effort && (
@@ -778,6 +967,7 @@ export function GatewayView({
                           )
                         })}
                       </div>
+                      )}
                     </div>
 
                     {canModify && (
@@ -837,35 +1027,80 @@ export function GatewayView({
           </div>
         ) : (
           <div className="rounded-2xl border border-violet-500/25 bg-[#0c0d16] p-4 space-y-4">
-            {/* Constructor Header + Quick Templates */}
+            {/* Constructor Header + Mode Toggle (Simple vs Visual Blocks) + Quick Templates */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-violet-400" />
-                <span className="text-xs font-semibold text-white">
-                  {editingId
-                    ? `Редактирование оркестратора: ${name || editingId}`
-                    : "Конструктор схемы оркестратора"}
-                </span>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-violet-400" />
+                  <span className="text-xs font-semibold text-white">
+                    {editingId
+                      ? `Редактирование оркестратора: ${name || editingId}`
+                      : "Конструктор схемы оркестратора"}
+                  </span>
+                </div>
+                {/* Simple Mode vs Visual Block Graph Switcher */}
+                <div className="inline-flex items-center rounded-xl border border-white/[0.1] bg-[#090a10] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditorMode("simple")
+                      if (mode === "graph") setMode("smart_stages")
+                    }}
+                    className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                      editorMode === "simple"
+                        ? "bg-violet-600/35 text-white border border-violet-500/45"
+                        : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+                    }`}
+                  >
+                    Упрощённый
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editorMode !== "graph") {
+                        setGraphDraft((prev) =>
+                          prev.nodes.some((n) => n.model)
+                            ? prev
+                            : rolesDraftToGraph(roles, mode)
+                        )
+                      }
+                      setEditorMode("graph")
+                      setMode("graph")
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                      editorMode === "graph"
+                        ? "bg-cyan-600/30 text-cyan-100 border border-cyan-500/45"
+                        : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+                    }`}
+                  >
+                    <Workflow className="w-3 h-3" />
+                    <span>Визуальные блоки</span>
+                  </button>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[10px] text-zinc-500 mr-0.5">Шаблоны:</span>
-                {(
-                  [
-                    ["full", "Полный (4 роли)"],
-                    ["plan_work", "План + Код"],
-                    ["work_review", "Код + Ревью"],
-                    ["chain", "Цепочка"],
-                  ] as const
-                ).map(([tplId, tplLabel]) => (
-                  <button
-                    key={tplId}
-                    type="button"
-                    onClick={() => applyTemplate(tplId)}
-                    className="text-[10px] px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-zinc-300 hover:text-violet-100 cursor-pointer transition"
-                  >
-                    {tplLabel}
-                  </button>
-                ))}
+                {editorMode === "simple" && (
+                  <>
+                    <span className="text-[10px] text-zinc-500 mr-0.5">Шаблоны:</span>
+                    {(
+                      [
+                        ["full", "Полный (4 роли)"],
+                        ["plan_work", "План + Код"],
+                        ["work_review", "Код + Ревью"],
+                        ["chain", "Цепочка"],
+                      ] as const
+                    ).map(([tplId, tplLabel]) => (
+                      <button
+                        key={tplId}
+                        type="button"
+                        onClick={() => applyTemplate(tplId)}
+                        className="text-[10px] px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-zinc-300 hover:text-violet-100 cursor-pointer transition"
+                      >
+                        {tplLabel}
+                      </button>
+                    ))}
+                  </>
+                )}
                 {editingId && (
                   <button
                     type="button"
@@ -976,6 +1211,15 @@ export function GatewayView({
               />
             </div>
 
+            {/* Visual Block Graph Mode OR Simplified Roles Mode */}
+            {editorMode === "graph" ? (
+              <OrchestratorGraphCanvas
+                graph={graphDraft}
+                models={realModels}
+                onChange={setGraphDraft}
+              />
+            ) : (
+            <>
             {/* Execution Mode Selector */}
             <div className="space-y-1.5">
               <label className="block text-[11px] text-zinc-400">3. Режим оркестрации</label>
@@ -1173,6 +1417,30 @@ export function GatewayView({
                             </select>
                           </div>
 
+                          {/* Optional Service/Provider Lock for Role */}
+                          {(() => {
+                            const matchedModel = realModels.find((m) => m.id === cfg.model)
+                            const provs = matchedModel?.providers || []
+                            if (provs.length <= 1 && !cfg.provider) return null
+                            return (
+                              <div className="flex items-center gap-2 text-[10.5px]">
+                                <span className="text-zinc-500 shrink-0">Сервис:</span>
+                                <select
+                                  value={cfg.provider}
+                                  onChange={(e) => updateRole(roleId, { provider: e.target.value })}
+                                  className="rounded-lg bg-[#090a10] border border-white/[0.1] px-2 py-1 text-[11px] text-zinc-200 focus:outline-none"
+                                >
+                                  <option value="">Любой доступный ({provs.join(", ") || "авто"})</option>
+                                  {Array.from(new Set([...provs, ...(cfg.provider ? [cfg.provider] : [])])).map((p) => (
+                                    <option key={p} value={p}>
+                                      {p}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )
+                          })()}
+
                           {/* Fallback Chain for Role */}
                           <div className="flex flex-wrap items-center gap-1.5">
                             {cfg.fallbackModels.map((fb, idx) => (
@@ -1306,6 +1574,8 @@ export function GatewayView({
             </div>
 
             {/* Constructor Footer */}
+            </>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.07]">
               <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
                 <input
@@ -1319,7 +1589,14 @@ export function GatewayView({
 
               <button
                 type="button"
-                disabled={saving || !name.trim() || !pattern.trim() || !roles.worker.model.trim()}
+                disabled={
+                  saving ||
+                  !name.trim() ||
+                  !pattern.trim() ||
+                  (editorMode === "graph"
+                    ? !graphDraft.nodes.some((n) => (n.kind === "model" || n.kind === "synthesizer") && n.model?.trim())
+                    : !roles.worker.model.trim())
+                }
                 onClick={handleSaveOrchestrator}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
               >

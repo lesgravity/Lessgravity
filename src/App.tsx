@@ -27,6 +27,8 @@ import {
   X,
 } from "lucide-react"
 import { EngineApiClient, updateGlobalFxRates } from "./api"
+import { applyAppLanguage, useI18n, type AppLanguageSetting } from "./i18n"
+import { applyAppTheme, applyCompactUi, type AppThemeId } from "./theme"
 import {
   subscribeNotificationHistory,
   toast,
@@ -106,6 +108,7 @@ const LAST_PROFILE_ID_KEY = "lg:lastProfileId"
 const MANUAL_DISCONNECT_KEY = "lg:manualDisconnect"
 
 export function App() {
+  const { t, lang } = useI18n()
   const [profiles, setProfiles] = useState<ServerProfile[]>([])
   const profilesRef = useRef<ServerProfile[]>([])
   profilesRef.current = profiles
@@ -136,7 +139,7 @@ export function App() {
   const [settingsState, setSettingsState] = useState<{
     open: boolean
     section: SettingsSectionId
-  }>({ open: false, section: "general" })
+  }>({ open: false, section: "app" })
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusResponse | null>(null)
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false)
   const [syncingMismatch, setSyncingMismatch] = useState(false)
@@ -149,6 +152,8 @@ export function App() {
     useState<ServerSelfUpdateProgress | null>(null)
   const serverSelfPollActiveRef = useRef(false)
   const autoUpdateTriggeredRef = useRef<string | null>(null)
+  const alwaysAutoUpdateTriggeredRef = useRef<string | null>(null)
+  const relaunchToastShownRef = useRef<string | null>(null)
   const [notificationHistory, setNotificationHistory] = useState<NotificationHistoryItem[]>([])
 
   useEffect(() => {
@@ -417,13 +422,32 @@ export function App() {
     }
   }
 
-  // Hydrate global live FX rates once per server connection so currency switching works across the entire app
+  // Hydrate global live FX rates & synced user app preferences once per server connection
   useEffect(() => {
     if (!client) return
     client
       .get<{ rates?: Record<string, number> }>("/api/pricing/fx")
       .then((res) => {
         if (res?.rates) updateGlobalFxRates(res.rates)
+      })
+      .catch(() => {})
+    client
+      .get<{
+        preferences?: {
+          appTheme?: AppThemeId
+          appLanguage?: AppLanguageSetting
+          compactUi?: boolean
+          clientAutoUpdatePolicy?: "always" | "incompatible_only" | "manual"
+        }
+      }>("/api/user/preferences")
+      .then((res) => {
+        const p = res?.preferences
+        if (!p) return
+        if (p.appTheme && !localStorage.getItem("lg:appTheme")) applyAppTheme(p.appTheme)
+        if (p.appLanguage && !localStorage.getItem("lg:appLanguage")) applyAppLanguage(p.appLanguage)
+        if (typeof p.compactUi === "boolean" && localStorage.getItem("lg:compactUi") === null) {
+          applyCompactUi(p.compactUi)
+        }
       })
       .catch(() => {})
   }, [client])
@@ -680,6 +704,85 @@ export function App() {
     }
   }
 
+  // Notify the user unmistakably whenever an auto-update (or manual update) finishes installing in-place
+  useEffect(() => {
+    if (!clientUpdateProgress || clientUpdateProgress.status !== "ready_to_relaunch") return
+    const ver = formatTwoDigitVersion(clientUpdateProgress.version || runtimeClientVersion)
+    if (relaunchToastShownRef.current === ver) return
+    relaunchToastShownRef.current = ver
+    toast.success(
+      lang === "en"
+        ? `Lessgravity v${ver} is installed — restart required`
+        : `Установлена новая версия v${ver} — перезапустите приложение`,
+      {
+        id: "lg:client-ready-relaunch",
+        description:
+          lang === "en"
+            ? "Click «Restart now» in the top bar to switch to the new version."
+            : "Нажмите «Перезапустить сейчас» в верхней панели, чтобы применить обновление.",
+        durationMs: 30_000,
+      }
+    )
+  }, [clientUpdateProgress, runtimeClientVersion, lang])
+
+  // "Always auto-update" policy: automatically install ANY newer client (and server if admin enabled) even when compatible!
+  useEffect(() => {
+    if (!updateStatus || !activeProfile || !auth) return
+    let cancelled = false
+    const runAlwaysAutoUpdate = async () => {
+      const cfg = window.lessgravityDesktop
+        ? await window.lessgravityDesktop.updaterGetConfig().catch(() => null)
+        : null
+      const storedPolicy = localStorage.getItem("lg:clientAutoUpdatePolicy")
+      const clientPolicy =
+        cfg?.clientAutoUpdatePolicy ||
+        (storedPolicy === "always" || storedPolicy === "incompatible_only" || storedPolicy === "manual"
+          ? storedPolicy
+          : "incompatible_only")
+
+      if (
+        !cancelled &&
+        window.lessgravityDesktop &&
+        clientPolicy === "always" &&
+        updateStatus.clientUpdateAvailable &&
+        updateStatus.latestDesktop?.version
+      ) {
+        const targetVer = formatTwoDigitVersion(updateStatus.latestDesktop.version)
+        const key = `client:${runtimeClientVersion}->${targetVer}`
+        const curProg = await window.lessgravityDesktop.updaterGetProgress?.().catch(() => null)
+        const busyOrDone = Boolean(
+          curProg && ["checking", "downloading", "installing", "ready_to_relaunch"].includes(curProg.status)
+        )
+        if (alwaysAutoUpdateTriggeredRef.current !== key && !busyOrDone) {
+          alwaysAutoUpdateTriggeredRef.current = key
+          await window.lessgravityDesktop.updaterDownloadClient(targetVer).catch(() => null)
+        }
+      }
+
+      if (
+        !cancelled &&
+        auth.user.role === "admin" &&
+        updateStatus.serverAutoUpdatePolicy === "always" &&
+        updateStatus.serverUpdateAvailable &&
+        updateStatus.latestEngine?.version &&
+        !serverSelfPollActiveRef.current
+      ) {
+        const targetSrv = formatTwoDigitVersion(updateStatus.latestEngine.version)
+        const key = `server:${updateStatus.serverVersion}->${targetSrv}`
+        if (alwaysAutoUpdateTriggeredRef.current !== key) {
+          alwaysAutoUpdateTriggeredRef.current = key
+          if (updateStatus.selfUpdateSupported) {
+            await triggerServerSelfUpdate(targetSrv)
+          }
+        }
+      }
+    }
+    runAlwaysAutoUpdate().catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [updateStatus, activeProfile, auth, runtimeClientVersion])
+
   // Check compatibility automatically and sync to latest common version when auto-update is enabled
   useEffect(() => {
     if (!updateStatus || updateStatus.compatible || !activeProfile || !auth) return
@@ -933,9 +1036,22 @@ export function App() {
           description: reason,
           durationMs: 7000,
         })
+      } else if (event.type === "plugins.updated" && p.action === "auto_updated") {
+        const name = typeof p.name === "string" ? p.name : "Plugin"
+        const prev = typeof p.previousVersion === "string" ? p.previousVersion : ""
+        const next = typeof p.newVersion === "string" ? p.newVersion : ""
+        toast.success(
+          lang === "en"
+            ? `Plugin «${name}» auto-updated`
+            : `Плагин «${name}» автоматически обновлён`,
+          {
+            description: prev && next ? `v${prev} → v${next}` : undefined,
+            durationMs: 7000,
+          }
+        )
       }
     })
-  }, [client])
+  }, [client, lang])
 
   const dispatchWorkspaceAction = (type: string) => {
     window.dispatchEvent(new CustomEvent("lg:action", { detail: { type } }))
@@ -970,7 +1086,7 @@ export function App() {
       }
       if (key === ",") {
         e.preventDefault()
-        setSettingsState((prev) => ({ open: !prev.open, section: prev.section || "general" }))
+        setSettingsState((prev) => ({ open: !prev.open, section: prev.section || "app" }))
         return
       }
       if (key === "n" && !e.shiftKey) {
@@ -1072,7 +1188,7 @@ export function App() {
       admin: false,
     })
     setUpdateStatus(null)
-    setSettingsState({ open: false, section: "general" })
+    setSettingsState({ open: false, section: "app" })
   }
 
   async function handleDeleteProfile(id: string) {
@@ -1155,13 +1271,13 @@ export function App() {
   )
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Bot; adminOnly?: boolean }> = [
-    { id: "workspace", label: "Агент", icon: Bot },
-    { id: "dashboard", label: "Обзор квот", icon: LayoutDashboard },
-    { id: "accounts", label: "Аккаунты", icon: KeyRound },
-    { id: "proxies", label: "Прокси / Обход", icon: Globe },
-    { id: "gateway", label: "API Шлюз", icon: Route },
-    { id: "monitor", label: "Мониторинг", icon: Activity },
-    { id: "admin", label: "Админка", icon: Shield, adminOnly: true },
+    { id: "workspace", label: t("nav.workspace"), icon: Bot },
+    { id: "dashboard", label: t("nav.dashboard"), icon: LayoutDashboard },
+    { id: "accounts", label: t("nav.accounts"), icon: KeyRound },
+    { id: "proxies", label: t("nav.proxies"), icon: Globe },
+    { id: "gateway", label: t("nav.gateway"), icon: Route },
+    { id: "monitor", label: t("nav.monitor"), icon: Activity },
+    { id: "admin", label: t("nav.admin"), icon: Shield, adminOnly: true },
   ]
 
   const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)
@@ -1270,7 +1386,7 @@ export function App() {
       shortcut: `${modSymbol},`,
       icon: <Settings className="w-3.5 h-3.5" />,
       keywords: "settings preferences настройки плагины",
-      onRun: () => setSettingsState({ open: true, section: "general" }),
+      onRun: () => setSettingsState({ open: true, section: "app" }),
     },
     ...(canManageUpdates
       ? [
@@ -1389,7 +1505,7 @@ export function App() {
           >
             <span className="flex items-center gap-2 min-w-0">
               <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-              {!navCollapsed && <span className="truncate">Команды…</span>}
+              {!navCollapsed && <span className="truncate">{t("nav.commands")}</span>}
             </span>
             {!navCollapsed && (
               <kbd className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[10px] font-mono text-zinc-500 shrink-0">
@@ -1450,8 +1566,8 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setSettingsState({ open: true, section: "general" })}
-              title={`Настройки (${modSymbol},)`}
+              onClick={() => setSettingsState({ open: true, section: "app" })}
+              title={`${t("nav.settings")} (${modSymbol},)`}
               className={`relative w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
                 settingsState.open
                   ? "border-violet-500/45 bg-violet-500/20 text-violet-200"
@@ -1497,9 +1613,7 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() =>
-                setSettingsState({ open: true, section: canManageUpdates ? "updates" : "general" })
-              }
+              onClick={() => setSettingsState({ open: true, section: "app" })}
               onContextMenu={(e) => {
                 if (!isElectron) return
                 e.preventDefault()
@@ -1507,10 +1621,10 @@ export function App() {
               }}
               title={
                 isElectron
-                  ? `Клиент Desktop v${clientVersionDisplay} · ПК Bridge ${
-                      effectivePcOnline ? `Online (${pcBridgeState?.hostname || "ПК"})` : "выкл."
-                    } — ЛКМ: версии, ПКМ: вкл/выкл Bridge`
-                  : `Клиент Web v${clientVersionDisplay}`
+                  ? `${t("sidebar.desktop")} v${clientVersionDisplay} · PC Bridge ${
+                      effectivePcOnline ? `Online (${pcBridgeState?.hostname || "PC"})` : "off"
+                    }`
+                  : `${t("sidebar.web")} v${clientVersionDisplay}`
               }
               className={`relative w-9 h-9 rounded-xl border bg-[#11121b] hover:border-violet-500/45 hover:bg-violet-500/15 flex flex-col items-center justify-center transition cursor-pointer ${
                 !versionsCompatible
@@ -1551,11 +1665,11 @@ export function App() {
                     tab === "plugins" ? "text-violet-300" : "text-zinc-400"
                   }`}
                 />
-                <span className="truncate">Плагины</span>
+                <span className="truncate">{t("nav.plugins")}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setSettingsState({ open: true, section: "general" })}
+                onClick={() => setSettingsState({ open: true, section: "app" })}
                 className={`relative rounded-xl border px-2.5 py-2 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
                   settingsState.open
                     ? "border-violet-500/45 bg-violet-600/25 text-white"
@@ -1567,9 +1681,13 @@ export function App() {
                     settingsState.open ? "text-violet-300" : "text-zinc-400"
                   }`}
                 />
-                <span className="truncate">Настройки</span>
-                {!versionsCompatible && (
-                  <span className="ml-auto w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                <span className="truncate">{t("nav.settings")}</span>
+                {(!versionsCompatible || isClientReadyToRelaunch) && (
+                  <span
+                    className={`ml-auto w-2 h-2 rounded-full shrink-0 ${
+                      isClientReadyToRelaunch ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
+                    }`}
+                  />
                 )}
               </button>
             </div>
@@ -1585,7 +1703,7 @@ export function App() {
             >
               <span className="flex items-center gap-2 min-w-0">
                 <Bell className={`w-3.5 h-3.5 shrink-0 ${notificationsOpen ? "text-violet-300" : "text-zinc-400"}`} />
-                <span className="truncate">Уведомления</span>
+                <span className="truncate">{t("nav.notifications")}</span>
               </span>
               {notificationHistory.some((n) => !n.read) ? (
                 <span className="px-1.5 py-0.5 rounded-full bg-violet-500 text-[10px] font-mono font-semibold text-white shrink-0">
@@ -1618,7 +1736,7 @@ export function App() {
                 </span>
                 <span className="flex items-center gap-1 shrink-0">
                   <span
-                    className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold ${
+                    className={`inline-flex items-center shrink-0 whitespace-nowrap leading-none px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold ${
                       versionsCompatible
                         ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
                         : "bg-amber-500/20 text-amber-300 border border-amber-500/35"
@@ -1646,57 +1764,59 @@ export function App() {
               </div>
             </button>
 
-            {/* Unified Client + PC Bridge Plate */}
+            {/* Unified Client + PC Bridge Plate — version badge locked to never truncate */}
             <div
               role="button"
               tabIndex={0}
-              onClick={() =>
-                setSettingsState({ open: true, section: canManageUpdates ? "updates" : "general" })
-              }
+              onClick={() => setSettingsState({ open: true, section: "app" })}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault()
-                  setSettingsState({ open: true, section: canManageUpdates ? "updates" : "general" })
+                  setSettingsState({ open: true, section: "app" })
                 }
               }}
               title={
                 isElectron
-                  ? "Клиент, статус PC Bridge и управление обновлениями"
-                  : canManageUpdates
-                    ? "Веб-клиент и управление версией сервера"
-                    : "Веб-клиент Lessgravity"
+                  ? `${t("sidebar.desktop")} v${clientVersionDisplay} · PC Bridge`
+                  : `${t("sidebar.web")} v${clientVersionDisplay}`
               }
               className={`w-full text-left rounded-xl border p-2 space-y-1 transition cursor-pointer ${
-                !versionsCompatible
-                  ? "border-amber-500/40 bg-[#11121b] hover:border-amber-400/60 hover:bg-[#151726]"
-                  : effectivePcOnline
-                    ? "border-cyan-500/30 bg-cyan-500/[0.08] hover:border-cyan-400/50 hover:bg-cyan-500/[0.12]"
-                    : "border-white/[0.07] bg-[#11121b] hover:border-violet-500/40 hover:bg-[#151726]"
+                isClientReadyToRelaunch
+                  ? "border-emerald-500/45 bg-emerald-500/[0.08] hover:border-emerald-400/65"
+                  : !versionsCompatible
+                    ? "border-amber-500/40 bg-[#11121b] hover:border-amber-400/60 hover:bg-[#151726]"
+                    : effectivePcOnline
+                      ? "border-cyan-500/30 bg-cyan-500/[0.08] hover:border-cyan-400/50 hover:bg-cyan-500/[0.12]"
+                      : "border-white/[0.07] bg-[#11121b] hover:border-violet-500/40 hover:bg-[#151726]"
               }`}
             >
-              <div className="flex items-center justify-between gap-1.5 text-[11px]">
-                <span className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-1.5 text-[11px] min-w-0">
+                <span className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
                   <Laptop
                     className={`w-3.5 h-3.5 shrink-0 ${
-                      !versionsCompatible
-                        ? "text-amber-400"
-                        : effectivePcOnline
-                          ? "text-cyan-400"
-                          : "text-violet-400"
+                      isClientReadyToRelaunch
+                        ? "text-emerald-400"
+                        : !versionsCompatible
+                          ? "text-amber-400"
+                          : effectivePcOnline
+                            ? "text-cyan-400"
+                            : "text-violet-400"
                     }`}
                   />
                   <span className="font-medium text-zinc-100 truncate">
-                    {isElectron ? "Клиент Desktop" : "Клиент Web"}
+                    {isElectron ? t("sidebar.desktop") : t("sidebar.web")}
                   </span>
                 </span>
-                <span className="flex items-center gap-1 shrink-0">
+                <span className="flex items-center gap-1 shrink-0 whitespace-nowrap">
                   <span
-                    className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold ${
-                      !versionsCompatible
-                        ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
-                        : hasMinorUpdate
-                          ? "bg-sky-500/15 text-sky-300 border border-sky-500/25"
-                          : "bg-violet-500/15 text-violet-300 border border-violet-500/25"
+                    className={`inline-flex items-center shrink-0 whitespace-nowrap leading-none px-1.5 py-0.5 rounded font-mono text-[9.5px] font-semibold ${
+                      isClientReadyToRelaunch
+                        ? "bg-emerald-500/20 text-emerald-200 border border-emerald-500/40"
+                        : !versionsCompatible
+                          ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                          : hasMinorUpdate
+                            ? "bg-sky-500/15 text-sky-300 border border-sky-500/25"
+                            : "bg-violet-500/15 text-violet-300 border border-violet-500/25"
                     }`}
                   >
                     v{clientVersionDisplay}
@@ -1716,7 +1836,7 @@ export function App() {
                           ? "Выключить PC Bridge"
                           : "Включить PC Bridge"
                       }
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-semibold cursor-pointer transition ${
+                      className={`shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded text-[9px] font-semibold cursor-pointer transition ${
                         pcBridgeState?.enabled
                           ? "bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-200 border border-cyan-500/30"
                           : "bg-zinc-700/60 hover:bg-zinc-600/70 text-zinc-300"
@@ -1735,10 +1855,10 @@ export function App() {
                 />
                 <span className="truncate">
                   {effectivePcOnline
-                    ? `ПК Bridge · ${pcBridgeState?.hostname || "Online"}`
+                    ? `PC Bridge · ${pcBridgeState?.hostname || "Online"}`
                     : isElectron
-                      ? pcBridgeState?.lastError || "ПК Bridge выключен"
-                      : "Веб-режим (браузер)"}
+                      ? pcBridgeState?.lastError || t("sidebar.bridgeOff")
+                      : t("sidebar.webMode")}
                 </span>
               </div>
             </div>
@@ -1774,20 +1894,21 @@ export function App() {
       {/* Main Persistent Views (stay mounted after first visit so tab switches never reset state!) */}
       <main className="flex-1 min-w-0 h-full overflow-hidden relative flex flex-col">
         {isClientReadyToRelaunch && clientUpdateProgress && (
-          <div className="shrink-0 px-4 py-2 bg-emerald-500/15 border-b border-emerald-500/30 flex items-center justify-between gap-3 text-xs text-emerald-100">
+          <div className="shrink-0 px-4 py-2.5 bg-emerald-500/15 border-b border-emerald-500/35 flex items-center justify-between gap-3 text-xs text-emerald-100">
             <div className="flex items-center gap-2 min-w-0">
-              <ArrowUpCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+              <ArrowUpCircle className="w-4 h-4 text-emerald-400 shrink-0 animate-bounce" />
               <span className="truncate">
-                <strong>Обновление v{formatTwoDigitVersion(clientUpdateProgress.version)} установлено.</strong>{" "}
-                Перезапустите Lessgravity, чтобы применить новую версию.
+                {t("app.updates.relaunchReady", {
+                  version: formatTwoDigitVersion(clientUpdateProgress.version),
+                })}
               </span>
             </div>
             <button
               type="button"
               onClick={() => window.lessgravityDesktop?.updaterRelaunch?.()}
-              className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-[11px] transition cursor-pointer shrink-0"
+              className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-[11px] transition cursor-pointer shrink-0 whitespace-nowrap"
             >
-              Перезапустить (v{formatTwoDigitVersion(clientUpdateProgress.version)})
+              {t("app.updates.relaunchBtn")} (v{formatTwoDigitVersion(clientUpdateProgress.version)})
             </button>
           </div>
         )}

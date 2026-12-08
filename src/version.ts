@@ -3,7 +3,7 @@
  * Compatibility between Desktop/Web client and Engine server is determined strictly
  * by the first digit (`MAJOR`). The second digit (`MINOR`) covers backwards-compatible updates.
  */
-export const CLIENT_VERSION = "2.16"
+export const CLIENT_VERSION = "2.17"
 
 export interface ParsedVersion {
   major: number

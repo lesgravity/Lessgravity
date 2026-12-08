@@ -1,4 +1,4 @@
-import { app, shell } from "electron"
+import { app, Notification, shell } from "electron"
 import { execFile, spawn } from "node:child_process"
 import {
   chmodSync,
@@ -16,8 +16,11 @@ import { promisify } from "node:util"
 
 const execFileAsync = promisify(execFile)
 
+export type AutoUpdatePolicy = "always" | "incompatible_only" | "manual"
+
 export interface ClientUpdaterConfig {
   clientAutoUpdateEnabled: boolean
+  clientAutoUpdatePolicy: AutoUpdatePolicy
   pinnedClientVersion: string
   lastCheckedAt: string | null
 }
@@ -185,8 +188,22 @@ export class DesktopUpdater {
   }
 
   private setProgress(next: Partial<ClientUpdateProgress>): void {
+    const prevStatus = this.progress.status
     this.progress = { ...this.progress, ...next }
     const snapshot = { ...this.progress }
+    if (snapshot.status === "ready_to_relaunch" && prevStatus !== "ready_to_relaunch") {
+      try {
+        if (Notification.isSupported()) {
+          const n = new Notification({
+            title: "Lessgravity обновлён",
+            body: `Новая версия v${snapshot.version} уже установлена. Перезапустите приложение, чтобы применить обновление.`,
+          })
+          n.show()
+        }
+      } catch {
+        // non-fatal
+      }
+    }
     for (const fn of Array.from(this.progressListeners)) {
       try {
         fn(snapshot)
@@ -204,20 +221,30 @@ export class DesktopUpdater {
     if (!existsSync(this.cfgPath)) {
       return {
         clientAutoUpdateEnabled: true,
+        clientAutoUpdatePolicy: "incompatible_only",
         pinnedClientVersion: "",
         lastCheckedAt: null,
       }
     }
     try {
       const parsed = JSON.parse(readFileSync(this.cfgPath, "utf8")) as Partial<ClientUpdaterConfig>
+      const rawPolicy = parsed.clientAutoUpdatePolicy
+      const policy: AutoUpdatePolicy =
+        rawPolicy === "always" || rawPolicy === "incompatible_only" || rawPolicy === "manual"
+          ? rawPolicy
+          : parsed.clientAutoUpdateEnabled === false
+            ? "manual"
+            : "incompatible_only"
       return {
-        clientAutoUpdateEnabled: parsed.clientAutoUpdateEnabled !== false,
+        clientAutoUpdateEnabled: policy !== "manual",
+        clientAutoUpdatePolicy: policy,
         pinnedClientVersion: String(parsed.pinnedClientVersion || ""),
         lastCheckedAt: parsed.lastCheckedAt || null,
       }
     } catch {
       return {
         clientAutoUpdateEnabled: true,
+        clientAutoUpdatePolicy: "incompatible_only",
         pinnedClientVersion: "",
         lastCheckedAt: null,
       }
@@ -225,12 +252,54 @@ export class DesktopUpdater {
   }
 
   saveConfig(patch: Partial<ClientUpdaterConfig>): ClientUpdaterConfig {
+    const cur = this.getConfig()
+    let policy = cur.clientAutoUpdatePolicy
+    if (
+      patch.clientAutoUpdatePolicy &&
+      ["always", "incompatible_only", "manual"].includes(patch.clientAutoUpdatePolicy)
+    ) {
+      policy = patch.clientAutoUpdatePolicy
+    } else if (typeof patch.clientAutoUpdateEnabled === "boolean") {
+      policy = patch.clientAutoUpdateEnabled
+        ? cur.clientAutoUpdatePolicy === "manual"
+          ? "incompatible_only"
+          : cur.clientAutoUpdatePolicy
+        : "manual"
+    }
     const next: ClientUpdaterConfig = {
-      ...this.getConfig(),
+      ...cur,
       ...patch,
+      clientAutoUpdatePolicy: policy,
+      clientAutoUpdateEnabled: policy !== "manual",
     }
     writeFileSync(this.cfgPath, JSON.stringify(next, null, 2), "utf8")
     return next
+  }
+
+  /**
+   * Background check for `clientAutoUpdatePolicy === "always"`: downloads & installs ANY newer release
+   * automatically (not only MAJOR mismatches) and triggers `ready_to_relaunch` + OS notification.
+   */
+  async checkAndAutoInstallIfAlways(): Promise<ClientUpdateResult | null> {
+    const cfg = this.getConfig()
+    if (cfg.clientAutoUpdatePolicy !== "always") return null
+    if (
+      this.activeDownload ||
+      ["checking", "downloading", "installing", "ready_to_relaunch"].includes(this.progress.status)
+    ) {
+      return null
+    }
+    try {
+      const releases = await this.listReleases()
+      const latest = releases[0]
+      if (!latest) return null
+      const cur = parseTwoDigit(this.getClientVersion())
+      const isNewer = latest.major > cur.major || (latest.major === cur.major && latest.minor > cur.minor)
+      if (!isNewer) return null
+      return await this.downloadAndOpenRelease(latest.version)
+    } catch {
+      return null
+    }
   }
 
   async listReleases(): Promise<DesktopReleaseInfo[]> {

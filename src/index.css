@@ -299,3 +299,201 @@
   color: #f4f4f5;
   font-size: 1.02em;
 }
+
+/* =====================================================================
+ * Multi-Theme Palette System (Tailwind v4 CSS-variable & surface tokens)
+ * ===================================================================== */
+
+:root[data-theme="midnight-ocean"] {
+  --color-violet-100: #e0f2fe;
+  --color-violet-200: #bae6fd;
+  --color-violet-300: #7dd3fc;
+  --color-violet-400: #38bdf8;
+  --color-violet-500: #0ea5e9;
+  --color-violet-600: #0284c7;
+  --color-violet-700: #0369a1;
+  --color-indigo-400: #60a5fa;
+  --color-indigo-500: #3b82f6;
+  --color-indigo-600: #2563eb;
+}
+:root[data-theme="midnight-ocean"] .bg-\[\#09090d\] { background-color: #050a14 !important; }
+:root[data-theme="midnight-ocean"] .bg-\[\#0b0c12\],
+:root[data-theme="midnight-ocean"] .bg-\[\#0c0d14\],
+:root[data-theme="midnight-ocean"] .bg-\[\#0a0b11\] { background-color: #08101e !important; }
+:root[data-theme="midnight-ocean"] .bg-\[\#090a10\] { background-color: #060d19 !important; }
+:root[data-theme="midnight-ocean"] .bg-\[\#0d0f17\],
+:root[data-theme="midnight-ocean"] .bg-\[\#0e1018\] { background-color: #0a1426 !important; }
+:root[data-theme="midnight-ocean"] .bg-\[\#11131d\],
+:root[data-theme="midnight-ocean"] .bg-\[\#11121b\],
+:root[data-theme="midnight-ocean"] .bg-\[\#12131e\] { background-color: #0e1a30 !important; }
+
+:root[data-theme="emerald-matrix"] {
+  --color-violet-100: #d1fae5;
+  --color-violet-200: #a7f3d0;
+  --color-violet-300: #6ee7b7;
+  --color-violet-400: #34d399;
+  --color-violet-500: #10b981;
+  --color-violet-600: #059669;
+  --color-violet-700: #047857;
+  --color-indigo-400: #2dd4bf;
+  --color-indigo-500: #14b8a6;
+  --color-indigo-600: #0d9488;
+}
+:root[data-theme="emerald-matrix"] .bg-\[\#09090d\] { background-color: #060e0b !important; }
+:root[data-theme="emerald-matrix"] .bg-\[\#0b0c12\],
+:root[data-theme="emerald-matrix"] .bg-\[\#0c0d14\],
+:root[data-theme="emerald-matrix"] .bg-\[\#0a0b11\] { background-color: #091511 !important; }
+:root[data-theme="emerald-matrix"] .bg-\[\#090a10\] { background-color: #07110d !important; }
+:root[data-theme="emerald-matrix"] .bg-\[\#0d0f17\],
+:root[data-theme="emerald-matrix"] .bg-\[\#0e1018\] { background-color: #0b1914 !important; }
+:root[data-theme="emerald-matrix"] .bg-\[\#11131d\],
+:root[data-theme="emerald-matrix"] .bg-\[\#11121b\],
+:root[data-theme="emerald-matrix"] .bg-\[\#12131e\] { background-color: #0f211b !important; }
+
+:root[data-theme="amber-forge"] {
+  --color-violet-100: #fef3c7;
+  --color-violet-200: #fde68a;
+  --color-violet-300: #fcd34d;
+  --color-violet-400: #fbbf24;
+  --color-violet-500: #f59e0b;
+  --color-violet-600: #d97706;
+  --color-violet-700: #b45309;
+  --color-indigo-400: #fb923c;
+  --color-indigo-500: #f97316;
+  --color-indigo-600: #ea580c;
+}
+:root[data-theme="amber-forge"] .bg-\[\#09090d\] { background-color: #0f0b07 !important; }
+:root[data-theme="amber-forge"] .bg-\[\#0b0c12\],
+:root[data-theme="amber-forge"] .bg-\[\#0c0d14\],
+:root[data-theme="amber-forge"] .bg-\[\#0a0b11\] { background-color: #16110b !important; }
+:root[data-theme="amber-forge"] .bg-\[\#090a10\] { background-color: #120d08 !important; }
+:root[data-theme="amber-forge"] .bg-\[\#0d0f17\],
+:root[data-theme="amber-forge"] .bg-\[\#0e1018\] { background-color: #19130d !important; }
+:root[data-theme="amber-forge"] .bg-\[\#11131d\],
+:root[data-theme="amber-forge"] .bg-\[\#11121b\],
+:root[data-theme="amber-forge"] .bg-\[\#12131e\] { background-color: #201810 !important; }
+
+:root[data-theme="crimson-noir"] {
+  --color-violet-100: #ffe4e6;
+  --color-violet-200: #fecdd3;
+  --color-violet-300: #fda4af;
+  --color-violet-400: #fb7185;
+  --color-violet-500: #f43f5e;
+  --color-violet-600: #e11d48;
+  --color-violet-700: #be123c;
+  --color-indigo-400: #e879f9;
+  --color-indigo-500: #d946ef;
+  --color-indigo-600: #c026d3;
+}
+:root[data-theme="crimson-noir"] .bg-\[\#09090d\] { background-color: #0f070a !important; }
+:root[data-theme="crimson-noir"] .bg-\[\#0b0c12\],
+:root[data-theme="crimson-noir"] .bg-\[\#0c0d14\],
+:root[data-theme="crimson-noir"] .bg-\[\#0a0b11\] { background-color: #160a0f !important; }
+:root[data-theme="crimson-noir"] .bg-\[\#090a10\] { background-color: #12080c !important; }
+:root[data-theme="crimson-noir"] .bg-\[\#0d0f17\],
+:root[data-theme="crimson-noir"] .bg-\[\#0e1018\] { background-color: #190c12 !important; }
+:root[data-theme="crimson-noir"] .bg-\[\#11131d\],
+:root[data-theme="crimson-noir"] .bg-\[\#11121b\],
+:root[data-theme="crimson-noir"] .bg-\[\#12131e\] { background-color: #211018 !important; }
+
+:root[data-theme="nord-frost"] {
+  --color-violet-100: #e2eef5;
+  --color-violet-200: #c5dfec;
+  --color-violet-300: #88c0d0;
+  --color-violet-400: #81a1c1;
+  --color-violet-500: #5e81ac;
+  --color-violet-600: #4c6f99;
+  --color-violet-700: #3b597d;
+  --color-indigo-400: #88c0d0;
+  --color-indigo-500: #5e81ac;
+  --color-indigo-600: #4c6f99;
+}
+:root[data-theme="nord-frost"] .bg-\[\#09090d\] { background-color: #141923 !important; }
+:root[data-theme="nord-frost"] .bg-\[\#0b0c12\],
+:root[data-theme="nord-frost"] .bg-\[\#0c0d14\],
+:root[data-theme="nord-frost"] .bg-\[\#0a0b11\] { background-color: #19202d !important; }
+:root[data-theme="nord-frost"] .bg-\[\#090a10\] { background-color: #161c27 !important; }
+:root[data-theme="nord-frost"] .bg-\[\#0d0f17\],
+:root[data-theme="nord-frost"] .bg-\[\#0e1018\] { background-color: #1c2433 !important; }
+:root[data-theme="nord-frost"] .bg-\[\#11131d\],
+:root[data-theme="nord-frost"] .bg-\[\#11121b\],
+:root[data-theme="nord-frost"] .bg-\[\#12131e\] { background-color: #222b3d !important; }
+
+:root[data-theme="daylight"] {
+  --color-violet-100: #ede9fe;
+  --color-violet-200: #5b21b6;
+  --color-violet-300: #6d28d9;
+  --color-violet-400: #7c3aed;
+  --color-violet-500: #7c3aed;
+  --color-violet-600: #6d28d9;
+  --color-violet-700: #5b21b6;
+  --color-indigo-400: #4f46e5;
+  --color-indigo-500: #4f46e5;
+  --color-indigo-600: #4338ca;
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-cyan-200: #155e75;
+  --color-cyan-300: #0e7490;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-sky-200: #075985;
+  --color-sky-300: #0369a1;
+}
+:root[data-theme="daylight"] * {
+  border-color: rgba(15, 23, 42, 0.11);
+}
+:root[data-theme="daylight"] body,
+:root[data-theme="daylight"] .bg-\[\#09090d\] { background-color: #f4f6fb !important; color: #0f172a !important; }
+:root[data-theme="daylight"] .bg-\[\#0b0c12\],
+:root[data-theme="daylight"] .bg-\[\#0c0d14\],
+:root[data-theme="daylight"] .bg-\[\#0a0b11\],
+:root[data-theme="daylight"] .bg-\[\#0a0c12\] { background-color: #eef1f7 !important; }
+:root[data-theme="daylight"] .bg-\[\#090a10\],
+:root[data-theme="daylight"] .bg-\[\#07080d\],
+:root[data-theme="daylight"] .bg-\[\#080910\] { background-color: #ffffff !important; }
+:root[data-theme="daylight"] .bg-\[\#0d0f17\],
+:root[data-theme="daylight"] .bg-\[\#0e1018\],
+:root[data-theme="daylight"] .bg-\[\#0c0d16\] { background-color: #f8fafc !important; }
+:root[data-theme="daylight"] .bg-\[\#11131d\],
+:root[data-theme="daylight"] .bg-\[\#11121b\],
+:root[data-theme="daylight"] .bg-\[\#12131e\],
+:root[data-theme="daylight"] .bg-\[\#131422\],
+:root[data-theme="daylight"] .bg-\[\#151726\] { background-color: #ffffff !important; }
+:root[data-theme="daylight"] .text-white { color: #0f172a !important; }
+:root[data-theme="daylight"] .bg-violet-600.text-white,
+:root[data-theme="daylight"] .bg-emerald-600.text-white,
+:root[data-theme="daylight"] .bg-cyan-600.text-white,
+:root[data-theme="daylight"] .from-violet-600.text-white { color: #ffffff !important; }
+:root[data-theme="daylight"] .text-zinc-100 { color: #0f172a !important; }
+:root[data-theme="daylight"] .text-zinc-200 { color: #1e293b !important; }
+:root[data-theme="daylight"] .text-zinc-300 { color: #334155 !important; }
+:root[data-theme="daylight"] .text-zinc-400 { color: #475569 !important; }
+:root[data-theme="daylight"] .text-zinc-500 { color: #64748b !important; }
+:root[data-theme="daylight"] .bg-zinc-800 { background-color: #e2e8f0 !important; }
+:root[data-theme="daylight"] .bg-zinc-700 { background-color: #cbd5e1 !important; }
+:root[data-theme="daylight"] .border-white\/\[0\.05\],
+:root[data-theme="daylight"] .border-white\/\[0\.06\],
+:root[data-theme="daylight"] .border-white\/\[0\.07\],
+:root[data-theme="daylight"] .border-white\/\[0\.08\],
+:root[data-theme="daylight"] .border-white\/\[0\.09\],
+:root[data-theme="daylight"] .border-white\/\[0\.1\],
+:root[data-theme="daylight"] .border-white\/\[0\.12\],
+:root[data-theme="daylight"] .border-white\/\[0\.14\] { border-color: rgba(15, 23, 42, 0.12) !important; }
+:root[data-theme="daylight"] .bg-white\/\[0\.02\],
+:root[data-theme="daylight"] .bg-white\/\[0\.03\],
+:root[data-theme="daylight"] .bg-white\/\[0\.04\],
+:root[data-theme="daylight"] .bg-white\/\[0\.05\],
+:root[data-theme="daylight"] .bg-white\/\[0\.06\],
+:root[data-theme="daylight"] .bg-white\/\[0\.07\],
+:root[data-theme="daylight"] .bg-white\/\[0\.08\] { background-color: rgba(15, 23, 42, 0.045) !important; }
+:root[data-theme="daylight"] .katex { color: #0f172a; }
+:root[data-theme="daylight"] ::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.18); }
+:root[data-theme="daylight"] ::-webkit-scrollbar-thumb:hover { background: rgba(15, 23, 42, 0.34); }
+
+/* Compact UI density mode */
+:root.lg-compact {
+  font-size: 14.5px;
+}
+

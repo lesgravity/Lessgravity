@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  ArrowUpCircle,
   ArrowUpDown,
   BookOpen,
   Clock,
@@ -25,6 +26,7 @@ import {
   Wand2,
 } from "lucide-react"
 import type { EngineApiClient } from "../api"
+import { useI18n } from "../i18n"
 import {
   deleteLocalPlugin,
   listLocalPlugins,
@@ -91,6 +93,7 @@ const RUNTIME_OPTIONS: Array<{
 ]
 
 export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsViewProps) {
+  const { t } = useI18n()
   const [subTab, setSubTab] = useState<PluginTab>("installed")
   const [serverPlugins, setServerPlugins] = useState<InstalledPlugin[]>([])
   const [legacyLocalPlugins, setLegacyLocalPlugins] = useState<InstalledPlugin[]>([])
@@ -98,6 +101,8 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [updatingAll, setUpdatingAll] = useState(false)
 
   // Local Claude scan state (Desktop App only)
   const [scanningClaude, setScanningClaude] = useState(false)
@@ -567,6 +572,90 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     return () => observer.disconnect()
   }, [subTab, ghHasMore, ghSearching, ghLoadingMore, ghError, handleLoadMoreGitHub])
 
+  async function handleCheckAllUpdates() {
+    setCheckingUpdates(true)
+    const tid = toast.loading("Проверка обновлений плагинов...")
+    try {
+      const res = await client.post<{ checked: number; updatesAvailable: number }>("/api/plugins/check-updates")
+      await loadPlugins()
+      toast.success(
+        res.updatesAvailable > 0
+          ? `Доступно обновлений плагинов: ${res.updatesAvailable}`
+          : `Все плагины актуальны (проверено: ${res.checked})`,
+        { id: tid }
+      )
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setCheckingUpdates(false)
+    }
+  }
+
+  async function handleUpdateAllPlugins() {
+    setUpdatingAll(true)
+    const tid = toast.loading("Обновление всех плагинов...")
+    try {
+      const res = await client.post<{ updatedCount: number; failedCount: number }>("/api/plugins/update-all", {
+        checkFirst: false,
+      })
+      await loadPlugins()
+      if (res.failedCount > 0) {
+        toast.warning(`Обновлено: ${res.updatedCount}, с ошибкой: ${res.failedCount}`, { id: tid })
+      } else {
+        toast.success(`Успешно обновлено плагинов: ${res.updatedCount}`, { id: tid })
+      }
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setUpdatingAll(false)
+    }
+  }
+
+  async function handleUpdateSinglePlugin(p: InstalledPlugin) {
+    setBusyId(p.id)
+    const tid = toast.loading(`Обновление «${p.name}»...`)
+    try {
+      const res = await client.post<{
+        ok: boolean
+        previousVersion: string
+        newVersion: string
+      }>(`/api/plugins/${p.id}/update`)
+      toast.success(`«${p.name}» обновлён: v${res.previousVersion} → v${res.newVersion}`, { id: tid })
+      await loadPlugins()
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function togglePluginAutoUpdate(p: InstalledPlugin) {
+    if (p.installScope === "local" || p.canEdit === false) return
+    const next = p.autoUpdate === false
+    setBusyId(p.id)
+    try {
+      await client.patch(`/api/plugins/${p.id}`, { autoUpdate: next })
+      setServerPlugins((prev) =>
+        prev.map((x) => (x.id === p.id ? { ...x, autoUpdate: next } : x))
+      )
+      toast.success(
+        next ? `Автообновление «${p.name}» включено` : `Автообновление «${p.name}» выключено`
+      )
+    } catch (err) {
+      toast.error(err, "Не удалось изменить автообновление")
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const updatableCount = useMemo(
+    () =>
+      plugins.filter(
+        (p) => p.installScope !== "local" && p.canEdit !== false && Boolean(p.updateMeta?.updateAvailable)
+      ).length,
+    [plugins]
+  )
+
   const activeSkillsCount = useMemo(
     () =>
       plugins
@@ -585,7 +674,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-base font-bold text-white tracking-tight truncate">Плагины и скиллы</h1>
+              <h1 className="text-base font-bold text-white tracking-tight truncate">{t("plugins.title")}</h1>
               <span className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-500/30 text-[10px] font-medium text-violet-200 shrink-0">
                 Lessgravity + Claude Code
               </span>
@@ -636,6 +725,33 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
               <User className="w-3.5 h-3.5" />
               <span>Для себя · 24/7</span>
             </span>
+          )}
+          <button
+            type="button"
+            disabled={checkingUpdates}
+            onClick={handleCheckAllUpdates}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
+            title="Проверить обновления всех GitHub-плагинов"
+          >
+            <ArrowUpCircle className={`w-3.5 h-3.5 text-sky-300 ${checkingUpdates ? "animate-pulse" : ""}`} />
+            <span className="hidden sm:inline">{t("plugins.checkUpdates")}</span>
+          </button>
+          {updatableCount > 0 && (
+            <button
+              type="button"
+              disabled={updatingAll}
+              onClick={handleUpdateAllPlugins}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+            >
+              {updatingAll ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {t("plugins.updateAll")} ({updatableCount})
+              </span>
+            </button>
           )}
           <button
             type="button"
@@ -741,6 +857,11 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300">
                               v{p.version}
                             </span>
+                            {p.updateMeta?.updateAvailable && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-500/35 text-sky-200 font-semibold">
+                                ↑ v{p.updateMeta.latestVersion || "new"}
+                              </span>
+                            )}
                             <span
                               className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-medium border ${
                                 isLegacyLocal
@@ -896,6 +1017,48 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                             <Settings2 className="w-3.5 h-3.5 text-violet-300" />
                             <span>Настройки</span>
                           </button>
+                          {!isLegacyLocal &&
+                            canEdit &&
+                            (p.source === "github" || p.sourceUrl?.includes("github.com")) && (
+                              <>
+                                {p.updateMeta?.updateAvailable && (
+                                  <button
+                                    type="button"
+                                    disabled={busyId === p.id}
+                                    onClick={() => handleUpdateSinglePlugin(p)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white cursor-pointer transition disabled:opacity-50"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    <span>{t("plugins.updateBtn")}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busyId === p.id}
+                                  onClick={() => togglePluginAutoUpdate(p)}
+                                  title={
+                                    p.autoUpdate === false
+                                      ? "Автообновление плагина выключено (нажмите, чтобы включить)"
+                                      : p.effectiveAutoUpdate === false
+                                        ? "Автообновление отключено глобальной настройкой"
+                                        : "Автообновление плагина включено (нажмите, чтобы выключить)"
+                                  }
+                                  className={`px-2 py-1 rounded-lg text-[10.5px] font-medium border cursor-pointer transition ${
+                                    p.autoUpdate === false
+                                      ? "bg-zinc-800/80 border-white/[0.08] text-zinc-500"
+                                      : p.effectiveAutoUpdate === false
+                                        ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
+                                        : "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                                  }`}
+                                >
+                                  {p.autoUpdate === false
+                                    ? "Авто: ВЫКЛ"
+                                    : p.effectiveAutoUpdate === false
+                                      ? "Авто: пауза"
+                                      : "Авто: ВКЛ"}
+                                </button>
+                              </>
+                            )}
                           {isLegacyLocal && (
                             <button
                               type="button"
