@@ -158,6 +158,7 @@ function formatMb(bytes: number): string {
 export class DesktopUpdater {
   private readonly cfgPath: string
   private readonly progressListeners = new Set<(p: ClientUpdateProgress) => void>()
+  private cachedReleasesEtag: { etag: string; releases: DesktopReleaseInfo[] } | null = null
   private progress: ClientUpdateProgress = {
     status: "idle",
     version: "",
@@ -302,46 +303,164 @@ export class DesktopUpdater {
     }
   }
 
-  async listReleases(): Promise<DesktopReleaseInfo[]> {
-    const res = await fetch(`https://api.github.com/repos/${DESKTOP_REPO}/releases?per_page=20`, {
+  private async listReleasesViaAtom(): Promise<DesktopReleaseInfo[]> {
+    const res = await fetch(`https://github.com/${DESKTOP_REPO}/releases.atom`, {
       headers: {
-        Accept: "application/vnd.github+json",
+        Accept: "application/atom+xml, application/xml, text/xml",
         "User-Agent": `Lessgravity-Desktop/${this.getClientVersion()}`,
       },
       signal: AbortSignal.timeout(15_000),
     })
     if (!res.ok) {
-      throw new Error(`GitHub Releases API вернул HTTP ${res.status}`)
+      throw new Error(`GitHub Atom feed вернул HTTP ${res.status}`)
     }
-    const items = (await res.json()) as Array<{
-      tag_name?: string
-      html_url?: string
-      published_at?: string
-      draft?: boolean
-      prerelease?: boolean
-      body?: string
-      assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>
-    }>
-
+    const xml = await res.text()
     const out: DesktopReleaseInfo[] = []
-    for (const r of items) {
-      if (r.draft || r.prerelease || !r.tag_name) continue
-      const p = parseTwoDigit(r.tag_name)
-      if (p.major <= 0) continue
+    const seen = new Set<string>()
+    const entryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi
+    let m: RegExpExecArray | null
+    while ((m = entryRe.exec(xml)) !== null) {
+      const block = m[1]
+      const tagMatch = /href=["'][^"']*\/releases\/tag\/([^"'?#\s]+)["']/i.exec(block)
+      if (!tagMatch?.[1]) continue
+      let tag = tagMatch[1]
+      try {
+        tag = decodeURIComponent(tag)
+      } catch {
+        // keep raw
+      }
+      if (/(?:alpha|beta|rc|dev|nightly|canary|pre)/i.test(tag)) continue
+      const p = parseTwoDigit(tag)
+      if (p.major <= 0 || seen.has(p.display)) continue
+      seen.add(p.display)
+      const updatedMatch = /<updated>([^<]+)<\/updated>/i.exec(block)
       out.push({
-        tag: r.tag_name,
+        tag,
         version: p.display,
         major: p.major,
         minor: p.minor,
-        publishedAt: r.published_at || "",
-        url: r.html_url || `https://github.com/${DESKTOP_REPO}/releases/tag/${r.tag_name}`,
-        notes: (r.body || "").slice(0, 1200),
-        platformAsset: pickPlatformAsset(r.assets || []),
-        macZipAsset: pickMacZipAsset(r.assets || []),
+        publishedAt: updatedMatch?.[1]?.trim() || "",
+        url: `https://github.com/${DESKTOP_REPO}/releases/tag/${encodeURIComponent(tag)}`,
+        notes: "",
+        platformAsset: null,
+        macZipAsset: null,
       })
     }
-    this.saveConfig({ lastCheckedAt: new Date().toISOString() })
+    if (out.length === 0) {
+      throw new Error("GitHub Atom feed не содержит релизов")
+    }
     return out.sort((a, b) => (b.major - a.major) || (b.minor - a.minor))
+  }
+
+  private async fetchExpandedAssetsForTag(
+    tag: string
+  ): Promise<Array<{ name: string; browser_download_url: string; size: number }>> {
+    try {
+      const res = await fetch(
+        `https://github.com/${DESKTOP_REPO}/releases/expanded_assets/${encodeURIComponent(tag)}`,
+        {
+          headers: { "User-Agent": `Lessgravity-Desktop/${this.getClientVersion()}` },
+          signal: AbortSignal.timeout(12_000),
+        }
+      )
+      if (!res.ok) return []
+      const html = await res.text()
+      const assets: Array<{ name: string; browser_download_url: string; size: number }> = []
+      const seen = new Set<string>()
+      const re = new RegExp(`/${DESKTOP_REPO.replace("/", "\\/")}/releases/download/[^"'<>\\s]+`, "gi")
+      let m: RegExpExecArray | null
+      while ((m = re.exec(html)) !== null) {
+        const pathPart = m[0]
+        if (seen.has(pathPart)) continue
+        seen.add(pathPart)
+        const nameRaw = pathPart.split("/").pop() || ""
+        let name = nameRaw
+        try {
+          name = decodeURIComponent(nameRaw)
+        } catch {
+          // keep raw
+        }
+        if (!name) continue
+        assets.push({
+          name,
+          browser_download_url: `https://github.com${pathPart}`,
+          size: 0,
+        })
+      }
+      return assets
+    } catch {
+      return []
+    }
+  }
+
+  async listReleases(): Promise<DesktopReleaseInfo[]> {
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.github+json",
+      "User-Agent": `Lessgravity-Desktop/${this.getClientVersion()}`,
+    }
+    if (this.cachedReleasesEtag?.etag) {
+      headers["If-None-Match"] = this.cachedReleasesEtag.etag
+    }
+
+    let apiErr: Error | null = null
+    try {
+      const res = await fetch(`https://api.github.com/repos/${DESKTOP_REPO}/releases?per_page=20`, {
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (res.status === 304 && this.cachedReleasesEtag) {
+        this.saveConfig({ lastCheckedAt: new Date().toISOString() })
+        return this.cachedReleasesEtag.releases
+      }
+      if (!res.ok) {
+        throw new Error(`GitHub Releases API вернул HTTP ${res.status}`)
+      }
+      const items = (await res.json()) as Array<{
+        tag_name?: string
+        html_url?: string
+        published_at?: string
+        draft?: boolean
+        prerelease?: boolean
+        body?: string
+        assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>
+      }>
+
+      const out: DesktopReleaseInfo[] = []
+      for (const r of items) {
+        if (r.draft || r.prerelease || !r.tag_name) continue
+        const p = parseTwoDigit(r.tag_name)
+        if (p.major <= 0) continue
+        out.push({
+          tag: r.tag_name,
+          version: p.display,
+          major: p.major,
+          minor: p.minor,
+          publishedAt: r.published_at || "",
+          url: r.html_url || `https://github.com/${DESKTOP_REPO}/releases/tag/${r.tag_name}`,
+          notes: (r.body || "").slice(0, 1200),
+          platformAsset: pickPlatformAsset(r.assets || []),
+          macZipAsset: pickMacZipAsset(r.assets || []),
+        })
+      }
+      const sorted = out.sort((a, b) => (b.major - a.major) || (b.minor - a.minor))
+      const newEtag = res.headers.get("etag")
+      if (newEtag) {
+        this.cachedReleasesEtag = { etag: newEtag, releases: sorted }
+      }
+      this.saveConfig({ lastCheckedAt: new Date().toISOString() })
+      return sorted
+    } catch (err) {
+      apiErr = err instanceof Error ? err : new Error(String(err))
+    }
+
+    // Fallback: GitHub public Atom feed (immune to api.github.com 60/hr unauthenticated rate limit!)
+    try {
+      const atomReleases = await this.listReleasesViaAtom()
+      this.saveConfig({ lastCheckedAt: new Date().toISOString() })
+      return atomReleases
+    } catch {
+      throw apiErr
+    }
   }
 
   cancelActiveDownload(): boolean {
@@ -579,6 +698,15 @@ export class DesktopUpdater {
             ok: true,
             version: cleanTarget || this.getClientVersion(),
             releaseUrl: fallbackUrl,
+          }
+        }
+
+        // When release metadata came from the rate-limit-free Atom feed, hydrate downloadable assets via expanded_assets
+        if (!chosen.platformAsset && !chosen.macZipAsset) {
+          const expanded = await this.fetchExpandedAssetsForTag(chosen.tag)
+          if (expanded.length > 0) {
+            chosen.platformAsset = pickPlatformAsset(expanded)
+            chosen.macZipAsset = pickMacZipAsset(expanded)
           }
         }
 
