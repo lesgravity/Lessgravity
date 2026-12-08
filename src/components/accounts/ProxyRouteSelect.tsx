@@ -1,8 +1,13 @@
 import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy } from "../../types"
 
-export function accountToProxyRouteValue(acc: Pick<SanitizedAccount, "proxyMode" | "proxyId">): string {
+export function accountToProxyRouteValue(
+  acc: Pick<SanitizedAccount, "proxyMode" | "proxyId" | "stickyCountry" | "stickyCountryLocked">
+): string {
   if (acc.proxyMode === "pool" && acc.proxyId) return `pool:${acc.proxyId}`
   if (acc.proxyMode === "specific" && acc.proxyId) return acc.proxyId
+  if (acc.proxyMode === "auto" && acc.stickyCountryLocked && acc.stickyCountry) {
+    return `country:${acc.stickyCountry.toUpperCase()}`
+  }
   return acc.proxyMode || "auto"
 }
 

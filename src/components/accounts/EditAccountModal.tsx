@@ -53,7 +53,7 @@ export function EditAccountModal({
   async function handleSave() {
     setSaving(true)
     try {
-      const { proxyMode, proxyId } = parseProxyRouteValue(proxyVal)
+      const { proxyMode, proxyId, proxyCountry } = parseProxyRouteValue(proxyVal)
 
       const credentials: Record<string, string> = {}
       if (apiKey.trim()) credentials.apiKey = apiKey.trim()
@@ -73,6 +73,20 @@ export function EditAccountModal({
         weight: Math.max(1, Math.min(1000, Number(weight) || 100)),
         proxyMode,
         proxyId,
+        quota: {
+          ...account.quota,
+          ...(proxyCountry !== undefined
+            ? {
+                stickyCountry: proxyCountry,
+                stickyCountryLocked: Boolean(proxyCountry),
+                ...(account.stickyCountry && account.stickyCountry !== proxyCountry
+                  ? { stickyProxyId: null, stickyProxyName: null }
+                  : {}),
+              }
+            : {
+                stickyCountryLocked: false,
+              }),
+        },
         ...(resetSticky ? { resetStickyProxy: true } : {}),
         ...(isAdmin ? { isShared } : {}),
         ...(Object.keys(credentials).length > 0 ? { credentials } : {}),

@@ -450,6 +450,7 @@ export interface SanitizedAccount {
   stickyProxyId?: string | null
   stickyProxyName?: string | null
   stickyCountry?: string | null
+  stickyCountryLocked?: boolean
   proxyMode: "auto" | "direct" | "specific" | "pool"
   proxyId: string | null
   models: string[]

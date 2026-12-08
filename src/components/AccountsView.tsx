@@ -223,17 +223,20 @@ export function AccountsView({
       await client.patch(`/api/accounts/${acc.id}`, {
         proxyMode,
         proxyId,
-        ...(proxyCountry !== undefined
-          ? {
-              quota: {
-                ...acc.quota,
+        quota: {
+          ...acc.quota,
+          ...(proxyCountry !== undefined
+            ? {
                 stickyCountry: proxyCountry,
+                stickyCountryLocked: Boolean(proxyCountry),
                 ...(acc.stickyCountry && acc.stickyCountry !== proxyCountry
                   ? { stickyProxyId: null, stickyProxyName: null }
                   : {}),
-              },
-            }
-          : {}),
+              }
+            : {
+                stickyCountryLocked: false,
+              }),
+        },
       })
       await load()
       toast.success(`Маршрут прокси для «${acc.label}» обновлён`)
