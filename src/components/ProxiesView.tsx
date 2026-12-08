@@ -31,9 +31,29 @@ interface SingboxInfo {
 interface SubscriptionInfo {
   id: string
   name: string
+  autoUpdateMinutes?: number
+  enabled?: boolean
   lastSyncedAt: string | null
   nodeCount: number
   lastError: string
+}
+
+const SUB_AUTO_UPDATE_OPTIONS = [
+  { value: 15, label: "Авто: 15 мин" },
+  { value: 30, label: "Авто: 30 мин" },
+  { value: 60, label: "Авто: 1 ч" },
+  { value: 360, label: "Авто: 6 ч" },
+  { value: 0, label: "Автообн.: выкл" },
+] as const
+
+function formatRelativeSync(iso: string | null): string {
+  if (!iso) return "не синхронизировалась"
+  const diffMin = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60_000))
+  if (diffMin < 1) return "обн. только что"
+  if (diffMin < 60) return `обн. ${diffMin} мин назад`
+  const diffH = Math.floor(diffMin / 60)
+  if (diffH < 24) return `обн. ${diffH} ч назад`
+  return `обн. ${Math.floor(diffH / 24)} д назад`
 }
 
 export function ProxiesView({
@@ -50,6 +70,8 @@ export function ProxiesView({
   const [bulkUris, setBulkUris] = useState("")
   const [subName, setSubName] = useState("")
   const [subUrl, setSubUrl] = useState("")
+  const [subInterval, setSubInterval] = useState<number>(30)
+  const [syncingSubId, setSyncingSubId] = useState<string | null>(null)
   const [probingId, setProbingId] = useState<string | null>(null)
   const [sweeping, setSweeping] = useState(false)
   const [dohHost, setDohHost] = useState("cloudcode-pa.googleapis.com")
@@ -133,6 +155,7 @@ export function ProxiesView({
       const res = await client.post<{ importedCount: number; error?: string }>("/api/proxy-subscriptions", {
         name: subName.trim() || "VLESS/SS Subscription",
         url: subUrl.trim(),
+        autoUpdateMinutes: subInterval,
       })
       setSubName("")
       setSubUrl("")
@@ -311,60 +334,129 @@ export function ProxiesView({
                   className="col-span-2 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100"
                 />
               </div>
-              <button
-                type="button"
-                disabled={!subUrl.trim()}
-                onClick={handleAddSubscription}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-500/35 text-xs font-medium text-cyan-200 cursor-pointer"
-              >
-                <Link2 className="w-3.5 h-3.5" /> Подключить подписку
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!subUrl.trim()}
+                  onClick={handleAddSubscription}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-500/35 text-xs font-medium text-cyan-200 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" /> Подключить подписку
+                </button>
+                <select
+                  value={subInterval}
+                  onChange={(e) => setSubInterval(Number(e.target.value))}
+                  aria-label="Интервал автообновления подписки"
+                  className="rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-300"
+                >
+                  {SUB_AUTO_UPDATE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               {subscriptions.length > 0 && (
-                <div className="space-y-1.5 pt-2 border-t border-white/[0.06] max-h-44 overflow-y-auto pr-1">
-                  {subscriptions.map((s) => (
-                    <div
-                      key={s.id}
-                      className="flex items-center justify-between text-xs bg-[#0b0c12] rounded-lg px-3 py-2"
-                    >
-                      <div>
-                        <span className="font-medium text-zinc-200">{s.name}</span>
-                        <span className="ml-2 text-zinc-500">{s.nodeCount} нод</span>
+                <div className="space-y-1.5 pt-2 border-t border-white/[0.06] max-h-52 overflow-y-auto pr-1">
+                  {subscriptions.map((s) => {
+                    const currentInterval = typeof s.autoUpdateMinutes === "number" ? s.autoUpdateMinutes : 30
+                    const hasCustomOption = !SUB_AUTO_UPDATE_OPTIONS.some((o) => o.value === currentInterval)
+                    const isSyncing = syncingSubId === s.id
+                    return (
+                      <div
+                        key={s.id}
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#0b0c12] rounded-lg px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-zinc-200 truncate">{s.name}</span>
+                            <span className="text-zinc-500 shrink-0">{s.nodeCount} нод</span>
+                            <span className="text-[11px] text-zinc-500 shrink-0">· {formatRelativeSync(s.lastSyncedAt)}</span>
+                          </div>
+                          {s.lastError && (
+                            <div className="text-[11px] text-rose-400/90 truncate mt-0.5" title={s.lastError}>
+                              Ошибка: {s.lastError}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <select
+                            value={currentInterval}
+                            onChange={async (e) => {
+                              const nextMinutes = Number(e.target.value)
+                              try {
+                                await client.patch(`/api/proxy-subscriptions/${s.id}`, {
+                                  autoUpdateMinutes: nextMinutes,
+                                })
+                                toast.success(
+                                  nextMinutes > 0
+                                    ? `Автообновление «${s.name}»: каждые ${nextMinutes} мин`
+                                    : `Автообновление «${s.name}» выключено`
+                                )
+                                await load()
+                              } catch (err) {
+                                toast.error(err, "Не удалось обновить интервал")
+                              }
+                            }}
+                            title="Интервал автообновления подписки"
+                            className="rounded-md bg-[#12141e] border border-white/[0.08] px-2 py-1 text-[11px] text-zinc-300"
+                          >
+                            {hasCustomOption && <option value={currentInterval}>Авто: {currentInterval} мин</option>}
+                            {SUB_AUTO_UPDATE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={isSyncing}
+                            title="Обновить подписку сейчас"
+                            onClick={async () => {
+                              setSyncingSubId(s.id)
+                              try {
+                                const res = await client.post<{ importedCount?: number; error?: string }>(
+                                  `/api/proxy-subscriptions/${s.id}/sync`
+                                )
+                                if (res?.error) {
+                                  toast.error(res.error)
+                                } else {
+                                  toast.success(
+                                    `Подписка «${s.name}» обновлена (${res?.importedCount ?? s.nodeCount} нод)`
+                                  )
+                                }
+                                await load()
+                              } catch (err) {
+                                toast.error(err, "Ошибка синхронизации подписки")
+                              } finally {
+                                setSyncingSubId(null)
+                              }
+                            }}
+                            className="p-1 text-zinc-400 hover:text-cyan-300 disabled:opacity-50 cursor-pointer"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin text-cyan-300" : ""}`} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Удалить подписку"
+                            onClick={async () => {
+                              try {
+                                await client.del(`/api/proxy-subscriptions/${s.id}`)
+                                toast.success("Подписка удалена")
+                                await load()
+                              } catch (err) {
+                                toast.error(err, "Не удалось удалить подписку")
+                              }
+                            }}
+                            className="p-1 text-zinc-400 hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await client.post(`/api/proxy-subscriptions/${s.id}/sync`)
-                              toast.success(`Подписка «${s.name}» обновлена`)
-                              await load()
-                            } catch (err) {
-                              toast.error(err, "Ошибка синхронизации подписки")
-                            }
-                          }}
-                          className="p-1 text-zinc-400 hover:text-cyan-300 cursor-pointer"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await client.del(`/api/proxy-subscriptions/${s.id}`)
-                              toast.success("Подписка удалена")
-                              await load()
-                            } catch (err) {
-                              toast.error(err, "Не удалось удалить подписку")
-                            }
-                          }}
-                          className="p-1 text-zinc-400 hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </div>
