@@ -16,6 +16,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react"
 import {
   formatAmountInDisplayCurrency,
@@ -220,9 +221,12 @@ export function AccountsView({
   async function handleBindProxy(acc: SanitizedAccount, val: string) {
     try {
       const { proxyMode, proxyId, proxyCountry } = parseProxyRouteValue(val)
+      const clearingCountryLock = Boolean(acc.stickyCountryLocked && proxyCountry === undefined)
+      const shouldResetSticky = clearingCountryLock || proxyMode === "pool" || proxyMode === "direct"
       await client.patch(`/api/accounts/${acc.id}`, {
         proxyMode,
         proxyId,
+        ...(shouldResetSticky ? { resetStickyProxy: true } : {}),
         quota: {
           ...acc.quota,
           ...(proxyCountry !== undefined
@@ -230,18 +234,46 @@ export function AccountsView({
                 stickyCountry: proxyCountry,
                 stickyCountryLocked: Boolean(proxyCountry),
                 ...(acc.stickyCountry && acc.stickyCountry !== proxyCountry
-                  ? { stickyProxyId: null, stickyProxyName: null }
+                  ? { stickyProxyId: null, stickyProxyName: null, stickyExitIp: null }
                   : {}),
               }
-            : {
-                stickyCountryLocked: false,
-              }),
+            : shouldResetSticky
+              ? {
+                  stickyProxyId: null,
+                  stickyProxyName: null,
+                  stickyExitIp: null,
+                  stickyCountry: null,
+                  stickyCountryLocked: false,
+                }
+              : {
+                  stickyCountryLocked: false,
+                }),
         },
       })
       await load()
       toast.success(`Маршрут прокси для «${acc.label}» обновлён`)
     } catch (err) {
       toast.error(err, "Не удалось изменить прокси аккаунта")
+    }
+  }
+
+  async function handleResetSticky(acc: SanitizedAccount) {
+    try {
+      await client.patch(`/api/accounts/${acc.id}`, {
+        resetStickyProxy: true,
+        quota: {
+          ...acc.quota,
+          stickyProxyId: null,
+          stickyProxyName: null,
+          stickyExitIp: null,
+          stickyCountry: null,
+          stickyCountryLocked: false,
+        },
+      })
+      await load()
+      toast.success(`Прикрепление прокси и страны для «${acc.label}» сброшено`)
+    } catch (err) {
+      toast.error(err, "Не удалось сбросить прикрепление прокси")
     }
   }
 
@@ -734,10 +766,20 @@ export function AccountsView({
                           onChange={(val) => handleBindProxy(acc, val)}
                           className="w-full max-w-[175px] rounded-lg bg-[#0b0c12] border border-white/[0.08] px-2 py-1 text-[11px] text-zinc-200 focus:outline-none"
                         />
-                        {acc.proxyMode !== "direct" && acc.stickyProxyName && (
-                          <div className="text-[10px] text-cyan-300/80 truncate mt-0.5">
-                            {acc.stickyProxyName}
-                            {acc.stickyCountry ? ` (${acc.stickyCountry})` : ""}
+                        {acc.proxyMode !== "direct" && (acc.stickyProxyName || acc.stickyCountry) && (
+                          <div className="flex items-center gap-1 text-[10px] text-cyan-300/80 mt-0.5 min-w-0">
+                            <span className="truncate">
+                              {acc.stickyProxyName || `Страна: ${acc.stickyCountry}`}
+                              {acc.stickyProxyName && acc.stickyCountry ? ` (${acc.stickyCountry})` : ""}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleResetSticky(acc)}
+                              className="p-0.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white shrink-0 cursor-pointer"
+                              title="Сбросить прикрепление прокси и страны"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
                           </div>
                         )}
                       </td>
@@ -957,13 +999,32 @@ export function AccountsView({
                           </div>
                         )}
 
-                        {acc.proxyMode !== "direct" && acc.stickyProxyName && (
-                          <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-cyan-500/20 bg-cyan-500/[0.06] px-2.5 py-1 text-[10px] text-cyan-200/90">
-                            <Globe className="w-3 h-3 text-cyan-400 shrink-0" />
-                            <span className="truncate" title={`Закреплённый прокси (sticky IP): ${acc.stickyProxyName}`}>
-                              Закреплён: <strong className="text-white font-medium">{acc.stickyProxyName}</strong>
-                              {acc.stickyCountry ? ` (${acc.stickyCountry})` : ""}
-                            </span>
+                        {acc.proxyMode !== "direct" && (acc.stickyProxyName || acc.stickyCountry) && (
+                          <div className="mt-2 flex items-center justify-between gap-1.5 rounded-lg border border-cyan-500/20 bg-cyan-500/[0.06] px-2.5 py-1 text-[10px] text-cyan-200/90">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <Globe className="w-3 h-3 text-cyan-400 shrink-0" />
+                              <span
+                                className="truncate"
+                                title={`Закреплённый маршрут (sticky IP): ${acc.stickyProxyName || acc.stickyCountry}`}
+                              >
+                                Закреплён:{" "}
+                                <strong className="text-white font-medium">
+                                  {acc.stickyProxyName || `Страна ${acc.stickyCountry}`}
+                                </strong>
+                                {acc.stickyProxyName && acc.stickyCountry ? ` (${acc.stickyCountry})` : ""}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleResetSticky(acc)
+                              }}
+                              className="p-0.5 rounded hover:bg-white/10 text-cyan-300/80 hover:text-white shrink-0 cursor-pointer"
+                              title="Сбросить прикрепление прокси и страны"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
                           </div>
                         )}
 

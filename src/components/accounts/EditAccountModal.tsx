@@ -80,12 +80,20 @@ export function EditAccountModal({
                 stickyCountry: proxyCountry,
                 stickyCountryLocked: Boolean(proxyCountry),
                 ...(account.stickyCountry && account.stickyCountry !== proxyCountry
-                  ? { stickyProxyId: null, stickyProxyName: null }
+                  ? { stickyProxyId: null, stickyProxyName: null, stickyExitIp: null }
                   : {}),
               }
-            : {
-                stickyCountryLocked: false,
-              }),
+            : resetSticky
+              ? {
+                  stickyProxyId: null,
+                  stickyProxyName: null,
+                  stickyExitIp: null,
+                  stickyCountry: null,
+                  stickyCountryLocked: false,
+                }
+              : {
+                  stickyCountryLocked: false,
+                }),
         },
         ...(resetSticky ? { resetStickyProxy: true } : {}),
         ...(isAdmin ? { isShared } : {}),
