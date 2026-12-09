@@ -21,8 +21,18 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   },
   importerScanAiApps: () => ipcRenderer.invoke("importer:scan"),
   importerReadSessions: (
-    targets: Array<{ externalKey: string; sourceApp: string; filePath: string; projectRootPath?: string }>
+    targets: Array<{
+      externalKey: string
+      sourceApp: string
+      filePath: string
+      projectRootPath?: string
+      sourceWorkspaceDir?: string
+    }>
   ) => ipcRenderer.invoke("importer:read-sessions", targets),
+  sandboxPrepareDrag: (payload: { cacheKey: string; url: string; authToken: string; fileName: string }) =>
+    ipcRenderer.invoke("sandbox:prepare-drag", payload),
+  sandboxStartNativeDrag: (payload: { cacheKey: string }): boolean =>
+    Boolean(ipcRenderer.sendSync("sandbox:start-drag", payload)),
   pluginsScanClaudeLocal: () => ipcRenderer.invoke("plugins:scan-claude-local"),
   pluginsReadFolder: (folderPath: string) => ipcRenderer.invoke("plugins:read-folder", folderPath),
   pluginsReadLocalStore: () => ipcRenderer.invoke("plugins:read-local-store"),

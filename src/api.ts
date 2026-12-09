@@ -74,6 +74,30 @@ export class EngineApiClient {
     return this.request<T>(path, { method: "DELETE" })
   }
 
+  buildUrl(path: string): string {
+    return this.normalizeUrl(path)
+  }
+
+  async getBlob(path: string): Promise<{ blob: Blob; contentType: string }> {
+    const res = await fetch(this.normalizeUrl(path), {
+      method: "GET",
+      headers: { Authorization: `Bearer ${this.apiKey}` },
+    })
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = (await res.json()) as { error?: { message?: string }; message?: string }
+        if (j?.error?.message || j?.message) msg = j.error?.message || j.message || msg
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    const contentType = res.headers.get("content-type") || "application/octet-stream"
+    const blob = await res.blob()
+    return { blob, contentType }
+  }
+
   private ensureEventsSocket(): void {
     if (this.eventsWs || this.eventListeners.size === 0) return
     const wsBase = this.baseUrl.replace(/\/+$/, "").replace(/^http/, "ws")

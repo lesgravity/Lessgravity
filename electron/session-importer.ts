@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { createRequire } from "node:module"
 import os from "node:os"
-import { basename, join, relative, resolve } from "node:path"
+import { basename, dirname, join, relative, resolve } from "node:path"
 
 interface SqliteStatementLike {
   all: (...params: unknown[]) => Array<Record<string, unknown>>
@@ -64,6 +64,8 @@ export interface DiscoveredExternalSession {
   title: string
   projectName: string
   projectRootPath: string
+  /** Original ephemeral/app-internal workspace folder (e.g. ~/.zcode/workspace/draft-*) whose files should be copied into Lessgravity AppData rather than linked as a project. */
+  sourceWorkspaceDir?: string
   model: string
   messageCount: number
   createdAt: string
@@ -86,6 +88,8 @@ export interface ExternalSessionImportItem {
   title: string
   projectName?: string
   projectRootPath?: string
+  migratedAppDataDir?: string
+  importedFiles?: Array<{ path: string; encoding: "base64"; data: string }>
   model?: string
   createdAt?: string
   updatedAt?: string
@@ -118,6 +122,136 @@ const APP_LABELS: Record<ExternalAiAppId, string> = {
   gemini_cli: "Gemini CLI",
   copilot_vscode: "GitHub Copilot (VS Code)",
   zcode: "ZCode",
+}
+
+/**
+ * Detects app-internal / ephemeral / scratch workspace directories (e.g. `~/.zcode/workspace/draft-*`,
+ * `~/.zcode/workspace/default`, Antigravity scratch, Claude/Codex internal folders, `/tmp/...`, bare home dir)
+ * that do NOT represent a real user project.
+ */
+export function isEphemeralOrAppWorkspacePath(rawPath: string | null | undefined): boolean {
+  const clean = String(rawPath || "").trim().replace(/\\/g, "/").replace(/\/+$/, "")
+  if (!clean) return true
+  const lower = clean.toLowerCase()
+  if (lower === "/" || lower === "~" || /^[a-z]:$/i.test(lower)) return true
+  if (/^(?:[a-z]:)?\/(?:users|home)\/[^/]+$/i.test(clean)) return true
+  if (
+    /\/(?:\.zcode|\.antigravity|\.cursor|\.codex|\.claude)\//i.test(lower) ||
+    /\/\.gemini\/antigravity\/(?:brain|scratch|tmp)\b/i.test(lower) ||
+    /\/workspace\/(?:default|draft-[a-z0-9_-]+|untitled(?:-\d+)?|scratch(?:-[a-z0-9_-]+)?)$/i.test(lower) ||
+    /^\/(?:private\/)?(?:tmp|var\/tmp|var\/folders|data\/workspaces)(?:\/|$)/i.test(lower) ||
+    /\/appdata\/local\/temp(?:\/|$)/i.test(lower)
+  ) {
+    return true
+  }
+  return false
+}
+
+const SKIP_MIGRATE_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".venv",
+  "venv",
+  "__pycache__",
+  "dist",
+  "build",
+  ".next",
+  "target",
+])
+
+/**
+ * Copies files from a legacy ephemeral AI-app workspace folder (e.g. `~/.zcode/workspace/draft-...`)
+ * into Lessgravity's own AppData (`<userDataDir>/session-workspaces/<safeKey>`) and collects a bounded
+ * payload of files so they can also be migrated into the server session's sandbox.
+ */
+function migrateEphemeralWorkspaceFiles(
+  sourceDir: string,
+  userDataDir: string | undefined,
+  externalKey: string
+): { migratedAppDataDir?: string; importedFiles?: Array<{ path: string; encoding: "base64"; data: string }> } {
+  const srcRoot = resolve(sourceDir)
+  if (!existsSync(srcRoot)) return {}
+  let srcReal: string
+  try {
+    srcReal = realpathSync(srcRoot)
+    if (!statSync(srcReal).isDirectory()) return {}
+  } catch {
+    return {}
+  }
+
+  const collected: Array<{ rel: string; full: string; size: number }> = []
+  let totalBytes = 0
+  const MAX_FILES = 80
+  const MAX_FILE_BYTES = 5 * 1024 * 1024
+  const MAX_TOTAL_BYTES = 18 * 1024 * 1024
+
+  const walk = (dir: string, depth: number) => {
+    if (depth > 6 || collected.length >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) return
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (collected.length >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) break
+      if (SKIP_MIGRATE_DIRS.has(e.name) || e.name === ".DS_Store") continue
+      const full = join(dir, e.name)
+      try {
+        if (e.isSymbolicLink()) continue
+        if (e.isDirectory()) {
+          walk(full, depth + 1)
+        } else if (e.isFile()) {
+          const st = statSync(full)
+          if (st.size > MAX_FILE_BYTES || totalBytes + st.size > MAX_TOTAL_BYTES) continue
+          const rel = relative(srcReal, full).replace(/\\/g, "/")
+          if (!rel || rel.startsWith("..")) continue
+          collected.push({ rel, full, size: st.size })
+          totalBytes += st.size
+        }
+      } catch {
+        // skip unreadable entry
+      }
+    }
+  }
+  walk(srcReal, 0)
+  if (collected.length === 0) return {}
+
+  let migratedAppDataDir: string | undefined
+  if (userDataDir) {
+    const safeKey = externalKey.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 72)
+    const dstRoot = join(userDataDir, "session-workspaces", safeKey)
+    try {
+      mkdirSync(dstRoot, { recursive: true })
+      for (const item of collected) {
+        const dst = join(dstRoot, item.rel)
+        mkdirSync(dirname(dst), { recursive: true })
+        copyFileSync(item.full, dst)
+      }
+      migratedAppDataDir = dstRoot
+    } catch {
+      migratedAppDataDir = undefined
+    }
+  }
+
+  const importedFiles: Array<{ path: string; encoding: "base64"; data: string }> = []
+  for (const item of collected) {
+    try {
+      const buf = readFileSync(item.full)
+      importedFiles.push({
+        path: item.rel,
+        encoding: "base64",
+        data: buf.toString("base64"),
+      })
+    } catch {
+      // skip unreadable file
+    }
+  }
+
+  return {
+    ...(migratedAppDataDir ? { migratedAppDataDir } : {}),
+    ...(importedFiles.length > 0 ? { importedFiles } : {}),
+  }
 }
 
 function safeReadText(filePath: string, maxBytes = 8 * 1024 * 1024): string | null {
@@ -1411,9 +1545,23 @@ export function scanAllInstalledAiApps(): {
 
   const allProjects = new Set<string>()
   const apps: DiscoveredAiAppSummary[] = buckets.map(({ id, sessions }) => {
-    sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    // Strip fake/ephemeral AI-app workspaces (e.g. ~/.zcode/workspace/draft-*, default) so sessions
+    // without a real user project are never grouped into bogus projects; preserve sourceWorkspaceDir
+    // so any files inside those folders get copied into Lessgravity AppData on import.
+    const normalized = sessions.map((s) => {
+      if (s.projectRootPath && isEphemeralOrAppWorkspacePath(s.projectRootPath)) {
+        return {
+          ...s,
+          sourceWorkspaceDir: s.projectRootPath,
+          projectName: "",
+          projectRootPath: "",
+        }
+      }
+      return s
+    })
+    normalized.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     const projects = new Set<string>()
-    for (const s of sessions) {
+    for (const s of normalized) {
       if (s.projectRootPath) {
         projects.add(s.projectRootPath.toLowerCase())
         allProjects.add(s.projectRootPath.toLowerCase())
@@ -1422,10 +1570,10 @@ export function scanAllInstalledAiApps(): {
     return {
       id,
       label: APP_LABELS[id],
-      detected: sessions.length > 0,
-      sessionCount: sessions.length,
+      detected: normalized.length > 0,
+      sessionCount: normalized.length,
       projectCount: projects.size,
-      sessions,
+      sessions: normalized,
     }
   })
 
@@ -1437,7 +1585,14 @@ export function scanAllInstalledAiApps(): {
 }
 
 export function readExternalSessionsForImport(
-  targets: Array<{ externalKey: string; sourceApp: ExternalAiAppId; filePath: string; projectRootPath?: string }>
+  targets: Array<{
+    externalKey: string
+    sourceApp: ExternalAiAppId
+    filePath: string
+    projectRootPath?: string
+    sourceWorkspaceDir?: string
+  }>,
+  userDataDir?: string
 ): ExternalSessionImportItem[] {
   const out: ExternalSessionImportItem[] = []
   for (const t of targets) {
@@ -1502,13 +1657,23 @@ export function readExternalSessionsForImport(
     }
 
     if (!parsed || parsed.messages.length === 0) continue
-    const rootPath = parsed.projectRootPath || t.projectRootPath || ""
+    const rawRoot = parsed.projectRootPath || t.projectRootPath || ""
+    const isEphemeral = Boolean(rawRoot) && isEphemeralOrAppWorkspacePath(rawRoot)
+    const realProjectRoot = isEphemeral ? "" : rawRoot
+    const legacyWorkspaceDir = t.sourceWorkspaceDir || (isEphemeral ? rawRoot : "")
+    const migrated =
+      !realProjectRoot && legacyWorkspaceDir
+        ? migrateEphemeralWorkspaceFiles(legacyWorkspaceDir, userDataDir, t.externalKey)
+        : {}
+
     out.push({
       externalKey: t.externalKey,
       sourceApp: APP_LABELS[t.sourceApp] || t.sourceApp,
       title: parsed.title,
-      projectName: rootPath ? basename(rootPath) : undefined,
-      projectRootPath: rootPath || undefined,
+      projectName: realProjectRoot ? basename(realProjectRoot) : undefined,
+      projectRootPath: realProjectRoot || undefined,
+      ...(migrated.migratedAppDataDir ? { migratedAppDataDir: migrated.migratedAppDataDir } : {}),
+      ...(migrated.importedFiles ? { importedFiles: migrated.importedFiles } : {}),
       model: parsed.model || undefined,
       createdAt: parsed.createdAt,
       updatedAt: parsed.updatedAt,

@@ -1493,7 +1493,7 @@ export function GatewayView({
                               </button>
 
                               {isFallbackOpen && (
-                                <div className="absolute left-0 top-7 z-50 w-72 rounded-2xl border border-white/[0.14] bg-[#131422] shadow-2xl shadow-black/85 overflow-hidden">
+                                <div className="absolute right-0 sm:left-0 sm:right-auto top-7 z-50 w-72 max-w-[calc(100vw-3rem)] rounded-2xl border border-white/[0.14] bg-[#131422] shadow-2xl shadow-black/85 overflow-hidden">
                                   <div className="p-2 border-b border-white/[0.08] flex items-center gap-2">
                                     <Search className="w-3.5 h-3.5 text-zinc-400" />
                                     <input

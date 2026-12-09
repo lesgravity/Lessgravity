@@ -32,7 +32,13 @@ export interface SessionUsageStats {
   durationMs: number
   messages: { total: number; user: number; assistant: number; tool: number }
   tokens: { input: number; output: number; cached: number; total: number }
-  cost: { usd: number; subscription: boolean }
+  cost: {
+    usd: number
+    subscription: boolean
+    mixedSubscription?: boolean
+    subscriptionSteps?: number
+    paidSteps?: number
+  }
   steps: number
   toolCalls: { total: number; byTool: Array<{ name: string; count: number }> }
   models: Array<{ model: string; steps: number; inputTokens: number; outputTokens: number; costUsd: number }>
@@ -177,7 +183,9 @@ export function SessionResourcesModal({
 
   const tokens = usage?.tokens ?? { input: 0, output: 0, cached: 0, total: fallbackTokens }
   const costUsd = usage?.cost.usd ?? fallbackCostUsd
-  const subscription = usage?.cost.subscription ?? false
+  const hasPaidCost = costUsd > 0
+  const pureSubscription = !hasPaidCost && Boolean(usage?.cost.subscription)
+  const mixedSubscription = hasPaidCost && Boolean(usage?.cost.mixedSubscription)
   const cacheShare = tokens.input > 0 ? Math.round((tokens.cached / tokens.input) * 100) : 0
   const providerLabel = usage?.lastStep?.provider || usage?.providers[0]?.provider || "—"
   const maxToolCount = Math.max(1, ...(usage?.toolCalls.byTool.map((t) => t.count) || [1]))
@@ -282,10 +290,14 @@ export function SessionResourcesModal({
                   Стоимость
                 </div>
                 <div className="mt-1 text-2xl font-semibold text-emerald-300 tabular-nums leading-none">
-                  {subscription ? formatMoney(0, currency) : formatUsd(costUsd)}
+                  {pureSubscription ? formatMoney(0, currency) : formatUsd(costUsd)}
                 </div>
                 <div className="mt-1 text-[10px] text-zinc-500">
-                  {subscription ? "включено в подписку" : "оценка по тарифу модели"}
+                  {pureSubscription
+                    ? "включено в подписку"
+                    : mixedSubscription
+                      ? "платные API-шаги (часть по подписке)"
+                      : "оценка по тарифу модели"}
                 </div>
               </div>
             </div>

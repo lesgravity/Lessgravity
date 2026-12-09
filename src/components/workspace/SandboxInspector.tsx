@@ -5,15 +5,26 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Code2,
+  Download,
+  Eye,
   File,
+  FileArchive,
+  FileAudio,
   FileCode2,
   FileImage,
+  FileSpreadsheet,
   FileText,
+  FileVideo,
   Filter,
   Folder,
   FolderOpen,
+  GripVertical,
   Link2,
+  Loader2,
+  Maximize2,
   PanelRightClose,
+  Paperclip,
   RefreshCw,
   Save,
   Search,
@@ -27,7 +38,47 @@ import type { SessionTerminalInfo } from "../../types"
 import { formatAttachmentSize, type SandboxFileItem } from "./workspace-utils"
 import { CodeLines } from "./CodeView"
 import { TerminalPanel } from "./TerminalPanel"
+import { MarkdownContent } from "../MarkdownContent"
 import { copyText, openContextMenu } from "../ContextMenu"
+
+export type SandboxPreviewKind =
+  | "text"
+  | "markdown"
+  | "image"
+  | "pdf"
+  | "audio"
+  | "video"
+  | "binary"
+
+export interface SandboxPreviewState {
+  path: string
+  kind: SandboxPreviewKind
+  content?: string
+  blobUrl?: string
+  mimeType?: string
+  size?: number
+  loading?: boolean
+  error?: string
+}
+
+export function classifySandboxPreviewKind(filePath: string): SandboxPreviewKind {
+  const lower = filePath.toLowerCase()
+  if (/\.(png|jpe?g|gif|webp|svg|ico|bmp|avif)$/i.test(lower)) return "image"
+  if (/\.pdf$/i.test(lower)) return "pdf"
+  if (/\.(mp3|wav|ogg|m4a|flac|aac)$/i.test(lower)) return "audio"
+  if (/\.(mp4|webm|mov|m4v)$/i.test(lower)) return "video"
+  if (/\.(md|markdown|mdx)$/i.test(lower)) return "markdown"
+  if (
+    /\.(docx?|xlsx?|pptx?|odt|ods|odp|zip|tar|gz|tgz|bz2|xz|7z|rar|dmg|pkg|exe|dll|so|dylib|bin|wasm|sqlite|sqlite3|db|ttf|otf|woff2?|eot|psd|ai|fig|sketch|apk|ipa|deb|rpm|iso|parquet|arrow)$/i.test(
+      lower
+    )
+  ) {
+    return "binary"
+  }
+  return "text"
+}
+
+export const SANDBOX_DRAG_MIME = "application/x-lessgravity-sandbox-file"
 
 interface TreeNode {
   name: string
@@ -138,8 +189,23 @@ function FileIcon({ name }: { name: string }) {
   const lower = name.toLowerCase()
   if (lower === ".followg") return <Link2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
   if (lower === ".ignoreg") return <Filter className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-  if (/\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i.test(lower)) {
+  if (/\.(png|jpe?g|gif|webp|svg|ico|bmp|avif)$/i.test(lower)) {
     return <FileImage className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+  }
+  if (/\.pdf$/i.test(lower)) {
+    return <FileText className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+  }
+  if (/\.(mp3|wav|ogg|m4a|flac|aac)$/i.test(lower)) {
+    return <FileAudio className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+  }
+  if (/\.(mp4|webm|mov|m4v)$/i.test(lower)) {
+    return <FileVideo className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+  }
+  if (/\.(zip|tar|gz|tgz|7z|rar)$/i.test(lower)) {
+    return <FileArchive className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+  }
+  if (/\.(csv|xlsx?|ods)$/i.test(lower)) {
+    return <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
   }
   if (/\.(json|jsonc|ya?ml|toml|lock)$/i.test(lower)) {
     return <Braces className="w-3.5 h-3.5 text-amber-300 shrink-0" />
@@ -147,7 +213,7 @@ function FileIcon({ name }: { name: string }) {
   if (/\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|c|cpp|h|cs|rb|php|sh|zsh|bash|sql|css|scss|html?)$/i.test(lower)) {
     return <FileCode2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
   }
-  if (/\.(md|markdown|txt|log|csv)$/i.test(lower)) {
+  if (/\.(md|markdown|txt|log)$/i.test(lower)) {
     return <FileText className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
   }
   if (/^(dockerfile|makefile|\..*rc|\..*ignore|\.env)/i.test(lower)) {
@@ -163,14 +229,17 @@ interface SandboxInspectorProps {
   sandboxFiles: SandboxFileItem[]
   terminals: SessionTerminalInfo[]
   pcOnline: boolean
-  previewFile: { path: string; content: string } | null
+  previewFile: SandboxPreviewState | null
   editableDraft: string | null
   savingDraft: boolean
   syncingFollowg: boolean
   onClose: () => void
   onTerminalsChange: (list: SessionTerminalInfo[]) => void
-  onOpenFile: (path: string) => void
+  onOpenFile: (path: string, size?: number) => void
   onDeleteFile: (path: string) => void
+  onDownloadFile: (path: string) => void
+  onAttachFileToChat: (path: string, name: string) => void
+  onOpenLightbox?: (img: { src: string; name: string }) => void
   onOpenOrCreateFollowg: () => void
   onOpenOrCreateIgnoreg: () => void
   onSyncFollowg: () => void
@@ -194,6 +263,9 @@ export function SandboxInspector({
   onTerminalsChange,
   onOpenFile,
   onDeleteFile,
+  onDownloadFile,
+  onAttachFileToChat,
+  onOpenLightbox,
   onOpenOrCreateFollowg,
   onOpenOrCreateIgnoreg,
   onSyncFollowg,
@@ -204,6 +276,9 @@ export function SandboxInspector({
   const [activeTab, setActiveTab] = useState<"files" | "terminals">("files")
   const [search, setSearch] = useState("")
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
+  const [mdMode, setMdMode] = useState<"rendered" | "code">("rendered")
+  const [imgDims, setImgDims] = useState<{ w: number; h: number } | null>(null)
+
   const activeTerminalCount = useMemo(
     () => terminals.filter((t) => t.status !== "closed").length,
     [terminals]
@@ -236,6 +311,11 @@ export function SandboxInspector({
     setSearch("")
   }, [activeSessionId])
 
+  useEffect(() => {
+    setImgDims(null)
+    setMdMode("rendered")
+  }, [previewFile?.path])
+
   const isSearching = search.trim().length > 0
   const allExpanded = allDirPaths.length > 0 && allDirPaths.every((p) => expandedDirs.has(p))
 
@@ -253,6 +333,49 @@ export function SandboxInspector({
       setExpandedDirs(new Set())
     } else {
       setExpandedDirs(new Set(allDirPaths))
+    }
+  }
+
+  function prepareNativeDrag(node: TreeNode) {
+    if (!activeSessionId || !window.lessgravityDesktop?.sandboxPrepareDrag) return
+    const cacheKey = `${activeSessionId}:${node.path}`
+    const url = client.buildUrl(
+      `/api/sessions/${activeSessionId}/files/raw?path=${encodeURIComponent(node.path)}`
+    )
+    window.lessgravityDesktop
+      .sandboxPrepareDrag({
+        cacheKey,
+        url,
+        authToken: client.apiKey,
+        fileName: node.name,
+      })
+      .catch(() => {})
+  }
+
+  function handleFileDragStart(e: React.DragEvent, node: TreeNode) {
+    if (!activeSessionId) return
+    const cacheKey = `${activeSessionId}:${node.path}`
+
+    // Always attach HTML5 sandbox payload so dropping into Chat works everywhere (Web + Electron)
+    e.dataTransfer.setData(
+      SANDBOX_DRAG_MIME,
+      JSON.stringify({
+        sessionId: activeSessionId,
+        path: node.path,
+        name: node.name,
+        size: node.size,
+      })
+    )
+    e.dataTransfer.setData("text/plain", node.path)
+    e.dataTransfer.effectAllowed = "copy"
+
+    // In Electron Desktop, launch a real native OS file drag (works into Finder, Explorer,
+    // Telegram, Slack, VS Code, Desktop, AND back into Lessgravity Chat!) when cached locally.
+    if (window.lessgravityDesktop?.sandboxStartNativeDrag) {
+      const started = window.lessgravityDesktop.sandboxStartNativeDrag({ cacheKey })
+      if (started) {
+        e.preventDefault()
+      }
     }
   }
 
@@ -374,17 +497,33 @@ export function SandboxInspector({
       return (
         <div
           key={node.path}
-          style={{ paddingLeft: indentPx + 16 }}
+          draggable
+          onMouseEnter={() => prepareNativeDrag(node)}
+          onMouseDown={() => prepareNativeDrag(node)}
+          onDragStart={(e) => handleFileDragStart(e, node)}
+          style={{ paddingLeft: indentPx + 10 }}
           onContextMenu={(event) =>
             openContextMenu(
               event,
               [
                 {
-                  label: "Открыть",
-                  onSelect: () => onOpenFile(node.path),
+                  label: "Открыть предпросмотр",
+                  icon: <Eye className="w-3.5 h-3.5" />,
+                  onSelect: () => onOpenFile(node.path, node.size),
+                },
+                {
+                  label: "Прикрепить в чат",
+                  icon: <Paperclip className="w-3.5 h-3.5" />,
+                  onSelect: () => onAttachFileToChat(node.path, node.name),
+                },
+                {
+                  label: "Скачать файл",
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  onSelect: () => onDownloadFile(node.path),
                 },
                 {
                   label: "Копировать путь",
+                  separatorBefore: true,
                   icon: <Link2 className="w-3.5 h-3.5" />,
                   onSelect: () => copyText(node.path, "Путь скопирован"),
                 },
@@ -410,17 +549,18 @@ export function SandboxInspector({
               { title: node.name, subtitle: `${node.path}${node.tracked ? " · ↔ ПК" : ""}` }
             )
           }
-          className={`group flex items-center gap-1.5 pr-2 py-1 rounded-md transition ${
+          className={`group flex items-center gap-1 pr-2 py-1 rounded-md transition cursor-grab active:cursor-grabbing ${
             isSelected
               ? "bg-violet-500/20 text-white"
               : "hover:bg-white/[0.05] text-zinc-300"
           }`}
         >
+          <GripVertical className="w-2.5 h-2.5 text-zinc-700 group-hover:text-zinc-400 shrink-0" />
           <button
             type="button"
-            onClick={() => onOpenFile(node.path)}
+            onClick={() => onOpenFile(node.path, node.size)}
             className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
-            title={node.pcPath ? `${node.path} ↔ ${node.pcPath}` : node.path}
+            title={`${node.pcPath ? `${node.path} ↔ ${node.pcPath}` : node.path}\nПеретащите файл в чат или в Finder/Explorer`}
           >
             <FileIcon name={node.name} />
             <span
@@ -451,18 +591,28 @@ export function SandboxInspector({
             {formatAttachmentSize(node.size)}
           </span>
 
-          <button
-            type="button"
-            onClick={() => onDeleteFile(node.path)}
-            className="hidden group-hover:inline-flex p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
-            title={
-              node.tracked
-                ? "Удалить отовсюду (из песочницы и с ПК)"
-                : "Удалить файл"
-            }
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
+          <div className="hidden group-hover:inline-flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onDownloadFile(node.path)}
+              className="p-0.5 rounded text-zinc-500 hover:text-cyan-300 hover:bg-white/[0.06] transition cursor-pointer"
+              title="Скачать файл"
+            >
+              <Download className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onDeleteFile(node.path)}
+              className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] transition cursor-pointer"
+              title={
+                node.tracked
+                  ? "Удалить отовсюду (из песочницы и с ПК)"
+                  : "Удалить файл"
+              }
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
         </div>
       )
     })
@@ -473,36 +623,41 @@ export function SandboxInspector({
       style={{ width }}
       className="shrink-0 border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0"
     >
-      {/* Header with Files / Terminals switcher */}
-      <div className="px-2 py-2 border-b border-white/[0.06] flex items-center justify-between gap-1.5 min-w-0">
-        <div className="flex-1 min-w-0 flex items-center gap-0.5 p-0.5 rounded-lg bg-[#090a10] border border-white/[0.06] overflow-hidden">
+      {/* Header with Files / Terminals switcher (balanced compact pills so labels never clip) */}
+      <div className="px-2 py-2 border-b border-white/[0.06] flex items-center justify-between gap-1 min-w-0">
+        <div className="flex-1 min-w-0 flex items-center gap-0.5 p-0.5 rounded-lg bg-[#090a10] border border-white/[0.06]">
           <button
             type="button"
             onClick={() => setActiveTab("files")}
             title={`Файлы (${fileCount})`}
-            className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer overflow-hidden ${
+            className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
               activeTab === "files"
                 ? "bg-violet-600/25 text-white border border-violet-500/35"
                 : "text-zinc-400 hover:text-zinc-200 border border-transparent"
             }`}
           >
             <FileCode2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span className="truncate">Файлы ({fileCount})</span>
+            <span>Файлы</span>
+            {fileCount > 0 && (
+              <span className="px-1 rounded bg-cyan-500/15 text-cyan-300 text-[9px] font-mono tabular-nums shrink-0">
+                {fileCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("terminals")}
             title={activeTerminalCount > 0 ? `Терминалы (${activeTerminalCount})` : "Терминалы"}
-            className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer overflow-hidden ${
+            className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
               activeTab === "terminals"
                 ? "bg-violet-600/25 text-white border border-violet-500/35"
                 : "text-zinc-400 hover:text-zinc-200 border border-transparent"
             }`}
           >
             <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="truncate">Терминалы</span>
+            <span>Терминалы</span>
             {activeTerminalCount > 0 && (
-              <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono tabular-nums shrink-0">
+              <span className="px-1 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono tabular-nums shrink-0">
                 {activeTerminalCount}
               </span>
             )}
@@ -529,7 +684,7 @@ export function SandboxInspector({
           />
         </div>
       ) : (
-      <div className="flex-1 flex flex-col overflow-hidden">
+        <div className="flex-1 flex flex-col overflow-hidden">
           {/* Compact Explorer Toolbar: Filter + Expand/Collapse + .followg + Sync */}
           <div className="px-2 py-1.5 border-b border-white/[0.05] flex items-center gap-1">
             <div className="relative flex-1 min-w-0">
@@ -537,6 +692,7 @@ export function SandboxInspector({
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                spellCheck={false}
                 placeholder="Поиск файлов..."
                 className="w-full rounded-md bg-[#090a10] border border-white/[0.07] pl-6 pr-5 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
               />
@@ -608,14 +764,55 @@ export function SandboxInspector({
             )}
           </div>
 
-          {/* File Preview / .followg & .ignoreg Inline Editor */}
+          {/* Native Multi-Format File Preview / .followg & .ignoreg Inline Editor */}
           {previewFile && (
-            <div className="h-1/2 min-h-[120px] border-t border-white/[0.08] bg-[#08090e] flex flex-col">
-              <div className="px-3 py-1.5 border-b border-white/[0.06] flex items-center justify-between gap-2 text-[11px] font-mono text-violet-300">
+            <div className="h-[52%] min-h-[160px] border-t border-white/[0.08] bg-[#08090e] flex flex-col">
+              <div className="px-2.5 py-1.5 border-b border-white/[0.06] flex items-center justify-between gap-2 text-[11px] font-mono text-violet-300">
                 <span className="truncate" title={previewFile.path}>
                   {previewFile.path}
                 </span>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
+                  {previewFile.kind === "markdown" && (
+                    <button
+                      type="button"
+                      onClick={() => setMdMode((m) => (m === "rendered" ? "code" : "rendered"))}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] font-sans text-zinc-200 cursor-pointer"
+                      title={mdMode === "rendered" ? "Показать исходный Markdown" : "Показать предпросмотр Markdown"}
+                    >
+                      {mdMode === "rendered" ? (
+                        <>
+                          <Code2 className="w-3 h-3" /> Код
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-3 h-3" /> Вид
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {previewFile.kind === "image" && previewFile.blobUrl && onOpenLightbox && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenLightbox({
+                          src: previewFile.blobUrl!,
+                          name: previewFile.path.split("/").pop() || previewFile.path,
+                        })
+                      }
+                      className="p-1 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer"
+                      title="Открыть на весь экран"
+                    >
+                      <Maximize2 className="w-3 h-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onDownloadFile(previewFile.path)}
+                    className="p-1 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-cyan-300 cursor-pointer"
+                    title="Скачать файл"
+                  >
+                    <Download className="w-3 h-3" />
+                  </button>
                   {(previewFile.path === "temp/.followg" || previewFile.path === "temp/.ignoreg") &&
                     editableDraft !== null && (
                       <button
@@ -635,17 +832,35 @@ export function SandboxInspector({
                   <button
                     type="button"
                     onClick={onClosePreview}
-                    className="text-zinc-500 hover:text-white cursor-pointer"
+                    className="p-0.5 text-zinc-500 hover:text-white cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
-              {(previewFile.path === "temp/.followg" || previewFile.path === "temp/.ignoreg") &&
-              editableDraft !== null ? (
+
+              {previewFile.loading ? (
+                <div className="flex-1 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
+                  <span>Загрузка предпросмотра...</span>
+                </div>
+              ) : previewFile.error ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-4 text-center gap-2">
+                  <div className="text-xs text-rose-300">{previewFile.error}</div>
+                  <button
+                    type="button"
+                    onClick={() => onDownloadFile(previewFile.path)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-xs text-zinc-100 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Скачать файл
+                  </button>
+                </div>
+              ) : (previewFile.path === "temp/.followg" || previewFile.path === "temp/.ignoreg") &&
+                editableDraft !== null ? (
                 <textarea
                   value={editableDraft}
                   onChange={(e) => onEditableDraftChange(e.target.value)}
+                  spellCheck={false}
                   className={`flex-1 w-full resize-none bg-transparent p-3 text-[11px] font-mono focus:outline-none ${
                     previewFile.path === "temp/.ignoreg" ? "text-amber-200" : "text-cyan-200"
                   }`}
@@ -655,10 +870,108 @@ export function SandboxInspector({
                       : "Один путь к файлу на строку..."
                   }
                 />
+              ) : previewFile.kind === "image" && previewFile.blobUrl ? (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <div
+                    className="flex-1 min-h-0 overflow-auto flex items-center justify-center p-3"
+                    style={{
+                      backgroundImage:
+                        "linear-gradient(45deg, rgba(255,255,255,0.03) 25%, transparent 25%), linear-gradient(-45deg, rgba(255,255,255,0.03) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.03) 75%), linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.03) 75%)",
+                      backgroundSize: "16px 16px",
+                      backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
+                    }}
+                  >
+                    <img
+                      src={previewFile.blobUrl}
+                      alt={previewFile.path}
+                      onLoad={(e) => {
+                        const el = e.currentTarget
+                        if (el.naturalWidth && el.naturalHeight) {
+                          setImgDims({ w: el.naturalWidth, h: el.naturalHeight })
+                        }
+                      }}
+                      onClick={() =>
+                        onOpenLightbox?.({
+                          src: previewFile.blobUrl!,
+                          name: previewFile.path.split("/").pop() || previewFile.path,
+                        })
+                      }
+                      className="max-w-full max-h-full object-contain rounded-lg border border-white/[0.08] shadow-lg cursor-zoom-in"
+                    />
+                  </div>
+                  <div className="px-3 py-1 border-t border-white/[0.05] bg-[#0a0b12] flex items-center justify-between text-[10px] font-mono text-zinc-400">
+                    <span>{imgDims ? `${imgDims.w} × ${imgDims.h} px` : "Изображение"}</span>
+                    <span>
+                      {previewFile.size !== undefined ? formatAttachmentSize(previewFile.size) : ""}
+                    </span>
+                  </div>
+                </div>
+              ) : previewFile.kind === "pdf" && previewFile.blobUrl ? (
+                <div className="flex-1 min-h-0 bg-zinc-900">
+                  <iframe
+                    src={previewFile.blobUrl}
+                    title={previewFile.path}
+                    className="w-full h-full border-0"
+                  />
+                </div>
+              ) : previewFile.kind === "audio" && previewFile.blobUrl ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-4 gap-3">
+                  <FileAudio className="w-8 h-8 text-emerald-400/80" />
+                  <audio controls src={previewFile.blobUrl} className="w-full max-w-[280px]" />
+                  {previewFile.size !== undefined && (
+                    <span className="text-[10px] font-mono text-zinc-500">
+                      {formatAttachmentSize(previewFile.size)}
+                    </span>
+                  )}
+                </div>
+              ) : previewFile.kind === "video" && previewFile.blobUrl ? (
+                <div className="flex-1 min-h-0 flex items-center justify-center p-2 bg-black/50">
+                  <video
+                    controls
+                    src={previewFile.blobUrl}
+                    className="max-w-full max-h-full rounded-lg"
+                  />
+                </div>
+              ) : previewFile.kind === "markdown" && mdMode === "rendered" ? (
+                <div className="flex-1 min-h-0 overflow-y-auto p-3">
+                  <MarkdownContent content={previewFile.content || ""} compact />
+                </div>
+              ) : previewFile.kind === "binary" ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-4 text-center gap-2.5">
+                  <FileIcon name={previewFile.path.split("/").pop() || previewFile.path} />
+                  <div className="text-xs font-medium text-zinc-200 truncate max-w-full">
+                    {previewFile.path.split("/").pop()}
+                  </div>
+                  <div className="text-[11px] text-zinc-500 leading-relaxed max-w-[240px]">
+                    Встроенный предпросмотр для этого формата не поддерживается.
+                    {previewFile.size !== undefined ? ` (${formatAttachmentSize(previewFile.size)})` : ""}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onDownloadFile(previewFile.path)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600/25 hover:bg-violet-600/40 border border-violet-500/35 text-xs text-violet-100 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Скачать
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAttachFileToChat(
+                          previewFile.path,
+                          previewFile.path.split("/").pop() || previewFile.path
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer"
+                    >
+                      <Paperclip className="w-3.5 h-3.5" /> В чат
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <div className="flex-1 min-h-0 overflow-hidden">
                   <CodeLines
-                    code={previewFile.content}
+                    code={previewFile.content || ""}
                     path={previewFile.path}
                     fill
                     emptyLabel="Файл пуст"
@@ -667,7 +980,7 @@ export function SandboxInspector({
               )}
             </div>
           )}
-      </div>
+        </div>
       )}
     </div>
   )

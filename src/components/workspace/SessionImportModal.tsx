@@ -130,6 +130,7 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
             sourceApp: s.sourceApp,
             filePath: s.filePath,
             projectRootPath: s.projectRootPath,
+            ...(s.sourceWorkspaceDir ? { sourceWorkspaceDir: s.sourceWorkspaceDir } : {}),
           }))
         )
         if (payloads.length === 0) continue

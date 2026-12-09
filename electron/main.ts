@@ -1,6 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell } from "electron"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import os from "node:os"
+import { basename, join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
 import {
   cancelActiveOAuthHelper,
@@ -227,9 +229,99 @@ app.whenReady().then(() => {
     "importer:read-sessions",
     (
       _e,
-      targets: Array<{ externalKey: string; sourceApp: ExternalAiAppId; filePath: string; projectRootPath?: string }>
-    ) => readExternalSessionsForImport(targets)
+      targets: Array<{
+        externalKey: string
+        sourceApp: ExternalAiAppId
+        filePath: string
+        projectRootPath?: string
+        sourceWorkspaceDir?: string
+      }>
+    ) => readExternalSessionsForImport(targets, userData)
   )
+
+  // Native OS Drag-and-Drop for Sandbox Files (drag out to Finder / Explorer / Telegram / any app!)
+  const dragCacheRoot = join(os.tmpdir(), "lessgravity-drag")
+  const preparedDragFiles = new Map<string, { localPath: string; preparedAt: number }>()
+  const buildDragIcon = (): Electron.NativeImage => {
+    const iconCandidate = join(__dirname, "../build/icon.png")
+    if (existsSync(iconCandidate)) {
+      const img = nativeImage.createFromPath(iconCandidate)
+      if (!img.isEmpty()) return img.resize({ width: 32, height: 32 })
+    }
+    // Minimal 1x1 violet PNG fallback so Electron startDrag never rejects an empty icon
+    return nativeImage.createFromDataURL(
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIklEQVR42mP8z8Dwn4EIwDiqYeQ1gP///0xEKGYiAg0AAO4yCwE9P4kVAAAAAElFTkSuQmCC"
+    )
+  }
+
+  ipcMain.handle(
+    "sandbox:prepare-drag",
+    async (
+      _e,
+      payload: { cacheKey: string; url: string; authToken: string; fileName: string }
+    ): Promise<{ ok: boolean; localPath?: string }> => {
+      try {
+        const key = String(payload.cacheKey || "").trim()
+        const fileName = basename(String(payload.fileName || "file")).replace(/[\\/:*?"<>|\0]/g, "_") || "file"
+        if (!key || !payload.url) return { ok: false }
+
+        const existing = preparedDragFiles.get(key)
+        if (existing && Date.now() - existing.preparedAt < 15_000 && existsSync(existing.localPath)) {
+          return { ok: true, localPath: existing.localPath }
+        }
+
+        const res = await fetch(payload.url, {
+          headers: payload.authToken ? { Authorization: `Bearer ${payload.authToken}` } : {},
+        })
+        if (!res.ok) return { ok: false }
+        const ab = await res.arrayBuffer()
+        if (ab.byteLength > 25 * 1024 * 1024) return { ok: false }
+
+        const hash = createHash("sha1").update(key).digest("hex").slice(0, 16)
+        const dir = join(dragCacheRoot, hash)
+        mkdirSync(dir, { recursive: true })
+        const localPath = join(dir, fileName)
+        writeFileSync(localPath, Buffer.from(ab))
+        preparedDragFiles.set(key, { localPath, preparedAt: Date.now() })
+        // Cap cached temp files to 24 most recent
+        if (preparedDragFiles.size > 24) {
+          const oldestKey = preparedDragFiles.keys().next().value
+          if (oldestKey) {
+            const old = preparedDragFiles.get(oldestKey)
+            preparedDragFiles.delete(oldestKey)
+            if (old) {
+              try {
+                rmSync(resolve(old.localPath, ".."), { recursive: true, force: true })
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+        return { ok: true, localPath }
+      } catch {
+        return { ok: false }
+      }
+    }
+  )
+
+  ipcMain.on("sandbox:start-drag", (event, payload: { cacheKey: string }) => {
+    try {
+      const entry = preparedDragFiles.get(String(payload?.cacheKey || ""))
+      if (!entry || !existsSync(entry.localPath)) {
+        event.returnValue = false
+        return
+      }
+      const icon = buildDragIcon()
+      event.sender.startDrag({
+        file: entry.localPath,
+        icon,
+      })
+      event.returnValue = true
+    } catch {
+      event.returnValue = false
+    }
+  })
   ipcMain.handle("plugins:scan-claude-local", () => scanLocalClaudePlugins())
   ipcMain.handle("plugins:read-folder", (_e, folderPath: string) => readPluginDirectoryFiles(folderPath))
   const localPluginsPath = join(app.getPath("userData"), "local-plugins.json")

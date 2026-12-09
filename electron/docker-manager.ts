@@ -272,6 +272,8 @@ export class DockerDeployManager {
 ${serviceBlock}
     container_name: ${CONTAINER_NAME}
     restart: unless-stopped
+    security_opt:
+      - seccomp:unconfined
     depends_on:
       postgres:
         condition: service_healthy

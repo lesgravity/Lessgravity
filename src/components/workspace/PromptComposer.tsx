@@ -460,7 +460,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "model" && (
-                <div className="absolute left-0 bottom-11 z-50 w-[420px] max-w-[85vw] max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-pop-in">
+                <div className="absolute left-0 bottom-11 z-50 w-[420px] max-w-[min(85vw,calc(100vw-2rem))] max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-pop-in">
                   <div className="p-2.5 border-b border-white/[0.07] flex items-center gap-2">
                     <Search className="w-3.5 h-3.5 text-zinc-400" />
                     <input
@@ -598,7 +598,7 @@ export function PromptComposer({
                 </button>
 
                 {openPicker === "effort" && (
-                  <div className="absolute left-0 bottom-11 z-50 w-60 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
+                  <div className="absolute left-0 bottom-11 z-50 w-60 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                     <div className="px-2.5 py-1 text-[10px] font-medium text-zinc-400 border-b border-white/[0.07]">
                       Уровень размышлений (Effort)
                     </div>
@@ -667,7 +667,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "perm" && (
-                <div className="absolute left-0 bottom-11 z-50 w-72 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
+                <div className="absolute right-0 bottom-11 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                   <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] text-zinc-400 border-b border-white/[0.07]">
                     <span>Уровень разрешений</span>
                     {window.lessgravityDesktop ? (
@@ -760,7 +760,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "context" && (
-                <div className="absolute left-0 bottom-11 z-50 w-80 rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
+                <div className="absolute right-0 bottom-11 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-zinc-100">Контекст модели</span>
                     <span className="text-[10px] text-zinc-400 tabular-nums">

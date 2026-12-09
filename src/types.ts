@@ -66,8 +66,21 @@ export interface DesktopBridgeApi {
     totalProjects: number
   }>
   importerReadSessions: (
-    targets: Array<{ externalKey: string; sourceApp: string; filePath: string; projectRootPath?: string }>
+    targets: Array<{
+      externalKey: string
+      sourceApp: string
+      filePath: string
+      projectRootPath?: string
+      sourceWorkspaceDir?: string
+    }>
   ) => Promise<ExternalSessionImportItem[]>
+  sandboxPrepareDrag?: (payload: {
+    cacheKey: string
+    url: string
+    authToken: string
+    fileName: string
+  }) => Promise<{ ok: boolean; localPath?: string }>
+  sandboxStartNativeDrag?: (payload: { cacheKey: string }) => boolean
   pluginsScanClaudeLocal: () => Promise<ScannedLocalPluginBundle[]>
   pluginsReadFolder: (folderPath: string) => Promise<Record<string, string>>
   pluginsReadLocalStore: () => Promise<InstalledPlugin[]>
@@ -684,6 +697,21 @@ export interface ServerSettings {
 
 export type AutoUpdatePolicy = "always" | "incompatible_only" | "manual"
 
+export interface TerminalCommandEntry {
+  index: number
+  command: string
+  source: "agent" | "user"
+  cwdBefore: string
+  cwdAfter: string
+  startedAt: string
+  finishedAt: string | null
+  durationMs: number | null
+  exitCode: number | null
+  status: "running" | "done" | "error" | "blocked" | "interrupted"
+  output: string
+  rawOutput?: string
+}
+
 export interface SessionTerminalInfo {
   id: string
   sessionId: string
@@ -691,9 +719,10 @@ export interface SessionTerminalInfo {
   target: "sandbox" | "pc"
   cwd: string
   status: "idle" | "running" | "closed"
-  isolationMode: "bwrap" | "restricted_shell" | "pc_bridge"
+  isolationMode: "bwrap" | "uid_jail" | "restricted_shell" | "pc_bridge"
   lastCommand: string
   lastExitCode: number | null
+  commandCount?: number
   bufferLength: number
   createdAt: string
   updatedAt: string
@@ -939,6 +968,7 @@ export interface DiscoveredExternalSession {
   title: string
   projectName: string
   projectRootPath: string
+  sourceWorkspaceDir?: string
   model: string
   messageCount: number
   createdAt: string
@@ -961,6 +991,8 @@ export interface ExternalSessionImportItem {
   title: string
   projectName?: string
   projectRootPath?: string
+  migratedAppDataDir?: string
+  importedFiles?: Array<{ path: string; encoding: "base64"; data: string }>
   model?: string
   createdAt?: string
   updatedAt?: string

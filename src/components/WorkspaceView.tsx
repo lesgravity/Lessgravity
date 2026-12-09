@@ -42,7 +42,12 @@ import { AgentQuestionCard } from "./workspace/AgentQuestionCard"
 import { MessageQueueBar } from "./workspace/MessageQueueBar"
 import { PlanTrackerWidget } from "./workspace/PlanTrackerWidget"
 import { PromptComposer } from "./workspace/PromptComposer"
-import { SandboxInspector } from "./workspace/SandboxInspector"
+import {
+  classifySandboxPreviewKind,
+  SANDBOX_DRAG_MIME,
+  SandboxInspector,
+  type SandboxPreviewState,
+} from "./workspace/SandboxInspector"
 import { SessionImportModal } from "./workspace/SessionImportModal"
 import { SessionsSidebar } from "./workspace/SessionsSidebar"
 import { SessionResourcesModal } from "./workspace/SessionResourcesModal"
@@ -168,7 +173,28 @@ export function WorkspaceView({
   const [syncingFollowg, setSyncingFollowg] = useState(false)
   const [editableDraft, setEditableDraft] = useState<string | null>(null)
   const [savingDraft, setSavingDraft] = useState(false)
-  const [previewFile, setPreviewFile] = useState<{ path: string; content: string } | null>(null)
+  const [previewFile, setPreviewFile] = useState<SandboxPreviewState | null>(null)
+  const previewBlobUrlRef = useRef<string | null>(null)
+
+  function replacePreviewFile(next: SandboxPreviewState | null) {
+    if (previewBlobUrlRef.current && previewBlobUrlRef.current !== next?.blobUrl) {
+      URL.revokeObjectURL(previewBlobUrlRef.current)
+      previewBlobUrlRef.current = null
+    }
+    if (next?.blobUrl) {
+      previewBlobUrlRef.current = next.blobUrl
+    }
+    setPreviewFile(next)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (previewBlobUrlRef.current) {
+        URL.revokeObjectURL(previewBlobUrlRef.current)
+        previewBlobUrlRef.current = null
+      }
+    }
+  }, [])
 
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([])
   const [dragActive, setDragActive] = useState(false)
@@ -385,7 +411,7 @@ export function WorkspaceView({
       setActivePlan(null)
       setQueuedMessages([])
       setPendingQuestion(null)
-      setPreviewFile(null)
+      replacePreviewFile(null)
       setContextStatus(null)
       setTerminals([])
       loadSessionDetails(activeSessionId).catch(() => {})
@@ -1086,17 +1112,94 @@ export function WorkspaceView({
     }
   }
 
-  async function openSandboxFile(path: string) {
+  async function openSandboxFile(path: string, knownSize?: number) {
     if (!activeSessionId) return
+    const kind = classifySandboxPreviewKind(path)
+    const size =
+      knownSize ?? sandboxFiles.find((f) => f.type === "file" && f.path === path)?.size
+
+    if (kind === "binary") {
+      setEditableDraft(null)
+      replacePreviewFile({ path, kind: "binary", size })
+      return
+    }
+
+    if (kind === "image" || kind === "pdf" || kind === "audio" || kind === "video") {
+      setEditableDraft(null)
+      replacePreviewFile({ path, kind, size, loading: true })
+      try {
+        const { blob, contentType } = await client.getBlob(
+          `/api/sessions/${activeSessionId}/files/raw?path=${encodeURIComponent(path)}`
+        )
+        const blobUrl = URL.createObjectURL(blob)
+        replacePreviewFile({
+          path,
+          kind,
+          blobUrl,
+          mimeType: contentType,
+          size: blob.size || size,
+        })
+      } catch (err) {
+        replacePreviewFile({
+          path,
+          kind,
+          size,
+          error: err instanceof Error ? err.message : "Не удалось загрузить файл",
+        })
+      }
+      return
+    }
+
     try {
-      const res = await client.get<{ path: string; content: string }>(
+      const res = await client.get<{ path: string; content: string; size?: number }>(
         `/api/sessions/${activeSessionId}/files?path=${encodeURIComponent(path)}`
       )
-      setPreviewFile(res)
+      replacePreviewFile({
+        path: res.path,
+        kind,
+        content: res.content,
+        size: res.size ?? size,
+      })
       const isEditable = res.path === "temp/.followg" || res.path === "temp/.ignoreg"
       setEditableDraft(isEditable ? res.content : null)
     } catch (err) {
       toast.error(err, `Не удалось открыть файл ${path}`)
+    }
+  }
+
+  async function handleDownloadSandboxFile(path: string) {
+    if (!activeSessionId) return
+    try {
+      const { blob } = await client.getBlob(
+        `/api/sessions/${activeSessionId}/files/raw?path=${encodeURIComponent(path)}&download=1`
+      )
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = path.split("/").pop() || "file"
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+    } catch (err) {
+      toast.error(err, `Не удалось скачать ${path}`)
+    }
+  }
+
+  async function handleAttachSandboxFileToChat(path: string, name?: string) {
+    if (!activeSessionId) return
+    try {
+      const { blob, contentType } = await client.getBlob(
+        `/api/sessions/${activeSessionId}/files/raw?path=${encodeURIComponent(path)}`
+      )
+      const fileName = name || path.split("/").pop() || "file"
+      const file = new window.File([blob], fileName, {
+        type: contentType || blob.type || "application/octet-stream",
+      })
+      await handleAddFiles([file])
+      toast.success(`Прикреплено в чат: ${fileName}`)
+    } catch (err) {
+      toast.error(err, `Не удалось прикрепить ${path}`)
     }
   }
 
@@ -1111,20 +1214,20 @@ export function WorkspaceView({
       }
     }
     toggleSandboxPane(true)
+    const exactMatch = sandboxFiles.find((f) => f.type === "file" && f.path === relPath)
+    if (exactMatch) {
+      await openSandboxFile(exactMatch.path, exactMatch.size)
+      return
+    }
     try {
-      const res = await client.get<{ path: string; content: string }>(
-        `/api/sessions/${activeSessionId}/files?path=${encodeURIComponent(relPath)}`
-      )
-      setPreviewFile(res)
-      const isEditable = res.path === "temp/.followg" || res.path === "temp/.ignoreg"
-      setEditableDraft(isEditable ? res.content : null)
+      await openSandboxFile(relPath)
     } catch {
       const baseName = relPath.split("/").pop() || ""
       const candidate = sandboxFiles.find(
         (f) => f.type === "file" && (f.path === relPath || (baseName && f.path.endsWith(`/${baseName}`)))
       )
       if (candidate) {
-        await openSandboxFile(candidate.path)
+        await openSandboxFile(candidate.path, candidate.size)
       } else if (window.lessgravityDesktop && rawPath.startsWith("/")) {
         window.lessgravityDesktop.openPath(rawPath).catch(() => {})
       } else {
@@ -1140,7 +1243,7 @@ export function WorkspaceView({
       return
     }
     const starter = "# Пути к файлам для синхронизации с ПК (по одному на строку, папки игнорируются)\n"
-    setPreviewFile({ path: "temp/.followg", content: starter })
+    replacePreviewFile({ path: "temp/.followg", kind: "text", content: starter })
     setEditableDraft(starter)
   }
 
@@ -1152,7 +1255,7 @@ export function WorkspaceView({
     }
     const starter =
       "# Шаблоны игнорируемых папок и файлов (как .gitignore)\nnode_modules/\n.git/\ndist/\nbuild/\nrelease/\n*.log\n"
-    setPreviewFile({ path: "temp/.ignoreg", content: starter })
+    replacePreviewFile({ path: "temp/.ignoreg", kind: "text", content: starter })
     setEditableDraft(starter)
   }
 
@@ -1171,7 +1274,7 @@ export function WorkspaceView({
       try {
         await openSandboxFile(targetPath)
       } catch {
-        setPreviewFile({ path: targetPath, content: editableDraft })
+        replacePreviewFile({ path: targetPath, kind: "text", content: editableDraft })
       }
     } catch (err) {
       toast.error(err, `Не удалось сохранить ${targetPath}`)
@@ -1232,7 +1335,7 @@ export function WorkspaceView({
     try {
       await client.del(`/api/sessions/${activeSessionId}/files?path=${encodeURIComponent(path)}`)
       if (previewFile?.path === path || previewFile?.path?.startsWith(`${path}/`)) {
-        setPreviewFile(null)
+        replacePreviewFile(null)
         setEditableDraft(null)
       }
       toast.success(`Удалено: ${path}`)
@@ -1363,26 +1466,44 @@ export function WorkspaceView({
       <div
         className="flex-1 flex flex-col min-w-0 bg-[#09090d] relative"
         onDragEnter={(e) => {
-          if (e.dataTransfer?.types?.includes("Files")) {
+          const types = e.dataTransfer?.types
+          if (types?.includes("Files") || types?.includes(SANDBOX_DRAG_MIME)) {
             e.preventDefault()
             dragDepthRef.current += 1
             setDragActive(true)
           }
         }}
         onDragOver={(e) => {
-          if (e.dataTransfer?.types?.includes("Files")) {
+          const types = e.dataTransfer?.types
+          if (types?.includes("Files") || types?.includes(SANDBOX_DRAG_MIME)) {
             e.preventDefault()
             e.dataTransfer.dropEffect = "copy"
           }
         }}
         onDragLeave={(e) => {
-          if (e.dataTransfer?.types?.includes("Files")) {
+          const types = e.dataTransfer?.types
+          if (types?.includes("Files") || types?.includes(SANDBOX_DRAG_MIME)) {
             e.preventDefault()
             dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
             if (dragDepthRef.current === 0) setDragActive(false)
           }
         }}
         onDrop={(e) => {
+          const sandboxRaw = e.dataTransfer?.getData(SANDBOX_DRAG_MIME)
+          if (sandboxRaw) {
+            e.preventDefault()
+            dragDepthRef.current = 0
+            setDragActive(false)
+            try {
+              const parsed = JSON.parse(sandboxRaw) as { path?: string; name?: string }
+              if (parsed.path) {
+                handleAttachSandboxFileToChat(parsed.path, parsed.name).catch(() => {})
+              }
+            } catch {
+              // ignore malformed payload
+            }
+            return
+          }
           if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
             e.preventDefault()
             dragDepthRef.current = 0
@@ -1979,12 +2100,19 @@ export function WorkspaceView({
             syncingFollowg={syncingFollowg}
             onClose={() => toggleSandboxPane(false)}
             onTerminalsChange={setTerminals}
-            onOpenFile={(path) => {
-              openSandboxFile(path).catch(() => {})
+            onOpenFile={(path, size) => {
+              openSandboxFile(path, size).catch(() => {})
             }}
             onDeleteFile={(path) => {
               handleDeleteSandboxFile(path).catch(() => {})
             }}
+            onDownloadFile={(path) => {
+              handleDownloadSandboxFile(path).catch(() => {})
+            }}
+            onAttachFileToChat={(path, name) => {
+              handleAttachSandboxFileToChat(path, name).catch(() => {})
+            }}
+            onOpenLightbox={setLightboxImage}
             onOpenOrCreateFollowg={() => {
               handleOpenOrCreateFollowg().catch(() => {})
             }}
@@ -1999,7 +2127,7 @@ export function WorkspaceView({
               handleSaveEditableDraft().catch(() => {})
             }}
             onClosePreview={() => {
-              setPreviewFile(null)
+              replacePreviewFile(null)
               setEditableDraft(null)
             }}
           />
