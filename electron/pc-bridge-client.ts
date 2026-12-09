@@ -15,6 +15,13 @@ import {
 import os from "node:os"
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
 import WebSocket from "ws"
+import {
+  applyFlexiblePcTextEdit,
+  compilePcSearchRegex,
+  extractPcFileOutline,
+  extractPcMatchWindow,
+  smartReadPcFile,
+} from "./pc-file-tools"
 
 const PC_SENSITIVE_PATH_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /(?:^|\/)\.(?:ssh|aws|gnupg|kube|docker|npmrc|netrc|pypirc|git-credentials)(?:\/|$)/i, reason: "sensitive credential directory/file" },
@@ -99,57 +106,6 @@ function buildPcCompactDiff(filePath: string, before: string, after: string, max
   for (let i = start; i <= endB; i++) out.push(`+${b[i]}`)
   for (let i = endA + 1; i <= ctxEndA; i++) out.push(` ${a[i]}`)
   return out.length > maxLines ? `${out.slice(0, maxLines).join("\n")}\n... (+${out.length - maxLines} diff lines)` : out.join("\n")
-}
-
-function findPcOccurrenceLines(text: string, needle: string): number[] {
-  const lines: number[] = []
-  let idx = 0
-  while (idx <= text.length) {
-    const pos = text.indexOf(needle, idx)
-    if (pos < 0) break
-    let lineNo = 1
-    for (let i = 0; i < pos; i++) if (text.charCodeAt(i) === 10) lineNo++
-    lines.push(lineNo)
-    idx = pos + Math.max(1, needle.length)
-  }
-  return lines
-}
-
-function applySinglePcTextEdit(
-  source: string,
-  oldText: string,
-  newText: string,
-  targetPath: string,
-  replaceAll = false
-): { updated: string; replaced: number } {
-  if (!oldText) {
-    throw new Error(`old_text must be non-empty for ${targetPath}. Use pc_write_file to overwrite a file.`)
-  }
-  if (source.includes(oldText)) {
-    const lineNos = findPcOccurrenceLines(source, oldText)
-    if (lineNos.length > 1 && !replaceAll) {
-      throw new Error(
-        `Ambiguous edit in ${targetPath}: found ${lineNos.length} occurrences (lines ${lineNos.slice(0, 8).join(", ")}). Include more surrounding lines or pass replace_all: true.`
-      )
-    }
-    const updated = replaceAll ? source.split(oldText).join(newText) : source.replace(oldText, () => newText)
-    return { updated, replaced: replaceAll ? lineNos.length : 1 }
-  }
-  const hasCrlf = source.includes("\r\n")
-  const normSource = source.replace(/\r\n/g, "\n")
-  const normOld = oldText.replace(/\r\n/g, "\n")
-  const normNew = newText.replace(/\r\n/g, "\n")
-  if (normSource.includes(normOld)) {
-    const lineNos = findPcOccurrenceLines(normSource, normOld)
-    if (lineNos.length > 1 && !replaceAll) {
-      throw new Error(
-        `Ambiguous edit in ${targetPath}: found ${lineNos.length} occurrences (lines ${lineNos.slice(0, 8).join(", ")}). Include more context or pass replace_all: true.`
-      )
-    }
-    const replacedNorm = replaceAll ? normSource.split(normOld).join(normNew) : normSource.replace(normOld, () => normNew)
-    return { updated: hasCrlf ? replacedNorm.replace(/\n/g, "\r\n") : replacedNorm, replaced: replaceAll ? lineNos.length : 1 }
-  }
-  throw new Error(`Target snippet not found in ${targetPath}. Re-read the file lines first.`)
 }
 
 function interruptPcShellChildren(child: ChildProcess | null): void {
@@ -478,6 +434,8 @@ export class PcBridgeClient {
             capabilities: [
               "pc_list_dir",
               "pc_read_file",
+              "pc_read_files",
+              "pc_file_outline",
               "pc_write_file",
               "pc_edit_file",
               "pc_apply_patch",
@@ -731,44 +689,81 @@ export class PcBridgeClient {
 
       case "pc_read_file": {
         const target = resolve(String(args.path || ""))
-        const st = statSync(target)
-        if (st.size > 4 * 1024 * 1024) {
-          throw new Error(`File too large (${st.size} bytes, limit 4MB)`)
-        }
-        const raw = readFileSync(target, "utf8")
-        const allLines = raw.split(/\r?\n/)
-        const totalLines = allLines.length
-        const startLine = Math.max(1, Math.min(totalLines, Math.floor(Number(args.start_line || 1))))
-        const requestedEnd =
-          typeof args.end_line === "number"
-            ? Math.max(startLine, Math.min(totalLines, Math.floor(args.end_line)))
-            : Math.min(totalLines, startLine + 299)
-        const cappedEnd = Math.min(requestedEnd, startLine + 599)
-        const outLines: string[] = []
-        let chars = 0
-        let actualEnd = startLine - 1
-        for (let i = startLine - 1; i < cappedEnd; i++) {
-          const lineNo = i + 1
-          const rendered = `${lineNo}: ${allLines[i]}`
-          if (chars + rendered.length + 1 > 32_000 && outLines.length > 0) break
-          outLines.push(rendered)
-          chars += rendered.length + 1
-          actualEnd = lineNo
-        }
-        const hasMore = actualEnd < totalLines
-        const truncated = startLine > 1 || hasMore
-        return {
-          path: target,
-          size: st.size,
-          content: outLines.join("\n"),
+        const rawRanges = Array.isArray(args.ranges)
+          ? (args.ranges as Array<Record<string, unknown>>)
+              .filter((r) => r && typeof r === "object")
+              .map((r) => ({
+                startLine: Number(r.start_line ?? r.startLine ?? 1),
+                endLine: Number(r.end_line ?? r.endLine ?? 1),
+              }))
+          : undefined
+        return smartReadPcFile(target, {
+          startLine: typeof args.start_line === "number" ? args.start_line : undefined,
+          endLine: typeof args.end_line === "number" ? args.end_line : undefined,
+          headLines: typeof args.head_lines === "number" ? args.head_lines : undefined,
+          tailLines: typeof args.tail_lines === "number" ? args.tail_lines : undefined,
+          ranges: rawRanges && rawRanges.length > 0 ? rawRanges : undefined,
+          pattern: typeof args.pattern === "string" ? args.pattern : undefined,
+          caseInsensitive: Boolean(args.case_insensitive),
+          fixedStrings: Boolean(args.fixed_strings),
+          contextLines: typeof args.context_lines === "number" ? args.context_lines : undefined,
+          maxMatches: typeof args.max_matches === "number" ? args.max_matches : undefined,
+          colStart: typeof args.col_start === "number" ? args.col_start : undefined,
+          colEnd: typeof args.col_end === "number" ? args.col_end : undefined,
+          maxLineChars: typeof args.max_line_chars === "number" ? args.max_line_chars : undefined,
           numbered: true,
-          totalLines,
-          startLine,
-          endLine: Math.max(startLine, actualEnd),
-          truncated,
-          hasMore,
-          ...(!truncated && st.size <= 512 * 1024 ? { rawContent: raw } : {}),
+          includeRawIfSmall: true,
+        })
+      }
+
+      case "pc_read_files": {
+        const rawFiles = Array.isArray(args.files) ? (args.files as Array<Record<string, unknown>>).slice(0, 8) : []
+        const totalBudget = Math.max(4_000, Math.min(36_000, Number(args.max_total_chars || 24_000)))
+        let remaining = totalBudget
+        let truncated = Array.isArray(args.files) && args.files.length > 8
+        const results: Array<Record<string, unknown>> = []
+        for (let i = 0; i < rawFiles.length; i++) {
+          const spec = rawFiles[i] || {}
+          const rawPath = String(spec.path || "").trim()
+          if (!rawPath) {
+            results.push({ ok: false, path: "", error: "Empty file path" })
+            continue
+          }
+          if (remaining < 600) {
+            truncated = true
+            results.push({ ok: false, path: rawPath, error: "Batch character budget exhausted; read remaining files separately." })
+            continue
+          }
+          const leftCount = Math.max(1, rawFiles.length - i)
+          const perFileCap = Math.min(remaining, Math.max(2_500, Math.floor((remaining / leftCount) * 1.35)))
+          try {
+            const target = resolve(rawPath)
+            const r = smartReadPcFile(target, {
+              startLine: typeof spec.start_line === "number" ? spec.start_line : undefined,
+              endLine: typeof spec.end_line === "number" ? spec.end_line : undefined,
+              headLines: typeof spec.head_lines === "number" ? spec.head_lines : undefined,
+              tailLines: typeof spec.tail_lines === "number" ? spec.tail_lines : undefined,
+              pattern: typeof spec.pattern === "string" ? spec.pattern : undefined,
+              fixedStrings: Boolean(spec.fixed_strings),
+              caseInsensitive: Boolean(spec.case_insensitive),
+              maxChars: perFileCap,
+              numbered: true,
+            })
+            remaining -= r.content.length
+            results.push({ ok: true, ...r })
+          } catch (err) {
+            results.push({ ok: false, path: rawPath, error: err instanceof Error ? err.message : String(err) })
+          }
         }
+        return { results, truncated }
+      }
+
+      case "pc_file_outline": {
+        const target = resolve(String(args.path || ""))
+        return extractPcFileOutline(target, {
+          query: typeof args.query === "string" ? args.query : undefined,
+          maxSymbols: typeof args.max_symbols === "number" ? args.max_symbols : undefined,
+        })
       }
 
       case "pc_glob": {
@@ -823,18 +818,52 @@ export class PcBridgeClient {
         const targetPath = resolve(String(args.path || os.homedir()))
         const outputMode = args.output_mode === "files" || args.output_mode === "count" ? args.output_mode : "content"
         const maxResults = Math.max(1, Math.min(300, Number(args.max_results || 120)))
+        const ctxLines = Math.max(0, Math.min(5, Number(args.context_lines || 0)))
+        const maxLineChars = Math.max(80, Math.min(1000, Number(args.max_line_chars || 260)))
         if (!pattern || !existsSync(targetPath)) {
           return { engine: "node", outputMode, matches: [], truncated: false }
         }
-        const rgArgs = ["--no-heading", "--color=never", "--glob", "!.git/**", "--glob", "!node_modules/**", "--max-filesize", "512K"]
+        const targetStat = statSync(targetPath)
+        const isSingleFile = targetStat.isFile()
+        const matchRe = compilePcSearchRegex(pattern, {
+          fixedStrings: Boolean(args.fixed_strings),
+          caseInsensitive: Boolean(args.case_insensitive),
+        })
+        const formatSnippet = (rawLine: string): string => {
+          if (rawLine.length <= maxLineChars) return rawLine
+          const m = matchRe.exec(rawLine)
+          if (m) return extractPcMatchWindow(rawLine, m.index, m[0].length, maxLineChars)
+          return `${rawLine.slice(0, maxLineChars)}… [+${rawLine.length - maxLineChars} chars]`
+        }
+
+        const rgArgs = [
+          "--no-heading",
+          "--color=never",
+          "--glob", "!.git/**",
+          "--glob", "!node_modules/**",
+          "--max-filesize", isSingleFile ? "32M" : "2M",
+        ]
         if (args.case_insensitive) rgArgs.push("-i")
+        if (args.fixed_strings) rgArgs.push("-F")
         if (typeof args.glob === "string" && args.glob.trim()) rgArgs.push("--glob", args.glob.trim())
+        if (typeof args.exclude_glob === "string" && args.exclude_glob.trim()) {
+          const ex = args.exclude_glob.trim()
+          rgArgs.push("--glob", ex.startsWith("!") ? ex : `!${ex}`)
+        }
         if (outputMode === "files") rgArgs.push("-l")
         else if (outputMode === "count") rgArgs.push("-c")
-        else rgArgs.push("-n")
+        else {
+          rgArgs.push("-n")
+          if (ctxLines > 0) rgArgs.push("-C", String(ctxLines))
+        }
         rgArgs.push("--", pattern, targetPath)
 
-        const rg = spawnSync("rg", rgArgs, { cwd: statSync(targetPath).isDirectory() ? targetPath : dirname(targetPath), encoding: "utf8", timeout: 10_000, maxBuffer: 2 * 1024 * 1024 })
+        const rg = spawnSync("rg", rgArgs, {
+          cwd: isSingleFile ? dirname(targetPath) : targetPath,
+          encoding: "utf8",
+          timeout: 12_000,
+          maxBuffer: 4 * 1024 * 1024,
+        })
         if (!rg.error && (rg.status === 0 || rg.status === 1)) {
           const rawLines = (rg.stdout || "").split(/\r?\n/).filter(Boolean)
           const matches: Array<{ path: string; line?: number; text?: string; count?: number }> = []
@@ -845,25 +874,31 @@ export class PcBridgeClient {
             } else if (outputMode === "count") {
               const idx = line.lastIndexOf(":")
               if (idx > 0) matches.push({ path: line.slice(0, idx), count: Number(line.slice(idx + 1)) || 0 })
+            } else if (isSingleFile) {
+              const m = /^(\d+)[:-](.*)$/.exec(line)
+              if (m) matches.push({ path: targetPath, line: Number(m[1]), text: formatSnippet(m[2]) })
+              else {
+                const m2 = /^(.+?)[:-](\d+)[:-](.*)$/.exec(line)
+                if (m2) matches.push({ path: m2[1], line: Number(m2[2]), text: formatSnippet(m2[3]) })
+              }
             } else {
               const m = /^(.+?)[:-](\d+)[:-](.*)$/.exec(line)
-              if (m) matches.push({ path: m[1], line: Number(m[2]), text: m[3].slice(0, 300) })
+              if (m) matches.push({ path: m[1], line: Number(m[2]), text: formatSnippet(m[3]) })
             }
           }
           return { engine: "rg", outputMode, matches, truncated: rawLines.length > maxResults }
         }
 
-        let regex: RegExp
-        try {
-          regex = new RegExp(pattern, args.case_insensitive ? "i" : "")
-        } catch {
-          regex = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), args.case_insensitive ? "i" : "")
-        }
+        const regex = matchRe
         const globRe = typeof args.glob === "string" && args.glob.trim() ? pcGlobToRegex(args.glob.trim()) : null
+        const excludeRe =
+          typeof args.exclude_glob === "string" && args.exclude_glob.trim()
+            ? pcGlobToRegex(args.exclude_glob.trim().replace(/^!/, ""))
+            : null
         const matches: Array<{ path: string; line?: number; text?: string; count?: number }> = []
         let truncated = false
         const filesToScan: string[] = []
-        if (statSync(targetPath).isFile()) {
+        if (isSingleFile) {
           filesToScan.push(targetPath)
         } else {
           const walk = (dir: string, depth: number) => {
@@ -881,12 +916,14 @@ export class PcBridgeClient {
               else {
                 const rel = relative(targetPath, full).replace(/\\/g, "/")
                 if (globRe && !globRe.test(rel) && !globRe.test(item.name)) continue
+                if (excludeRe && (excludeRe.test(rel) || excludeRe.test(item.name))) continue
                 filesToScan.push(full)
               }
             }
           }
           walk(targetPath, 0)
         }
+        const maxFileBytes = isSingleFile ? 16 * 1024 * 1024 : 2 * 1024 * 1024
         for (const full of filesToScan) {
           if (matches.length >= maxResults) {
             truncated = true
@@ -894,7 +931,7 @@ export class PcBridgeClient {
           }
           try {
             const st = statSync(full)
-            if (st.size > 512 * 1024) continue
+            if (st.size > maxFileBytes) continue
             const buf = readFileSync(full)
             if (buf.subarray(0, 2048).includes(0)) continue
             const lines = buf.toString("utf8").split(/\r?\n/)
@@ -908,7 +945,17 @@ export class PcBridgeClient {
             } else {
               for (let i = 0; i < lines.length; i++) {
                 if (!regex.test(lines[i])) continue
-                matches.push({ path: rel, line: i + 1, text: lines[i].slice(0, 280) })
+                if (ctxLines > 0) {
+                  const from = Math.max(0, i - ctxLines)
+                  const to = Math.min(lines.length - 1, i + ctxLines)
+                  const block = lines
+                    .slice(from, to + 1)
+                    .map((l, off) => `${from + off + 1}${from + off === i ? ":" : "-"} ${formatSnippet(l)}`)
+                    .join("\n")
+                  matches.push({ path: rel, line: i + 1, text: block })
+                } else {
+                  matches.push({ path: rel, line: i + 1, text: formatSnippet(lines[i]) })
+                }
                 if (matches.length >= maxResults) {
                   truncated = true
                   break
@@ -972,16 +1019,19 @@ export class PcBridgeClient {
 
       case "pc_edit_file": {
         const target = resolve(String(args.path || ""))
-        const oldText = String(args.old_text || "")
-        const newText = String(args.new_text ?? "")
         const original = readFileSync(target, "utf8")
-        const { updated, replaced } = applySinglePcTextEdit(
-          original,
-          oldText,
-          newText,
-          target,
-          Boolean(args.replace_all)
-        )
+        const { updated, replaced } = applyFlexiblePcTextEdit(original, target, {
+          oldText: args.old_text !== undefined ? String(args.old_text) : undefined,
+          newText: String(args.new_text ?? ""),
+          replaceAll: Boolean(args.replace_all),
+          startLine: typeof args.start_line === "number" ? args.start_line : undefined,
+          endLine: typeof args.end_line === "number" ? args.end_line : undefined,
+          insertAtLine: typeof args.insert_at_line === "number" ? args.insert_at_line : undefined,
+          insertAfter: typeof args.insert_after === "string" ? args.insert_after : undefined,
+          insertBefore: typeof args.insert_before === "string" ? args.insert_before : undefined,
+          regex: Boolean(args.regex),
+          caseInsensitive: Boolean(args.case_insensitive),
+        })
         writeFileSync(target, updated, "utf8")
         const stats = computePcLineDiff(original, updated)
         const diff = buildPcCompactDiff(target, original, updated)
@@ -998,13 +1048,18 @@ export class PcBridgeClient {
         for (let i = 0; i < rawEdits.length; i++) {
           const obj = rawEdits[i] && typeof rawEdits[i] === "object" ? (rawEdits[i] as Record<string, unknown>) : {}
           try {
-            const res = applySinglePcTextEdit(
-              current,
-              String(obj.old_text ?? obj.oldText ?? ""),
-              String(obj.new_text ?? obj.newText ?? ""),
-              target,
-              Boolean(obj.replace_all ?? obj.replaceAll)
-            )
+            const res = applyFlexiblePcTextEdit(current, target, {
+              oldText: obj.old_text !== undefined || obj.oldText !== undefined ? String(obj.old_text ?? obj.oldText ?? "") : undefined,
+              newText: String(obj.new_text ?? obj.newText ?? ""),
+              replaceAll: Boolean(obj.replace_all ?? obj.replaceAll),
+              startLine: typeof obj.start_line === "number" ? obj.start_line : typeof obj.startLine === "number" ? obj.startLine : undefined,
+              endLine: typeof obj.end_line === "number" ? obj.end_line : typeof obj.endLine === "number" ? obj.endLine : undefined,
+              insertAtLine: typeof obj.insert_at_line === "number" ? obj.insert_at_line : typeof obj.insertAtLine === "number" ? obj.insertAtLine : undefined,
+              insertAfter: typeof obj.insert_after === "string" ? obj.insert_after : typeof obj.insertAfter === "string" ? obj.insertAfter : undefined,
+              insertBefore: typeof obj.insert_before === "string" ? obj.insert_before : typeof obj.insertBefore === "string" ? obj.insertBefore : undefined,
+              regex: Boolean(obj.regex),
+              caseInsensitive: Boolean(obj.case_insensitive ?? obj.caseInsensitive),
+            })
             current = res.updated
             totalReplaced += res.replaced
           } catch (err) {

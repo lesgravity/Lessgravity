@@ -328,6 +328,18 @@ function describeToolAction(
       target = String(args.path || "")
       icon = "read"
       break
+    case "sandbox_read_files":
+    case "pc_read_files":
+      title = `${prefix}Пакетное чтение`
+      target = Array.isArray(args.files) ? `${args.files.length} файл.` : ""
+      icon = "read"
+      break
+    case "sandbox_file_outline":
+    case "pc_file_outline":
+      title = `${prefix}Структура файла`
+      target = String(args.path || "")
+      icon = "read"
+      break
     case "sandbox_write_file":
     case "pc_write_file":
       title = `${prefix}Запись файла`
@@ -545,6 +557,14 @@ function extractTurnWorkSummary(steps: TimelineStep[]): TurnWorkSummary | null {
     if (
       s.toolName === "sandbox_read_file" ||
       s.toolName === "pc_read_file" ||
+      s.toolName === "sandbox_read_files" ||
+      s.toolName === "pc_read_files" ||
+      s.toolName === "sandbox_file_outline" ||
+      s.toolName === "pc_file_outline" ||
+      s.toolName === "sandbox_grep" ||
+      s.toolName === "pc_grep" ||
+      s.toolName === "sandbox_glob" ||
+      s.toolName === "pc_glob" ||
       s.toolName === "sandbox_search_files" ||
       s.toolName === "sandbox_list_files" ||
       s.toolName === "pc_list_dir" ||

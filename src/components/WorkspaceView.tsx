@@ -1691,7 +1691,7 @@ export function WorkspaceView({
               isNearBottomRef.current = near
               setShowScrollBottom(!near && messages.length > 2)
             }}
-            className="flex-1 overflow-y-auto px-6 py-5 space-y-4 relative min-w-0"
+            className={`flex-1 overflow-y-auto px-6 pb-5 space-y-4 relative min-w-0 ${activePlan ? "pt-14" : "pt-5"}`}
           >
           {timelineEntries.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4 lg-fade-up">
