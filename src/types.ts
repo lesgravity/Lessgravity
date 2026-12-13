@@ -58,7 +58,28 @@ export interface DesktopBridgeApi {
     logs: string
     error?: string
   }>
+  dockerCleanupOld?: () => Promise<{
+    ok: boolean
+    removedContainers: string[]
+    removedImages: string[]
+  }>
   dockerGetUpdateProgress?: () => Promise<DockerUpdateProgress>
+  localApiScan?: (extraPorts?: number[]) => Promise<{
+    servers: Array<{
+      id: string
+      software: string
+      name: string
+      host: string
+      port: number
+      baseUrl: string
+      displayUrl: string
+      provider: string
+      models: string[]
+      modelCount: number
+      latencyMs: number
+      requiresAuth: boolean
+    }>
+  }>
   onDockerUpdateProgress?: (cb: (progress: DockerUpdateProgress) => void) => () => void
   importerScanAiApps: () => Promise<{
     apps: DiscoveredAiAppSummary[]

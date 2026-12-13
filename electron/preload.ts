@@ -13,7 +13,9 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   dockerLogs: (tail?: number) => ipcRenderer.invoke("docker:logs", tail),
   dockerDeployLogs: () => ipcRenderer.invoke("docker:deploy-logs"),
   dockerUpdateVersion: (targetTag?: string) => ipcRenderer.invoke("docker:update-version", targetTag),
+  dockerCleanupOld: () => ipcRenderer.invoke("docker:cleanup-old"),
   dockerGetUpdateProgress: () => ipcRenderer.invoke("docker:get-update-progress"),
+  localApiScan: (extraPorts?: number[]) => ipcRenderer.invoke("local-api:scan", extraPorts),
   onDockerUpdateProgress: (cb: (progress: unknown) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, progress: unknown) => cb(progress)
     ipcRenderer.on("docker:update-progress", listener)

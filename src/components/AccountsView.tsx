@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import {
   ArrowDown,
   ArrowUp,
+  Cpu,
   Download,
   ExternalLink,
   Globe,
@@ -86,7 +87,7 @@ export function AccountsView({
   const [statsOpen, setStatsOpen] = useState(false)
   const [editingAccount, setEditingAccount] = useState<SanitizedAccount | null>(null)
   const [addModal, setAddModal] = useState<{
-    tab: "quick" | "import"
+    tab: "quick" | "local" | "import"
     provider?: ProviderCardDef | null
     autoStart?: boolean
   } | null>(null)
@@ -449,6 +450,14 @@ export function AccountsView({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" /> Импорт JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => setAddModal({ tab: "local" })}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-200 cursor-pointer transition"
+            title="Автоматически найти запущенные локальные API (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM и др.) и подключить в 1 клик"
+          >
+            <Cpu className="w-3.5 h-3.5" /> Локальные API
           </button>
           <button
             type="button"

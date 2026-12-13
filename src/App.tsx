@@ -330,7 +330,7 @@ export function App() {
 
   const client = useMemo(
     () => (activeProfile ? new EngineApiClient(activeProfile.url, activeProfile.apiKey) : null),
-    [activeProfile]
+    [activeProfile?.url, activeProfile?.apiKey]
   )
 
   async function refreshUpdateStatus(force = false) {
@@ -1207,27 +1207,31 @@ export function App() {
   }
 
   if (!activeProfile || !auth || !client) {
-    if (booting && autoConnectingName) {
+    if (booting) {
       return (
         <div className="h-screen w-screen bg-[#09090d] text-zinc-100 flex flex-col items-center justify-center gap-4">
           <LessgravityLogo size={42} />
           <div className="text-center space-y-1">
             <div className="text-sm font-semibold text-white">
-              Подключение к {autoConnectingName}...
+              {autoConnectingName ? `Подключение к ${autoConnectingName}...` : "Загрузка Lessgravity..."}
             </div>
-            <div className="text-xs text-zinc-500">Восстанавливаем последний сервер</div>
+            <div className="text-xs text-zinc-500">
+              {autoConnectingName ? "Восстанавливаем последний сервер" : "Инициализация рабочего пространства"}
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              localStorage.setItem(MANUAL_DISCONNECT_KEY, "1")
-              setAutoConnectingName(null)
-              setBooting(false)
-            }}
-            className="mt-1 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer"
-          >
-            Выбрать другой сервер
-          </button>
+          {autoConnectingName && (
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.setItem(MANUAL_DISCONNECT_KEY, "1")
+                setAutoConnectingName(null)
+                setBooting(false)
+              }}
+              className="mt-1 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer"
+            >
+              Выбрать другой сервер
+            </button>
+          )}
         </div>
       )
     }

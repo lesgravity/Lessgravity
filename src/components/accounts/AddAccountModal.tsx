@@ -6,10 +6,13 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Cpu,
   ExternalLink,
   Globe,
   KeyRound,
   Loader2,
+  PlugZap,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   X,
@@ -19,11 +22,29 @@ import { toast } from "../../toast"
 import type { SanitizedAccount, SanitizedProxy } from "../../types"
 import { PROVIDER_CARDS, type ProviderCardDef } from "./provider-cards"
 
+interface DiscoveredLocalApi {
+  id: string
+  software: string
+  name: string
+  host: string
+  port: number
+  baseUrl: string
+  displayUrl: string
+  provider: string
+  models: string[]
+  modelCount: number
+  latencyMs: number
+  requiresAuth: boolean
+  alreadyConnected: boolean
+  existingAccountId?: string
+  hostOnlyFallback?: boolean
+}
+
 interface AddAccountModalProps {
   client: EngineApiClient
   isAdmin: boolean
   proxies: SanitizedProxy[]
-  initialTab: "quick" | "import"
+  initialTab: "quick" | "local" | "import"
   initialProvider?: ProviderCardDef | null
   autoStartOAuth?: boolean
   onClose: () => void
@@ -40,7 +61,7 @@ export function AddAccountModal({
   onClose,
   onAdded,
 }: AddAccountModalProps) {
-  const [modalTab, setModalTab] = useState<"quick" | "import">(initialTab)
+  const [modalTab, setModalTab] = useState<"quick" | "local" | "import">(initialTab)
   const [selectedProvider, setSelectedProvider] = useState<ProviderCardDef | null>(initialProvider)
   const [oauthWaiting, setOauthWaiting] = useState<{
     provider: ProviderCardDef
@@ -93,6 +114,16 @@ export function AddAccountModal({
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [importJson, setImportJson] = useState("")
+
+  // Local AI API auto-discovery state
+  const [scanningLocal, setScanningLocal] = useState(false)
+  const [localServers, setLocalServers] = useState<DiscoveredLocalApi[]>([])
+  const [localRunningInDocker, setLocalRunningInDocker] = useState(false)
+  const [localScannedOnce, setLocalScannedOnce] = useState(false)
+  const [localCustomInput, setLocalCustomInput] = useState("")
+  const [localApiKeys, setLocalApiKeys] = useState<Record<string, string>>({})
+  const [connectingLocalId, setConnectingLocalId] = useState<string | null>(null)
+  const [connectingAllLocal, setConnectingAllLocal] = useState(false)
 
   const countryOptions = (() => {
     const map = new Map<string, number>()
@@ -560,6 +591,130 @@ export function AddAccountModal({
     }
   }
 
+  async function runLocalApiDiscovery(extraInput?: string) {
+    setScanningLocal(true)
+    try {
+      const extraRaw = (extraInput ?? localCustomInput).trim()
+      const extraUrls: string[] = []
+      const extraPorts: number[] = []
+      if (extraRaw) {
+        if (/^:?\d{2,5}$/.test(extraRaw)) {
+          const p = Number(extraRaw.replace(/^:/, ""))
+          if (p >= 1 && p <= 65535) extraPorts.push(p)
+        } else {
+          extraUrls.push(extraRaw)
+        }
+      }
+
+      const [engineRes, hostRes] = await Promise.all([
+        client
+          .post<{
+            runningInDocker: boolean
+            scannedPorts: number[]
+            servers: DiscoveredLocalApi[]
+          }>("/api/accounts/discover-local", {
+            ...(extraUrls.length > 0 ? { extraUrls } : {}),
+            ...(extraPorts.length > 0 ? { extraPorts } : {}),
+          })
+          .catch(() => null),
+        window.lessgravityDesktop?.localApiScan
+          ? window.lessgravityDesktop.localApiScan(extraPorts.length > 0 ? extraPorts : undefined).catch(() => null)
+          : Promise.resolve(null),
+      ])
+
+      const inDocker = Boolean(engineRes?.runningInDocker)
+      setLocalRunningInDocker(inDocker)
+
+      const merged = new Map<string, DiscoveredLocalApi>()
+      for (const s of engineRes?.servers || []) {
+        merged.set(`port:${s.port}:${s.host === "host.docker.internal" || s.host === "127.0.0.1" ? "local" : s.host}`, s)
+      }
+      for (const hs of hostRes?.servers || []) {
+        const key = `port:${hs.port}:local`
+        if (!merged.has(key)) {
+          const mappedBaseUrl = inDocker
+            ? hs.baseUrl.replace("127.0.0.1", "host.docker.internal")
+            : hs.baseUrl
+          merged.set(key, {
+            ...hs,
+            baseUrl: mappedBaseUrl,
+            alreadyConnected: false,
+            hostOnlyFallback: inDocker,
+          })
+        } else {
+          const existing = merged.get(key)!
+          if (hs.models.length > existing.models.length) {
+            existing.models = Array.from(new Set([...existing.models, ...hs.models]))
+            existing.modelCount = existing.models.length
+          }
+        }
+      }
+
+      const list = Array.from(merged.values()).sort(
+        (a, b) => Number(a.alreadyConnected) - Number(b.alreadyConnected) || b.modelCount - a.modelCount || a.port - b.port
+      )
+      setLocalServers(list)
+      setLocalScannedOnce(true)
+    } catch (err) {
+      toast.error(err, "Не удалось просканировать локальные API")
+    } finally {
+      setScanningLocal(false)
+    }
+  }
+
+  useEffect(() => {
+    if (modalTab === "local" && !localScannedOnce && !scanningLocal) {
+      runLocalApiDiscovery().catch(() => {})
+    }
+  }, [modalTab])
+
+  async function handleConnectLocalServers(targets: DiscoveredLocalApi[]) {
+    if (targets.length === 0) return
+    const isBulk = targets.length > 1
+    if (isBulk) setConnectingAllLocal(true)
+    else setConnectingLocalId(targets[0].id)
+    try {
+      const res = await client.post<{
+        ok: boolean
+        connected: Array<{ label?: string; models?: string[] }>
+        updated: Array<{ label?: string; models?: string[] }>
+        errors: string[]
+      }>("/api/accounts/connect-local", {
+        servers: targets.map((s) => ({
+          baseUrl: s.baseUrl,
+          label: `${s.name} (:${s.port})`,
+          name: s.name,
+          software: s.software,
+          provider: s.provider,
+          apiKey: localApiKeys[s.id]?.trim() || undefined,
+          models: s.models,
+          isShared: isAdmin,
+        })),
+      })
+      const totalOk = (res.connected?.length || 0) + (res.updated?.length || 0)
+      if (totalOk > 0) {
+        const totalModels = [...(res.connected || []), ...(res.updated || [])].reduce(
+          (acc, item) => acc + (item.models?.length || 0),
+          0
+        )
+        toast.success(
+          res.connected.length > 0
+            ? `Локальный API подключён (${totalOk}) · моделей: ${totalModels}`
+            : `Локальный API обновлён · моделей: ${totalModels}`
+        )
+        await onAdded()
+        await runLocalApiDiscovery()
+      } else if (res.errors?.length) {
+        toast.error(res.errors[0], "Ошибка подключения локального API")
+      }
+    } catch (err) {
+      toast.error(err, "Не удалось подключить локальный API")
+    } finally {
+      setConnectingAllLocal(false)
+      setConnectingLocalId(null)
+    }
+  }
+
   async function handleBatchImport() {
     try {
       const parsed = JSON.parse(importJson)
@@ -595,6 +750,15 @@ export function AddAccountModal({
               </button>
               <button
                 type="button"
+                onClick={() => setModalTab("local")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer inline-flex items-center gap-1 ${
+                  modalTab === "local" ? "bg-emerald-600/35 text-emerald-100" : "text-zinc-400"
+                }`}
+              >
+                <Cpu className="w-3 h-3" /> Локальные API
+              </button>
+              <button
+                type="button"
                 onClick={() => setModalTab("import")}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
                   modalTab === "import" ? "bg-violet-600/35 text-white" : "text-zinc-400"
@@ -610,7 +774,185 @@ export function AddAccountModal({
         </div>
 
         <div className="p-5 max-h-[76vh] overflow-y-auto space-y-4">
-          {modalTab === "import" ? (
+          {modalTab === "local" ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-white">Автопоиск локальных AI-серверов</div>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    Автоматически находит запущенные Ollama, LM Studio, llama.cpp, vLLM, Jan, MLX-LM, KoboldCPP, LiteLLM и подключает напрямую (без прокси, $0).
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {localServers.filter((s) => !s.alreadyConnected).length >= 2 && (
+                    <button
+                      type="button"
+                      disabled={connectingAllLocal || scanningLocal}
+                      onClick={() =>
+                        handleConnectLocalServers(localServers.filter((s) => !s.alreadyConnected))
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-[11px] font-semibold text-white cursor-pointer"
+                    >
+                      {connectingAllLocal ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <PlugZap className="w-3.5 h-3.5" />
+                      )}
+                      Подключить все ({localServers.filter((s) => !s.alreadyConnected).length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={scanningLocal}
+                    onClick={() => runLocalApiDiscovery()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.1] text-[11px] font-medium text-zinc-200 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${scanningLocal ? "animate-spin" : ""}`} />
+                    {scanningLocal ? "Поиск..." : "Найти снова"}
+                  </button>
+                </div>
+              </div>
+
+              {/* Optional custom port / LAN GPU server probe */}
+              <div className="flex gap-2">
+                <input
+                  value={localCustomInput}
+                  onChange={(e) => setLocalCustomInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && localCustomInput.trim()) {
+                      runLocalApiDiscovery(localCustomInput)
+                    }
+                  }}
+                  placeholder="Свой порт или адрес в локальной сети (напр. 9000 или http://192.168.1.50:11434)"
+                  className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500"
+                />
+                <button
+                  type="button"
+                  disabled={scanningLocal || !localCustomInput.trim()}
+                  onClick={() => runLocalApiDiscovery(localCustomInput)}
+                  className="px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-40 text-xs font-medium text-zinc-100 cursor-pointer"
+                >
+                  Проверить
+                </button>
+              </div>
+
+              {scanningLocal && localServers.length === 0 ? (
+                <div className="rounded-2xl border border-white/[0.08] bg-[#0b0c12] p-8 text-center space-y-2.5">
+                  <Loader2 className="w-7 h-7 text-emerald-400 animate-spin mx-auto" />
+                  <div className="text-xs font-medium text-zinc-200">
+                    Сканируем локальные порты (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM...)
+                  </div>
+                </div>
+              ) : localServers.length === 0 ? (
+                <div className="rounded-2xl border border-white/[0.08] bg-[#0b0c12] p-6 text-center space-y-3">
+                  <Cpu className="w-8 h-8 text-zinc-500 mx-auto" />
+                  <div className="text-xs font-semibold text-zinc-200">
+                    Запущенных локальных AI-серверов не найдено
+                  </div>
+                  <p className="text-[11px] text-zinc-400 max-w-md mx-auto">
+                    Запустите <strong>Ollama</strong> (:11434), <strong>LM Studio</strong> (:1234, Local Server),{" "}
+                    <strong>llama-server</strong> (:8080), <strong>vLLM</strong> (:8000), <strong>Jan</strong> (:1337) или{" "}
+                    <strong>MLX-LM</strong> (:11435) и нажмите «Найти снова» — приложение само обнаружит и подключит модели.
+                  </p>
+                  {localRunningInDocker && (
+                    <div className="text-[10px] text-amber-300/80 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2 max-w-md mx-auto">
+                      Движок работает в Docker — убедитесь, что локальный сервер слушает на <code>0.0.0.0</code> или доступен через{" "}
+                      <code>host.docker.internal</code> (для Ollama: <code>OLLAMA_HOST=0.0.0.0</code>).
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {localServers.map((srv) => {
+                    const isBusy = connectingAllLocal || connectingLocalId === srv.id
+                    return (
+                      <div
+                        key={srv.id}
+                        className={`rounded-2xl border p-3.5 space-y-2.5 transition ${
+                          srv.alreadyConnected
+                            ? "border-emerald-500/30 bg-emerald-500/[0.05]"
+                            : "border-white/[0.1] bg-[#0b0c12]"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-white">{srv.name}</span>
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300">
+                                {srv.displayUrl}
+                              </span>
+                              <span className="text-[10px] text-zinc-500">{srv.latencyMs} мс</span>
+                              {srv.alreadyConnected && (
+                                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 font-medium">
+                                  <Check className="w-3 h-3" /> Подключён
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-zinc-400 mt-1">
+                              {srv.modelCount > 0
+                                ? `Найдено моделей: ${srv.modelCount}`
+                                : srv.requiresAuth
+                                  ? "Сервер найден (требуется API-ключ)"
+                                  : "Сервер запущен, но модели ещё не загружены"}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleConnectLocalServers([srv])}
+                            className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition ${
+                              srv.alreadyConnected
+                                ? "bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200"
+                                : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                            } disabled:opacity-45`}
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : srv.alreadyConnected ? (
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            ) : (
+                              <PlugZap className="w-3.5 h-3.5" />
+                            )}
+                            {srv.alreadyConnected ? "Обновить" : "Подключить"}
+                          </button>
+                        </div>
+
+                        {srv.models.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {srv.models.slice(0, 8).map((m) => (
+                              <span
+                                key={m}
+                                className="text-[10px] font-mono px-2 py-0.5 rounded-lg bg-white/[0.04] border border-white/[0.07] text-zinc-300"
+                              >
+                                {m}
+                              </span>
+                            ))}
+                            {srv.models.length > 8 && (
+                              <span className="text-[10px] px-2 py-0.5 text-zinc-500">
+                                +{srv.models.length - 8} ещё
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {srv.requiresAuth && (
+                          <input
+                            type="password"
+                            value={localApiKeys[srv.id] || ""}
+                            onChange={(e) =>
+                              setLocalApiKeys((prev) => ({ ...prev, [srv.id]: e.target.value }))
+                            }
+                            placeholder="API-ключ локального сервера (если задан)..."
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-1.5 text-xs font-mono text-zinc-100"
+                          />
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          ) : modalTab === "import" ? (
             <div className="space-y-3">
               <p className="text-xs text-zinc-400">
                 Вставьте JSON из <strong>Antigravity-Manager</strong>,{" "}

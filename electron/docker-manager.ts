@@ -670,6 +670,7 @@ ${dataVolBlock}
     }
 
     this.pushLog("Lessgravity Engine is LIVE locally! Admin panel unlocked automatically.")
+    await this.cleanupOldEngineArtifacts().catch(() => {})
     return {
       ok: true,
       url,
@@ -806,6 +807,8 @@ ${dataVolBlock}
           return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
         }
 
+        await this.cleanupOldEngineArtifacts().catch(() => {})
+
         this.setUpdateProgress({
           status: "done",
           targetTag: cleanTag,
@@ -820,6 +823,135 @@ ${dataVolBlock}
 
     this.activeUpdatePromise = run()
     return await this.activeUpdatePromise
+  }
+
+  /**
+   * Safely cleans up stale stopped rollback/self-updater containers and unused old/dangling
+   * `ghcr.io/lesgravity/lessgravity-engine` Docker images after deploy/update.
+   * Never removes images used by any existing container or any non-Lessgravity images.
+   */
+  async cleanupOldEngineArtifacts(): Promise<{
+    ok: boolean
+    removedContainers: string[]
+    removedImages: string[]
+  }> {
+    const removedContainers: string[] = []
+    const removedImages: string[] = []
+    const env = buildDockerEnv()
+    const staleContainerRe = /^(?:lessgravity-engine(?:-local)?-rollback-\d+|lessgravity-self-updater-\d+)$/i
+
+    try {
+      // 1. Remove stale stopped rollback/self-updater helper containers
+      const { stdout: psOut } = await execFileAsync(
+        "docker",
+        ["ps", "-a", "--format", "{{.ID}}\t{{.Names}}\t{{.State}}"],
+        { timeout: 10_000, env }
+      )
+      for (const line of psOut.split(/\r?\n/)) {
+        const [id, name, state] = line.split("\t")
+        if (!id || !name) continue
+        const cleanState = (state || "").trim().toLowerCase()
+        if (cleanState === "running" || cleanState === "restarting" || cleanState === "paused") continue
+        if (!staleContainerRe.test(name.trim())) continue
+        try {
+          await execFileAsync("docker", ["rm", "-f", id.trim()], { timeout: 10_000, env })
+          removedContainers.push(name.trim())
+        } catch {
+          // non-fatal
+        }
+      }
+
+      // 2. Collect exact full image IDs referenced by ALL remaining containers
+      const inUseIds = new Set<string>()
+      const { stdout: allCidsOut } = await execFileAsync("docker", ["ps", "-aq"], {
+        timeout: 10_000,
+        env,
+      })
+      const allCids = allCidsOut
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      if (allCids.length > 0) {
+        const { stdout: cImgsOut } = await execFileAsync(
+          "docker",
+          ["inspect", "--format", "{{.Image}}", ...allCids],
+          { timeout: 10_000, env }
+        )
+        for (const imgId of cImgsOut.split(/\r?\n/)) {
+          const clean = imgId.trim()
+          if (clean) inUseIds.add(clean)
+        }
+      }
+
+      // 3. Inspect local top-level images and remove ONLY unused lessgravity-engine images
+      const { stdout: imgIdsOut } = await execFileAsync("docker", ["images", "-q", "--no-trunc"], {
+        timeout: 10_000,
+        env,
+      })
+      const uniqueImgIds = Array.from(
+        new Set(
+          imgIdsOut
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter((id) => Boolean(id) && !inUseIds.has(id))
+        )
+      )
+
+      if (uniqueImgIds.length > 0) {
+        const { stdout: inspectOut } = await execFileAsync("docker", ["image", "inspect", ...uniqueImgIds], {
+          timeout: 15_000,
+          maxBuffer: 8 * 1024 * 1024,
+          env,
+        })
+        const parsed = JSON.parse(inspectOut) as Array<{
+          Id?: string
+          RepoTags?: string[] | null
+          RepoDigests?: string[] | null
+          Config?: { Labels?: Record<string, string> | null }
+        }>
+        for (const img of parsed) {
+          const id = String(img?.Id || "").trim()
+          if (!id || inUseIds.has(id)) continue
+          const tags = Array.isArray(img.RepoTags) ? img.RepoTags : []
+          const digests = Array.isArray(img.RepoDigests) ? img.RepoDigests : []
+          const labels = img.Config?.Labels || {}
+          const matchesTag = tags.some((t) => {
+            const l = String(t || "").toLowerCase()
+            return (
+              l.includes("lesgravity/lessgravity-engine") ||
+              l.startsWith("lessgravity-engine:") ||
+              l.includes("/lessgravity-engine:")
+            )
+          })
+          const matchesDigest = digests.some((d) => {
+            const l = String(d || "").toLowerCase()
+            return l.includes("lesgravity/lessgravity-engine") || l.includes("/lessgravity-engine@")
+          })
+          const matchesLabel =
+            String(labels["org.opencontainers.image.title"] || "").toLowerCase() === "lessgravity-engine" ||
+            String(labels["org.opencontainers.image.source"] || "").toLowerCase() ===
+              "https://github.com/lesgravity/lessgravity-engine"
+
+          if (!matchesTag && !matchesDigest && !matchesLabel) continue
+          const label = tags.find((t) => t && t !== "<none>:<none>") || `dangling:${id.replace(/^sha256:/, "").slice(0, 12)}`
+          try {
+            await execFileAsync("docker", ["rmi", id], { timeout: 15_000, env })
+            removedImages.push(label)
+          } catch {
+            // ignore if another container grabbed it concurrently
+          }
+        }
+      }
+
+      if (removedContainers.length > 0 || removedImages.length > 0) {
+        this.pushLog(
+          `Docker cleanup: removed ${removedContainers.length} stale container(s) and ${removedImages.length} old engine image(s).`
+        )
+      }
+      return { ok: true, removedContainers, removedImages }
+    } catch {
+      return { ok: false, removedContainers, removedImages }
+    }
   }
 
   async controlContainer(action: "start" | "stop" | "restart"): Promise<{ ok: boolean; output: string }> {

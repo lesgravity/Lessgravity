@@ -450,15 +450,35 @@ function describeToolAction(
       icon = "cpu"
       break
     case "subagent_list":
-      title = "Список субагентов"
+      title = "Субагенты и модели"
+      target = ""
+      icon = "cpu"
+      break
+    case "subagent_read_chat":
+      title = "Чтение чата субагента"
+      target = truncateText(String(args.subagent_id || args.agent_name || ""), 64)
+      icon = "cpu"
+      break
+    case "subagent_send_message":
+      title = "Сообщение субагенту"
+      target = truncateText(
+        [args.to ? `→ ${args.to}` : "", args.message].filter((x) => typeof x === "string" && x.trim()).join(": "),
+        68
+      )
+      icon = "cpu"
+      break
+    case "subagent_read_messages":
+      title = "Сообщения субагентов"
       target = ""
       icon = "cpu"
       break
     case "agent_delegate":
       title = "Субагент"
       target = truncateText(
-        String(args.role || args.agent_name || args.task || ""),
-        68
+        [args.role || args.agent_name || args.task, args.model ? `[${args.model}]` : ""]
+          .filter((x) => typeof x === "string" && x.trim())
+          .join(" "),
+        72
       )
       icon = "cpu"
       break
@@ -484,7 +504,8 @@ function describeToolAction(
         summary = truncateText(String(res.error || "ошибка"), 48)
       } else if (typeof res.steps === "number" && typeof res.agent === "string") {
         const dur = typeof res.durationMs === "number" && res.durationMs > 0 ? ` · ${formatDurationMs(res.durationMs)}` : ""
-        summary = `${pluralStepsRu(res.steps)}${dur}`
+        const mdl = typeof res.model === "string" && res.model ? ` · ${res.model}` : ""
+        summary = `${pluralStepsRu(res.steps)}${mdl}${dur}`
       } else if (Array.isArray(res.results) && typeof res.succeeded === "number") {
         summary = `${res.succeeded}/${res.results.length} готово`
       } else if (res.subagent && typeof res.subagent === "object") {

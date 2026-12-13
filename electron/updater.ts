@@ -473,9 +473,15 @@ export class DesktopUpdater {
     const macBundle = detectCurrentMacAppBundle()
     if (macBundle) {
       try {
+        const pid = process.pid
         const child = spawn(
           "/bin/sh",
-          ["-c", 'sleep 0.35; open -n "$1"', "_", macBundle],
+          [
+            "-c",
+            `i=0; while kill -0 ${pid} 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; open "$1"`,
+            "_",
+            macBundle,
+          ],
           { detached: true, stdio: "ignore" }
         )
         child.unref()

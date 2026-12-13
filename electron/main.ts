@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import os from "node:os"
 import { basename, join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
+import { scanHostLocalApis } from "./local-api-scanner"
 import {
   cancelActiveOAuthHelper,
   clearOAuthCookies,
@@ -36,6 +37,12 @@ interface SavedServerProfile {
 }
 
 app.setName("Lessgravity")
+
+// Guarantee only a single desktop instance runs at once (prevents double-boot / duplicate windows)
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+}
 
 let mainWindow: BrowserWindow | null = null
 let dockerManager: DockerDeployManager
@@ -111,6 +118,12 @@ function setupApplicationMenu(): void {
 }
 
 function createWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    return
+  }
   const iconCandidate = join(__dirname, "../build/icon.png")
   mainWindow = new BrowserWindow({
     width: 1480,
@@ -152,7 +165,17 @@ function createWindow(): void {
   })
 }
 
-app.whenReady().then(() => {
+app.on("second-instance", () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  } else if (gotSingleInstanceLock && app.isReady()) {
+    createWindow()
+  }
+})
+
+if (gotSingleInstanceLock) app.whenReady().then(() => {
   setupApplicationMenu()
   const userData = app.getPath("userData")
   profilesPath = join(userData, "server-profiles.json")
@@ -221,7 +244,9 @@ app.whenReady().then(() => {
   ipcMain.handle("docker:update-version", (_e, targetTag?: string) =>
     dockerManager.updateLocalDockerVersion(targetTag)
   )
+  ipcMain.handle("docker:cleanup-old", () => dockerManager.cleanupOldEngineArtifacts())
   ipcMain.handle("docker:get-update-progress", () => dockerManager.getUpdateProgress())
+  ipcMain.handle("local-api:scan", (_e, extraPorts?: number[]) => scanHostLocalApis(extraPorts))
 
   // PC AI App Session & Project Importer + Local Claude Plugin Scanner
   ipcMain.handle("importer:scan", () => scanAllInstalledAiApps())
