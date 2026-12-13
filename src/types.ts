@@ -64,7 +64,16 @@ export interface DesktopBridgeApi {
     removedImages: string[]
   }>
   dockerGetUpdateProgress?: () => Promise<DockerUpdateProgress>
-  localApiScan?: (extraPorts?: number[]) => Promise<{
+  localApiScan?: (
+    opts?:
+      | number[]
+      | {
+          extraPorts?: number[]
+          extraUrls?: string[]
+          excludePorts?: number[]
+          timeoutMs?: number
+        }
+  ) => Promise<{
     servers: Array<{
       id: string
       software: string
@@ -78,7 +87,13 @@ export interface DesktopBridgeApi {
       modelCount: number
       latencyMs: number
       requiresAuth: boolean
+      source?: "engine" | "docker_host" | "pc_bridge" | "lan" | "electron"
+      reachableFromEngine?: boolean
+      unreachableReason?: string
+      processName?: string
     }>
+    listeningPorts?: number[]
+    lanIps?: string[]
   }>
   onDockerUpdateProgress?: (cb: (progress: DockerUpdateProgress) => void) => () => void
   importerScanAiApps: () => Promise<{

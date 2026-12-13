@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import os from "node:os"
 import { basename, join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
-import { scanHostLocalApis } from "./local-api-scanner"
+import { scanHostLocalApis, type ScanHostLocalApisOptions } from "./local-api-scanner"
 import {
   cancelActiveOAuthHelper,
   clearOAuthCookies,
@@ -246,7 +246,10 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   )
   ipcMain.handle("docker:cleanup-old", () => dockerManager.cleanupOldEngineArtifacts())
   ipcMain.handle("docker:get-update-progress", () => dockerManager.getUpdateProgress())
-  ipcMain.handle("local-api:scan", (_e, extraPorts?: number[]) => scanHostLocalApis(extraPorts))
+  ipcMain.handle(
+    "local-api:scan",
+    (_e, opts?: number[] | ScanHostLocalApisOptions) => scanHostLocalApis(opts)
+  )
 
   // PC AI App Session & Project Importer + Local Claude Plugin Scanner
   ipcMain.handle("importer:scan", () => scanAllInstalledAiApps())

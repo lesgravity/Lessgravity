@@ -1,4 +1,5 @@
 import type { ReactNode } from "react"
+import { Server } from "lucide-react"
 import {
   formatAmountInDisplayCurrency,
   formatTokens,
@@ -141,21 +142,24 @@ export function SubscriptionBadge({ name, tier }: { name?: string; tier?: string
   if (!raw) return null
   const label = raw === "API Key (PAYG)" || raw.toLowerCase() === "payg" ? "API Key" : raw
   const lower = `${label} ${tier || ""}`.toLowerCase()
-  const style = lower.includes("ultra")
-    ? "bg-amber-500/18 text-amber-200 border-amber-400/40"
-    : lower.includes("max")
-      ? "bg-orange-500/18 text-orange-200 border-orange-400/40"
-      : lower.includes("pro")
-        ? "bg-sky-500/18 text-sky-200 border-sky-400/40"
-        : lower.includes("plus")
-          ? "bg-emerald-500/18 text-emerald-200 border-emerald-400/40"
-          : lower.includes("team") || lower.includes("enterprise") || lower.includes("business")
-            ? "bg-indigo-500/18 text-indigo-200 border-indigo-400/40"
-            : lower.includes("api") || lower.includes("payg")
-              ? "bg-cyan-500/15 text-cyan-200 border-cyan-500/35"
-              : lower.includes("free")
-                ? "bg-zinc-600/20 text-zinc-300 border-zinc-500/35"
-                : "bg-violet-500/15 text-violet-200 border-violet-500/35"
+  const style =
+    lower.includes("local") || lower.includes("локаль")
+      ? "bg-emerald-500/18 text-emerald-200 border-emerald-400/40"
+      : lower.includes("ultra")
+        ? "bg-amber-500/18 text-amber-200 border-amber-400/40"
+        : lower.includes("max")
+          ? "bg-orange-500/18 text-orange-200 border-orange-400/40"
+          : lower.includes("pro")
+            ? "bg-sky-500/18 text-sky-200 border-sky-400/40"
+            : lower.includes("plus")
+              ? "bg-emerald-500/18 text-emerald-200 border-emerald-400/40"
+              : lower.includes("team") || lower.includes("enterprise") || lower.includes("business")
+                ? "bg-indigo-500/18 text-indigo-200 border-indigo-400/40"
+                : lower.includes("api") || lower.includes("payg")
+                  ? "bg-cyan-500/15 text-cyan-200 border-cyan-500/35"
+                  : lower.includes("free")
+                    ? "bg-zinc-600/20 text-zinc-300 border-zinc-500/35"
+                    : "bg-violet-500/15 text-violet-200 border-violet-500/35"
 
   return (
     <span
@@ -311,6 +315,127 @@ export function AccountQuotaGroupsView({
 
 export function isApiKeyAccount(acc: { authType?: string | null }): boolean {
   return acc.authType === "api_key" || acc.authType === "relay"
+}
+
+export function isLocalEndpointUrl(url?: string | null): boolean {
+  if (!url) return false
+  try {
+    const trimmed = url.trim()
+    if (!trimmed) return false
+    const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`)
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+    if (
+      h === "localhost" ||
+      h === "::1" ||
+      h === "0.0.0.0" ||
+      h === "host.docker.internal" ||
+      h === "gateway.docker.internal" ||
+      h.endsWith(".local") ||
+      h.endsWith(".lan")
+    ) {
+      return true
+    }
+    if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true
+    const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h)
+    if (m172) {
+      const second = Number(m172[1])
+      if (second >= 16 && second <= 31) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function isLocalApiAccount(acc: {
+  provider?: string | null
+  authType?: string | null
+  subscriptionName?: string | null
+  credentialSummary?: { baseUrl?: string | null } | null
+  quota?: { subscriptionName?: string | null; overallRemainingPct?: number } | null
+}): boolean {
+  if (isLocalEndpointUrl(acc.credentialSummary?.baseUrl)) return true
+  const sub = (acc.subscriptionName || acc.quota?.subscriptionName || "").trim().toLowerCase()
+  if (sub.startsWith("local api") || sub.startsWith("локальн")) return true
+  return false
+}
+
+export function formatLocalEndpointUrl(url?: string | null): string {
+  if (!url) return ""
+  const trimmed = url.trim()
+  if (!trimmed) return ""
+  try {
+    const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`)
+    const rawHost = u.hostname.toLowerCase()
+    const displayHost =
+      rawHost === "host.docker.internal" || rawHost === "gateway.docker.internal"
+        ? "127.0.0.1"
+        : u.hostname
+    const portPart = u.port ? `:${u.port}` : ""
+    const cleanPath = u.pathname.replace(/\/+$/, "").replace(/\/v1$/i, "")
+    const prefix = u.protocol === "https:" ? "https://" : ""
+    return `${prefix}${displayHost}${portPart}${cleanPath}`
+  } catch {
+    return trimmed.replace(/^http:\/\//i, "").replace(/\/v1\/?$/i, "").replace(/\/+$/, "")
+  }
+}
+
+export function AccountLocalServerView({
+  account,
+}: {
+  account: {
+    credentialSummary?: { baseUrl?: string | null } | null
+    totalRequests?: number
+    totalTokens?: number
+    stats?: { totalRequests?: number; totalTokens?: number }
+  }
+}) {
+  const rawBaseUrl = account.credentialSummary?.baseUrl || ""
+  const endpoint = formatLocalEndpointUrl(rawBaseUrl)
+  const totalRequests = account.totalRequests ?? account.stats?.totalRequests ?? 0
+  const totalTokens = account.totalTokens ?? account.stats?.totalTokens ?? 0
+
+  return (
+    <div className="rounded-xl border border-emerald-500/15 bg-[#0b0c13]/90 px-3 py-2.5 space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-200 min-w-0">
+          <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="truncate">Локальный сервер</span>
+        </span>
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+          Бесплатно · без лимитов
+        </span>
+      </div>
+
+      {endpoint && (
+        <div className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.03] border border-white/[0.05] px-2.5 py-1.5">
+          <span className="text-[11px] font-mono text-zinc-300 truncate" title={rawBaseUrl || endpoint}>
+            {endpoint}
+          </span>
+          <span className="text-[10px] font-medium text-teal-300/90 bg-teal-500/12 border border-teal-500/25 px-1.5 py-0.5 rounded shrink-0">
+            Напрямую
+          </span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.05]">
+        <div>
+          <div className="text-[10px] text-zinc-500">Запросов</div>
+          <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 tabular-nums">
+            {totalRequests}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] text-zinc-500">Токенов</div>
+          <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 tabular-nums">
+            {formatTokens(totalTokens)}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 export function formatCurrencyBalance(amount: number, currency?: string): string {

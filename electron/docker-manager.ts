@@ -274,6 +274,8 @@ ${serviceBlock}
     restart: unless-stopped
     security_opt:
       - seccomp:unconfined
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy

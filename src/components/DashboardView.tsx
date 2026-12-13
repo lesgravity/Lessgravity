@@ -45,10 +45,12 @@ import {
 } from "./accounts/QuotaStats"
 import {
   AccountApiBillingView,
+  AccountLocalServerView,
   AccountQuotaGroupsView,
   formatCurrencyBalance,
   HealthBadge,
   isApiKeyAccount,
+  isLocalApiAccount,
   ProviderBadge,
   QuotaBar,
   QuotaRing,
@@ -342,7 +344,7 @@ export function DashboardView({
   const liveBalancesByCurrency = useMemo(() => {
     const map = new Map<string, number>()
     for (const acc of stats?.accounts || []) {
-      if (!isApiKeyAccount(acc)) continue
+      if (!isApiKeyAccount(acc) || isLocalApiAccount(acc)) continue
       if (typeof acc.billing?.balanceAmount === "number" && Number.isFinite(acc.billing.balanceAmount)) {
         const cur = (acc.billing.balanceCurrency || "USD").toUpperCase() === "RMB"
           ? "CNY"
@@ -900,6 +902,8 @@ export function DashboardView({
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
               {Object.entries(overview.providerStats).map(([provider, st]) => {
+                const providerAccs = (stats?.accounts || []).filter((a) => a.provider === provider)
+                const isProviderAllLocal = providerAccs.length > 0 && providerAccs.every((a) => isLocalApiAccount(a))
                 const cur = (st.balanceCurrency || "USD").toUpperCase() === "RMB"
                   ? "CNY"
                   : (st.balanceCurrency || "USD").toUpperCase()
@@ -918,7 +922,12 @@ export function DashboardView({
                         <strong className="text-zinc-100">{st.healthy}</strong>/{st.total} OK
                       </span>
                     </div>
-                    {st.isApiOnly ? (
+                    {isProviderAllLocal ? (
+                      <div className="flex items-center justify-between rounded-lg bg-emerald-500/[0.06] border border-emerald-500/20 px-2.5 py-1.5 text-[11px]">
+                        <span className="text-zinc-300">Локальный API</span>
+                        <span className="font-mono font-semibold text-emerald-300">Бесплатно · ∞</span>
+                      </div>
+                    ) : st.isApiOnly ? (
                       <div className="flex items-center justify-between rounded-lg bg-white/[0.03] border border-white/[0.05] px-2.5 py-1.5 text-[11px]">
                         <span className="text-zinc-400">
                           {typeof st.balanceAmount === "number" ? "Баланс" : "API PAYG"}
@@ -941,7 +950,7 @@ export function DashboardView({
                     )}
                     <div className="flex items-center justify-between text-[10.5px] text-zinc-500 tabular-nums">
                       <span className="truncate">
-                        {st.isApiOnly
+                        {st.isApiOnly && !isProviderAllLocal
                           ? `Расход: ${formatAmountInDisplayCurrency(nativeSpent, cur)} · ${formatTokens(st.totalTokens)}`
                           : `Токенов: ${formatTokens(st.totalTokens)}`}
                       </span>
@@ -1010,8 +1019,13 @@ export function DashboardView({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
             {filteredAccounts.map((acc) => {
+              const isLocal = isLocalApiAccount(acc)
               const api = isApiKeyAccount(acc)
               const pct = Math.round(acc.quota.overallRemainingPct)
+              const localBadgeName =
+                isLocal && (!acc.subscriptionName || acc.subscriptionName === "API Key (PAYG)")
+                  ? "Local API"
+                  : acc.subscriptionName || undefined
               const groups = acc.quota.windows.length
                 ? [
                     {
@@ -1048,10 +1062,10 @@ export function DashboardView({
                       </div>
                       <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                         <HealthBadge status={acc.healthStatus} />
-                        <SubscriptionBadge name={acc.subscriptionName || undefined} tier={acc.tier} />
+                        <SubscriptionBadge name={localBadgeName} tier={acc.tier} />
                       </div>
                     </div>
-                    {!api && (
+                    {!api && !isLocal && (
                       <div className="flex items-center gap-1.5 shrink-0">
                         <QuotaRing pct={pct} size={28} />
                         <span className="text-sm font-bold text-white tabular-nums">{pct}%</span>
@@ -1059,7 +1073,9 @@ export function DashboardView({
                     )}
                   </div>
 
-                  {api ? (
+                  {isLocal ? (
+                    <AccountLocalServerView account={acc} />
+                  ) : api ? (
                     <AccountApiBillingView billing={acc.billing} />
                   ) : (
                     <AccountQuotaGroupsView

@@ -3,7 +3,13 @@ import { KeyRound, Loader2, RefreshCw, Settings2, Shield, Trash2, X } from "luci
 import type { EngineApiClient } from "../../api"
 import { toast } from "../../toast"
 import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy } from "../../types"
-import { isApiKeyAccount, ProviderBadge } from "../Logo"
+import {
+  formatLocalEndpointUrl,
+  isApiKeyAccount,
+  isLocalApiAccount,
+  isLocalEndpointUrl,
+  ProviderBadge,
+} from "../Logo"
 import { accountToProxyRouteValue, parseProxyRouteValue, ProxyRouteSelect } from "./ProxyRouteSelect"
 import { countUniqueBaseModels } from "./provider-cards"
 
@@ -49,6 +55,8 @@ export function EditAccountModal({
   const [modelsText, setModelsText] = useState((account.models || []).join(", "))
   const [modelsTouched, setModelsTouched] = useState(false)
   const [saving, setSaving] = useState(false)
+  const isLocal = isLocalApiAccount(account) || isLocalEndpointUrl(baseUrl)
+  const localEndpointDisplay = formatLocalEndpointUrl(baseUrl || account.credentialSummary?.baseUrl)
 
   async function handleSave() {
     setSaving(true)
@@ -98,7 +106,7 @@ export function EditAccountModal({
         ...(resetSticky ? { resetStickyProxy: true } : {}),
         ...(isAdmin ? { isShared } : {}),
         ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
-        ...(isApiKeyAccount(account)
+        ...(isApiKeyAccount(account) && !isLocal
           ? {
               monthlyBudgetUsd:
                 monthlyBudget.trim() !== "" && Number(monthlyBudget) > 0
@@ -142,6 +150,11 @@ export function EditAccountModal({
               Настройки: {account.label}
             </h2>
             <ProviderBadge provider={account.provider} />
+            {isLocal && localEndpointDisplay && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                {localEndpointDisplay}
+              </span>
+            )}
           </div>
           <button type="button" onClick={onClose} className="text-zinc-400 hover:text-white cursor-pointer">
             <X className="w-4 h-4" />
@@ -169,23 +182,25 @@ export function EditAccountModal({
             </label>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <label className="block space-y-1">
-              <span className="text-[11px] text-zinc-400">Тариф / Tier</span>
-              <select
-                value={tier}
-                onChange={(e) => setTier(e.target.value)}
-                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
-              >
-                <option value="ultra">Ultra</option>
-                <option value="max">Max</option>
-                <option value="pro">Pro</option>
-                <option value="team">Team</option>
-                <option value="plus">Plus</option>
-                <option value="payg">API (PAYG)</option>
-                <option value="free">Free</option>
-              </select>
-            </label>
+          <div className={`grid gap-3 ${isLocal ? "grid-cols-2" : "grid-cols-3"}`}>
+            {!isLocal && (
+              <label className="block space-y-1">
+                <span className="text-[11px] text-zinc-400">Тариф / Tier</span>
+                <select
+                  value={tier}
+                  onChange={(e) => setTier(e.target.value)}
+                  className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
+                >
+                  <option value="ultra">Ultra</option>
+                  <option value="max">Max</option>
+                  <option value="pro">Pro</option>
+                  <option value="team">Team</option>
+                  <option value="plus">Plus</option>
+                  <option value="payg">API (PAYG)</option>
+                  <option value="free">Free</option>
+                </select>
+              </label>
+            )}
             <label className="block space-y-1">
               <span className="text-[11px] text-zinc-400">Приоритет (0–100)</span>
               <input
@@ -279,34 +294,45 @@ export function EditAccountModal({
               <KeyRound className="w-3.5 h-3.5 text-violet-400" /> Параметры подключения
             </div>
             {account.authType !== "oauth" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className={`grid grid-cols-1 ${isLocal ? "" : "sm:grid-cols-2"} gap-3`}>
                 <label className="block space-y-1">
                   <span className="text-[11px] text-zinc-400">
-                    Новый API-ключ{" "}
-                    <span className="font-mono text-zinc-500">
-                      ({account.credentialSummary.secretHint})
-                    </span>
+                    {isLocal ? (
+                      <>
+                        Токен доступа{" "}
+                        <span className="text-zinc-500">(необязательно для локального сервера)</span>
+                      </>
+                    ) : (
+                      <>
+                        Новый API-ключ{" "}
+                        <span className="font-mono text-zinc-500">
+                          ({account.credentialSummary.secretHint})
+                        </span>
+                      </>
+                    )}
                   </span>
                   <input
                     type="password"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="Без изменений"
+                    placeholder={isLocal ? "Без авторизации (локальный сервер)" : "Без изменений"}
                     className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
                   />
                 </label>
-                <label className="block space-y-1">
-                  <span className="text-[11px] text-zinc-400">Месячный лимит ($)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.5"
-                    value={monthlyBudget}
-                    onChange={(e) => setMonthlyBudget(e.target.value)}
-                    placeholder="Без лимита"
-                    className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
-                  />
-                </label>
+                {!isLocal && (
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-zinc-400">Месячный лимит ($)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      value={monthlyBudget}
+                      onChange={(e) => setMonthlyBudget(e.target.value)}
+                      placeholder="Без лимита"
+                      className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
+                    />
+                  </label>
+                )}
               </div>
             )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -361,7 +387,7 @@ export function EditAccountModal({
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs text-zinc-200 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              {isApiKeyAccount(account) ? "Обновить баланс" : "Обновить квоты"}
+              {isLocal ? "Проверить сервер" : isApiKeyAccount(account) ? "Обновить баланс" : "Обновить квоты"}
             </button>
             <button
               type="button"

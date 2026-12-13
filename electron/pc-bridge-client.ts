@@ -22,6 +22,7 @@ import {
   extractPcMatchWindow,
   smartReadPcFile,
 } from "./pc-file-tools"
+import { collectLocalLanIpv4s, scanHostLocalApis } from "./local-api-scanner"
 
 const PC_SENSITIVE_PATH_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /(?:^|\/)\.(?:ssh|aws|gnupg|kube|docker|npmrc|netrc|pypirc|git-credentials)(?:\/|$)/i, reason: "sensitive credential directory/file" },
@@ -458,6 +459,7 @@ export class PcBridgeClient {
               "pc_terminal_read",
               "pc_terminal_write",
               "pc_terminal_close",
+              "scan_local_apis",
             ],
           })
         )
@@ -501,13 +503,44 @@ export class PcBridgeClient {
     const msg = JSON.parse(raw) as {
       type: string
       requestId?: string
+      reqId?: string
       approvalId?: string
       toolName?: string
       args?: Record<string, unknown>
+      extraPorts?: number[]
+      extraUrls?: string[]
+      timeoutMs?: number
     }
 
     if (msg.type === "cancel_tool" && msg.requestId) {
       this.cancelRunningTool(String(msg.requestId))
+      return
+    }
+
+    if (msg.type === "scan_local_apis") {
+      const reqId = String(msg.requestId || msg.reqId || "")
+      if (!reqId) return
+      try {
+        const extraPorts = Array.isArray(msg.extraPorts)
+          ? msg.extraPorts.map(Number).filter((n) => Number.isFinite(n))
+          : undefined
+        const extraUrls = Array.isArray(msg.extraUrls)
+          ? msg.extraUrls.map(String).filter(Boolean)
+          : undefined
+        const timeoutMs = typeof msg.timeoutMs === "number" ? msg.timeoutMs : undefined
+        const scan = await scanHostLocalApis({ extraPorts, extraUrls, timeoutMs })
+        const lanIps = scan.lanIps.length > 0 ? scan.lanIps : collectLocalLanIpv4s()
+        this.sendResult(reqId, true, {
+          ok: true,
+          servers: scan.servers,
+          listeningPorts: scan.listeningPorts,
+          lanIps,
+          hostname: os.hostname(),
+          platform: process.platform,
+        })
+      } catch (err) {
+        this.sendResult(reqId, false, null, err instanceof Error ? err.message : String(err))
+      }
       return
     }
 

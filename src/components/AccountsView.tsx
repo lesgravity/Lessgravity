@@ -30,10 +30,13 @@ import { toast } from "../toast"
 import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy } from "../types"
 import {
   AccountApiBillingView,
+  AccountLocalServerView,
   AccountQuotaGroupsView,
   formatCurrencyBalance,
+  formatLocalEndpointUrl,
   HealthBadge,
   isApiKeyAccount,
+  isLocalApiAccount,
   PanelCard,
   ProviderBadge,
   QuotaRing,
@@ -378,6 +381,7 @@ export function AccountsView({
 
     const dir = sortDir === "asc" ? 1 : -1
     const quotaSortValue = (a: SanitizedAccount) => {
+      if (isLocalApiAccount(a)) return 100
       if (isApiKeyAccount(a)) {
         const b = a.billing || a.quota.billing
         return typeof b?.balanceAmount === "number" ? b.balanceAmount : -1
@@ -667,10 +671,20 @@ export function AccountsView({
               <tbody className="divide-y divide-white/[0.06]">
                 {visibleAccounts.map((acc) => {
                   const isBest = acc.id === recommendedId
+                  const isLocal = isLocalApiAccount(acc)
                   const isApi = isApiKeyAccount(acc)
                   const billing = acc.billing || acc.quota.billing
                   const hasBalance = typeof billing?.balanceAmount === "number" && Number.isFinite(billing.balanceAmount)
                   const subPct = Math.round(acc.quota.overallRemainingPct ?? 100)
+                  const localBadgeName =
+                    isLocal && (!acc.subscriptionName || acc.subscriptionName === "API Key (PAYG)")
+                      ? "Local API"
+                      : acc.subscriptionName
+                  const subtitleText =
+                    acc.email ||
+                    (isLocal && acc.credentialSummary.baseUrl
+                      ? formatLocalEndpointUrl(acc.credentialSummary.baseUrl)
+                      : acc.credentialSummary.secretHint)
                   return (
                     <tr
                       key={acc.id}
@@ -687,7 +701,7 @@ export function AccountsView({
                           )}
                         </div>
                         <div className="flex items-center gap-2 text-[10px] text-zinc-500 font-mono truncate mt-0.5">
-                          <span className="truncate">{acc.email || acc.credentialSummary.secretHint}</span>
+                          <span className="truncate">{subtitleText}</span>
                           <span
                             className={`shrink-0 ${countUsableModels(acc) === 0 && acc.models.length > 0 ? "text-rose-400/80" : "text-emerald-400/80"}`}
                             title={`Реально доступно ${countUsableModels(acc)} из ${countUniqueBaseModels(acc.models)} моделей (учитываются отказы провайдера и остаток кредитов)`}
@@ -704,7 +718,7 @@ export function AccountsView({
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <ProviderBadge provider={acc.provider} />
-                          <SubscriptionBadge name={acc.subscriptionName} tier={acc.tier} />
+                          <SubscriptionBadge name={localBadgeName} tier={acc.tier} />
                         </div>
                       </td>
 
@@ -713,7 +727,12 @@ export function AccountsView({
                       </td>
 
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        {isApi ? (
+                        {isLocal ? (
+                          <div className="font-mono">
+                            <div className="text-xs font-semibold text-emerald-300">Локальный · ∞</div>
+                            <div className="text-[10px] text-zinc-500">Бесплатно</div>
+                          </div>
+                        ) : isApi ? (
                           <div className="font-mono">
                             <div
                               className={`text-xs font-semibold ${
@@ -813,7 +832,13 @@ export function AccountsView({
                             disabled={refreshingId === acc.id}
                             onClick={() => handleRefresh(acc.id)}
                             className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                            title={isApi ? "Обновить баланс и модели" : "Обновить квоты и модели"}
+                            title={
+                              isLocal
+                                ? "Проверить сервер и модели"
+                                : isApi
+                                  ? "Обновить баланс и модели"
+                                  : "Обновить квоты и модели"
+                            }
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
                           </button>
@@ -851,7 +876,9 @@ export function AccountsView({
           const colHeights = new Array<number>(colCount).fill(0)
           const estimateHeight = (acc: SanitizedAccount) => {
             let h = 210
-            if (isApiKeyAccount(acc)) {
+            if (isLocalApiAccount(acc)) {
+              h += 120
+            } else if (isApiKeyAccount(acc)) {
               h += 95
             } else {
               const groups = acc.quota.groups || []
@@ -881,7 +908,17 @@ export function AccountsView({
                 <div key={colIdx} className="flex-1 min-w-0 flex flex-col gap-3.5">
                   {colItems.map((acc) => {
                     const isBest = acc.id === recommendedId
+                    const isLocal = isLocalApiAccount(acc)
                     const isApi = isApiKeyAccount(acc)
+                    const localBadgeName =
+                      isLocal && (!acc.subscriptionName || acc.subscriptionName === "API Key (PAYG)")
+                        ? "Local API"
+                        : acc.subscriptionName
+                    const subtitleText =
+                      acc.email ||
+                      (isLocal && acc.credentialSummary.baseUrl
+                        ? formatLocalEndpointUrl(acc.credentialSummary.baseUrl)
+                        : acc.credentialSummary.secretHint)
                     return (
                       <div
                         key={acc.id}
@@ -903,7 +940,7 @@ export function AccountsView({
                               )}
                             </div>
                             <div className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">
-                              {acc.email || acc.credentialSummary.secretHint}
+                              {subtitleText}
                             </div>
                           </div>
                           <ProviderBadge provider={acc.provider} />
@@ -911,7 +948,7 @@ export function AccountsView({
 
                         <div className="flex flex-wrap items-center gap-1.5 mt-3">
                           <HealthBadge status={acc.healthStatus} />
-                          <SubscriptionBadge name={acc.subscriptionName} tier={acc.tier} />
+                          <SubscriptionBadge name={localBadgeName} tier={acc.tier} />
                           <span className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400">
                             {acc.isShared ? "Общий пул" : "Личный"}
                           </span>
@@ -919,11 +956,13 @@ export function AccountsView({
                             className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400"
                             title={
                               acc.quota.lastCheckedAt
-                                ? `Квота проверена: ${new Date(acc.quota.lastCheckedAt).toLocaleString("ru-RU")}`
-                                : "Квота ещё не проверялась"
+                                ? `${isLocal ? "Сервер проверен" : "Квота проверена"}: ${new Date(acc.quota.lastCheckedAt).toLocaleString("ru-RU")}`
+                                : isLocal
+                                  ? "Сервер ещё не проверялся"
+                                  : "Квота ещё не проверялась"
                             }
                           >
-                            квота: {formatRelativeTime(acc.quota.lastCheckedAt)}
+                            {isLocal ? "проверка" : "квота"}: {formatRelativeTime(acc.quota.lastCheckedAt)}
                           </span>
                           <span
                             className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400"
@@ -950,7 +989,9 @@ export function AccountsView({
                         </div>
 
                         <div className="mt-3.5">
-                          {isApi ? (
+                          {isLocal ? (
+                            <AccountLocalServerView account={acc} />
+                          ) : isApi ? (
                             <AccountApiBillingView billing={acc.billing || acc.quota.billing} />
                           ) : (
                             <AccountQuotaGroupsView
@@ -1067,7 +1108,13 @@ export function AccountsView({
                               disabled={refreshingId === acc.id}
                               onClick={() => handleRefresh(acc.id)}
                               className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                              title={isApi ? "Обновить баланс и модели" : "Обновить квоты и модели"}
+                              title={
+                              isLocal
+                                ? "Проверить сервер и модели"
+                                : isApi
+                                  ? "Обновить баланс и модели"
+                                  : "Обновить квоты и модели"
+                            }
                             >
                               <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
                             </button>

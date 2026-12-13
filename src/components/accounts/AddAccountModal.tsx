@@ -22,6 +22,8 @@ import { toast } from "../../toast"
 import type { SanitizedAccount, SanitizedProxy } from "../../types"
 import { PROVIDER_CARDS, type ProviderCardDef } from "./provider-cards"
 
+type LocalApiDiscoverySource = "engine" | "docker_host" | "pc_bridge" | "lan" | "electron"
+
 interface DiscoveredLocalApi {
   id: string
   software: string
@@ -37,7 +39,50 @@ interface DiscoveredLocalApi {
   requiresAuth: boolean
   alreadyConnected: boolean
   existingAccountId?: string
-  hostOnlyFallback?: boolean
+  source?: LocalApiDiscoverySource
+  reachableFromEngine?: boolean
+  unreachableReason?: string
+  processName?: string
+}
+
+interface DesktopLocalApiScanResult {
+  servers: Array<Omit<DiscoveredLocalApi, "alreadyConnected" | "existingAccountId">>
+  listeningPorts?: number[]
+  lanIps?: string[]
+}
+
+function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl)
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+    return h === "localhost" || h === "127.0.0.1" || h === "::1"
+  } catch {
+    return false
+  }
+}
+
+function formatLocalAccountLabel(name: string, port: number): string {
+  const trimmed = (name || "Local API").trim()
+  if (new RegExp(`\\(:${port}\\)$|:${port}\\b`).test(trimmed)) {
+    return trimmed
+  }
+  return `${trimmed} (:${port})`
+}
+
+function invokeDesktopLocalApiScan(opts: {
+  extraPorts?: number[]
+  extraUrls?: string[]
+  timeoutMs?: number
+}): Promise<DesktopLocalApiScanResult> | null {
+  const fn = window.lessgravityDesktop?.localApiScan as
+    | ((args?: {
+        extraPorts?: number[]
+        extraUrls?: string[]
+        timeoutMs?: number
+      }) => Promise<DesktopLocalApiScanResult>)
+    | undefined
+  if (!fn) return null
+  return fn(opts)
 }
 
 interface AddAccountModalProps {
@@ -120,10 +165,12 @@ export function AddAccountModal({
   const [localServers, setLocalServers] = useState<DiscoveredLocalApi[]>([])
   const [localRunningInDocker, setLocalRunningInDocker] = useState(false)
   const [localScannedOnce, setLocalScannedOnce] = useState(false)
+  const [localScanError, setLocalScanError] = useState<string | null>(null)
   const [localCustomInput, setLocalCustomInput] = useState("")
   const [localApiKeys, setLocalApiKeys] = useState<Record<string, string>>({})
   const [connectingLocalId, setConnectingLocalId] = useState<string | null>(null)
   const [connectingAllLocal, setConnectingAllLocal] = useState(false)
+  const isLocalEngine = isLoopbackUrl(client.baseUrl)
 
   const countryOptions = (() => {
     const map = new Map<string, number>()
@@ -593,6 +640,7 @@ export function AddAccountModal({
 
   async function runLocalApiDiscovery(extraInput?: string) {
     setScanningLocal(true)
+    setLocalScanError(null)
     try {
       const extraRaw = (extraInput ?? localCustomInput).trim()
       const extraUrls: string[] = []
@@ -603,59 +651,149 @@ export function AddAccountModal({
           if (p >= 1 && p <= 65535) extraPorts.push(p)
         } else {
           extraUrls.push(extraRaw)
-        }
-      }
-
-      const [engineRes, hostRes] = await Promise.all([
-        client
-          .post<{
-            runningInDocker: boolean
-            scannedPorts: number[]
-            servers: DiscoveredLocalApi[]
-          }>("/api/accounts/discover-local", {
-            ...(extraUrls.length > 0 ? { extraUrls } : {}),
-            ...(extraPorts.length > 0 ? { extraPorts } : {}),
-          })
-          .catch(() => null),
-        window.lessgravityDesktop?.localApiScan
-          ? window.lessgravityDesktop.localApiScan(extraPorts.length > 0 ? extraPorts : undefined).catch(() => null)
-          : Promise.resolve(null),
-      ])
-
-      const inDocker = Boolean(engineRes?.runningInDocker)
-      setLocalRunningInDocker(inDocker)
-
-      const merged = new Map<string, DiscoveredLocalApi>()
-      for (const s of engineRes?.servers || []) {
-        merged.set(`port:${s.port}:${s.host === "host.docker.internal" || s.host === "127.0.0.1" ? "local" : s.host}`, s)
-      }
-      for (const hs of hostRes?.servers || []) {
-        const key = `port:${hs.port}:local`
-        if (!merged.has(key)) {
-          const mappedBaseUrl = inDocker
-            ? hs.baseUrl.replace("127.0.0.1", "host.docker.internal")
-            : hs.baseUrl
-          merged.set(key, {
-            ...hs,
-            baseUrl: mappedBaseUrl,
-            alreadyConnected: false,
-            hostOnlyFallback: inDocker,
-          })
-        } else {
-          const existing = merged.get(key)!
-          if (hs.models.length > existing.models.length) {
-            existing.models = Array.from(new Set([...existing.models, ...hs.models]))
-            existing.modelCount = existing.models.length
+          try {
+            const parsed = new URL(/^https?:\/\//i.test(extraRaw) ? extraRaw : `http://${extraRaw}`)
+            const p = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80))
+            if (isLoopbackUrl(parsed.toString()) && Number.isFinite(p) && p >= 1 && p <= 65535) {
+              extraPorts.push(p)
+            }
+          } catch {
+            // keep raw URL for Engine validation
           }
         }
       }
 
-      const list = Array.from(merged.values()).sort(
-        (a, b) => Number(a.alreadyConnected) - Number(b.alreadyConnected) || b.modelCount - a.modelCount || a.port - b.port
+      // 1) In Electron Desktop, run OS listening-port scan FIRST so custom PC ports (e.g. :8044)
+      //    are discovered immediately and forwarded to Engine for real reachability verification.
+      let hostRes: DesktopLocalApiScanResult | null = null
+      let hostScanError: string | null = null
+      const desktopScanPromise = invokeDesktopLocalApiScan({
+        ...(extraPorts.length > 0 ? { extraPorts } : {}),
+        ...(extraUrls.length > 0 ? { extraUrls } : {}),
+        timeoutMs: 1200,
+      })
+      if (desktopScanPromise) {
+        try {
+          hostRes = await desktopScanPromise
+        } catch (err) {
+          hostScanError = err instanceof Error ? err.message : String(err)
+        }
+      }
+
+      const pcPorts = Array.from(
+        new Set([
+          ...extraPorts,
+          ...(hostRes?.servers || []).map((s) => s.port),
+          ...(hostRes?.listeningPorts || []),
+        ])
+      )
+        .filter((p) => Number.isFinite(p) && p >= 1 && p <= 65535)
+        .slice(0, 64)
+      const pcLanIps = Array.isArray(hostRes?.lanIps) ? hostRes!.lanIps : []
+      const pcServers = Array.isArray(hostRes?.servers) ? hostRes!.servers : []
+
+      // 2) Call Engine `/api/accounts/discover-local` so Engine probes its own host, Docker host,
+      //    PC Bridge, and PC LAN IPs, and verifies real Engine-side reachability + alreadyConnected status.
+      let engineRes: {
+        runningInDocker: boolean
+        scannedPorts: number[]
+        scannedHosts?: string[]
+        pcBridgeConnected?: boolean
+        servers: DiscoveredLocalApi[]
+      } | null = null
+      let engineScanError: string | null = null
+      try {
+        engineRes = await client.post("/api/accounts/discover-local", {
+          ...(extraUrls.length > 0 ? { extraUrls } : {}),
+          ...(pcPorts.length > 0 ? { extraPorts: pcPorts } : {}),
+          ...(pcLanIps.length > 0 ? { pcLanIps } : {}),
+          ...(pcServers.length > 0 ? { pcServers } : {}),
+        })
+      } catch (err) {
+        engineScanError = err instanceof Error ? err.message : String(err)
+      }
+
+      if (engineScanError && hostScanError) {
+        setLocalScanError(`Не удалось просканировать локальные API: ${engineScanError}`)
+      } else if (engineScanError) {
+        setLocalScanError(
+          `Ошибка проверки доступности на Engine (${engineScanError}). Показаны только результаты локального сканирования ПК.`
+        )
+      }
+
+      const inDocker = Boolean(engineRes?.runningInDocker)
+      setLocalRunningInDocker(inDocker)
+
+      const isLocalAliasHost = (h: string) => {
+        const clean = (h || "").toLowerCase().replace(/^\[|\]$/g, "")
+        return (
+          clean === "127.0.0.1" ||
+          clean === "localhost" ||
+          clean === "::1" ||
+          clean === "host.docker.internal" ||
+          clean === "gateway.docker.internal"
+        )
+      }
+      const pcLanSet = new Set(pcLanIps)
+      const merged: DiscoveredLocalApi[] = []
+
+      // Prefer Engine-verified entries (with real reachability + exact alreadyConnected status)
+      for (const s of engineRes?.servers || []) {
+        merged.push({
+          ...s,
+          reachableFromEngine: s.reachableFromEngine !== false,
+        })
+      }
+
+      // Merge any Electron-discovered servers not already represented in Engine response
+      // NEVER blindly rewrite 127.0.0.1 -> host.docker.internal unless Engine itself confirmed it!
+      for (const hs of pcServers) {
+        const existing = merged.find(
+          (item) =>
+            item.port === hs.port &&
+            ((isLocalAliasHost(item.host) || pcLanSet.has(item.host)) &&
+              (isLocalAliasHost(hs.host) || pcLanSet.has(hs.host)) ||
+              item.host === hs.host)
+        )
+        if (existing) {
+          if (!existing.processName && hs.processName) existing.processName = hs.processName
+          if (hs.models.length > existing.models.length) {
+            existing.models = Array.from(new Set([...existing.models, ...hs.models]))
+            existing.modelCount = existing.models.length
+          }
+          continue
+        }
+
+        const unreachableReason = !isLocalEngine
+          ? "Сервер слушает только 127.0.0.1 на вашем ПК и недоступен с удалённого Engine. Запустите его с --host 0.0.0.0 или используйте локальный Engine."
+          : engineScanError
+            ? "Сервер найден на этом ПК, но не удалось проверить доступность со стороны Engine."
+            : inDocker
+              ? "Сервер найден на этом ПК, но локальный Docker-контейнер Engine не смог к нему подключиться. Запустите сервер с --host 0.0.0.0 или проверьте host.docker.internal."
+              : "Сервер найден на этом ПК, но Engine не смог к нему подключиться."
+
+        merged.push({
+          ...hs,
+          alreadyConnected: false,
+          source: !isLocalEngine ? "pc_bridge" : "electron",
+          reachableFromEngine: false,
+          unreachableReason,
+        })
+      }
+
+      const list = merged.sort(
+        (a, b) =>
+          Number(a.reachableFromEngine === false) - Number(b.reachableFromEngine === false) ||
+          Number(a.alreadyConnected) - Number(b.alreadyConnected) ||
+          b.modelCount - a.modelCount ||
+          a.port - b.port
       )
       setLocalServers(list)
       setLocalScannedOnce(true)
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setLocalScanError(msg)
+      setLocalScannedOnce(true)
       toast.error(err, "Не удалось просканировать локальные API")
     } finally {
       setScanningLocal(false)
@@ -669,10 +807,11 @@ export function AddAccountModal({
   }, [modalTab])
 
   async function handleConnectLocalServers(targets: DiscoveredLocalApi[]) {
-    if (targets.length === 0) return
-    const isBulk = targets.length > 1
+    const connectable = targets.filter((s) => s.reachableFromEngine !== false)
+    if (connectable.length === 0) return
+    const isBulk = connectable.length > 1
     if (isBulk) setConnectingAllLocal(true)
-    else setConnectingLocalId(targets[0].id)
+    else setConnectingLocalId(connectable[0].id)
     try {
       const res = await client.post<{
         ok: boolean
@@ -680,9 +819,9 @@ export function AddAccountModal({
         updated: Array<{ label?: string; models?: string[] }>
         errors: string[]
       }>("/api/accounts/connect-local", {
-        servers: targets.map((s) => ({
+        servers: connectable.map((s) => ({
           baseUrl: s.baseUrl,
-          label: `${s.name} (:${s.port})`,
+          label: formatLocalAccountLabel(s.name, s.port),
           name: s.name,
           software: s.software,
           provider: s.provider,
@@ -780,16 +919,18 @@ export function AddAccountModal({
                 <div>
                   <div className="text-xs font-semibold text-white">Автопоиск локальных AI-серверов</div>
                   <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Автоматически находит запущенные Ollama, LM Studio, llama.cpp, vLLM, Jan, MLX-LM, KoboldCPP, LiteLLM и подключает напрямую (без прокси, $0).
+                    Автоматически находит запущенные на любых портах Ollama, LM Studio, llama.cpp, vLLM, Jan, MLX-LM, KoboldCPP, LiteLLM и подключает напрямую (без прокси, $0).
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  {localServers.filter((s) => !s.alreadyConnected).length >= 2 && (
+                  {localServers.filter((s) => !s.alreadyConnected && s.reachableFromEngine !== false).length >= 2 && (
                     <button
                       type="button"
                       disabled={connectingAllLocal || scanningLocal}
                       onClick={() =>
-                        handleConnectLocalServers(localServers.filter((s) => !s.alreadyConnected))
+                        handleConnectLocalServers(
+                          localServers.filter((s) => !s.alreadyConnected && s.reachableFromEngine !== false)
+                        )
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-[11px] font-semibold text-white cursor-pointer"
                     >
@@ -798,7 +939,8 @@ export function AddAccountModal({
                       ) : (
                         <PlugZap className="w-3.5 h-3.5" />
                       )}
-                      Подключить все ({localServers.filter((s) => !s.alreadyConnected).length})
+                      Подключить все (
+                      {localServers.filter((s) => !s.alreadyConnected && s.reachableFromEngine !== false).length})
                     </button>
                   )}
                   <button
@@ -823,7 +965,7 @@ export function AddAccountModal({
                       runLocalApiDiscovery(localCustomInput)
                     }
                   }}
-                  placeholder="Свой порт или адрес в локальной сети (напр. 9000 или http://192.168.1.50:11434)"
+                  placeholder="Свой порт или адрес в локальной сети (напр. 8044 или http://192.168.1.50:11434)"
                   className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500"
                 />
                 <button
@@ -836,11 +978,28 @@ export function AddAccountModal({
                 </button>
               </div>
 
-              {scanningLocal && localServers.length === 0 ? (
+              {localScanError && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-[11px] text-amber-200 flex items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                    <span className="break-words">{localScanError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={scanningLocal}
+                    onClick={() => runLocalApiDiscovery()}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-[10px] font-semibold text-amber-100 cursor-pointer"
+                  >
+                    Повторить
+                  </button>
+                </div>
+              )}
+
+              {(scanningLocal || !localScannedOnce) && localServers.length === 0 ? (
                 <div className="rounded-2xl border border-white/[0.08] bg-[#0b0c12] p-8 text-center space-y-2.5">
                   <Loader2 className="w-7 h-7 text-emerald-400 animate-spin mx-auto" />
                   <div className="text-xs font-medium text-zinc-200">
-                    Сканируем локальные порты (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM...)
+                    Сканируем открытые локальные порты (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM...)
                   </div>
                 </div>
               ) : localServers.length === 0 ? (
@@ -850,9 +1009,9 @@ export function AddAccountModal({
                     Запущенных локальных AI-серверов не найдено
                   </div>
                   <p className="text-[11px] text-zinc-400 max-w-md mx-auto">
-                    Запустите <strong>Ollama</strong> (:11434), <strong>LM Studio</strong> (:1234, Local Server),{" "}
-                    <strong>llama-server</strong> (:8080), <strong>vLLM</strong> (:8000), <strong>Jan</strong> (:1337) или{" "}
-                    <strong>MLX-LM</strong> (:11435) и нажмите «Найти снова» — приложение само обнаружит и подключит модели.
+                    Запустите <strong>Ollama</strong>, <strong>LM Studio</strong> (Local Server),{" "}
+                    <strong>llama-server</strong> (на любом порту), <strong>vLLM</strong>, <strong>Jan</strong> или{" "}
+                    <strong>MLX-LM</strong> и нажмите «Найти снова» — приложение само обнаружит и подключит модели.
                   </p>
                   {localRunningInDocker && (
                     <div className="text-[10px] text-amber-300/80 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2 max-w-md mx-auto">
@@ -865,26 +1024,53 @@ export function AddAccountModal({
                 <div className="space-y-2.5">
                   {localServers.map((srv) => {
                     const isBusy = connectingAllLocal || connectingLocalId === srv.id
+                    const isUnreachable = srv.reachableFromEngine === false
+                    const sourceBadge = isUnreachable
+                      ? {
+                          label: "Только на вашем ПК",
+                          cls: "bg-amber-500/15 text-amber-300 border-amber-500/35",
+                        }
+                      : srv.source === "lan"
+                        ? {
+                            label: "В локальной сети",
+                            cls: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
+                          }
+                        : srv.source === "engine" && !isLocalEngine
+                          ? {
+                              label: "На сервере Engine",
+                              cls: "bg-violet-500/15 text-violet-300 border-violet-500/30",
+                            }
+                          : {
+                              label: "На этом ПК",
+                              cls: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+                            }
                     return (
                       <div
-                        key={srv.id}
+                        key={`${srv.id}:${srv.baseUrl}`}
                         className={`rounded-2xl border p-3.5 space-y-2.5 transition ${
                           srv.alreadyConnected
                             ? "border-emerald-500/30 bg-emerald-500/[0.05]"
-                            : "border-white/[0.1] bg-[#0b0c12]"
+                            : isUnreachable
+                              ? "border-amber-500/30 bg-amber-500/[0.04]"
+                              : "border-white/[0.1] bg-[#0b0c12]"
                         }`}
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-xs font-semibold text-white">{srv.name}</span>
                               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300">
                                 {srv.displayUrl}
                               </span>
                               <span className="text-[10px] text-zinc-500">{srv.latencyMs} мс</span>
+                              <span
+                                className={`inline-flex items-center text-[10px] px-2 py-0.5 rounded-full border font-medium ${sourceBadge.cls}`}
+                              >
+                                {sourceBadge.label}
+                              </span>
                               {srv.alreadyConnected && (
                                 <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 font-medium">
-                                  <Check className="w-3 h-3" /> Подключён
+                                  <Check className="w-3 h-3" /> Подключено
                                 </span>
                               )}
                             </div>
@@ -898,24 +1084,40 @@ export function AddAccountModal({
                           </div>
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || isUnreachable}
+                            title={isUnreachable ? srv.unreachableReason : undefined}
                             onClick={() => handleConnectLocalServers([srv])}
-                            className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition ${
-                              srv.alreadyConnected
-                                ? "bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200"
-                                : "bg-emerald-600 hover:bg-emerald-500 text-white"
-                            } disabled:opacity-45`}
+                            className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                              isUnreachable
+                                ? "bg-white/[0.05] text-zinc-400 cursor-not-allowed"
+                                : srv.alreadyConnected
+                                  ? "bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200 cursor-pointer"
+                                  : "bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                            } disabled:opacity-50`}
                           >
                             {isBusy ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : isUnreachable ? (
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
                             ) : srv.alreadyConnected ? (
                               <RefreshCw className="w-3.5 h-3.5" />
                             ) : (
                               <PlugZap className="w-3.5 h-3.5" />
                             )}
-                            {srv.alreadyConnected ? "Обновить" : "Подключить"}
+                            {isUnreachable
+                              ? "Недоступен"
+                              : srv.alreadyConnected
+                                ? "Обновить"
+                                : "Подключить"}
                           </button>
                         </div>
+
+                        {isUnreachable && srv.unreachableReason && (
+                          <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200/90 flex items-start gap-2">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400 mt-0.5" />
+                            <span>{srv.unreachableReason}</span>
+                          </div>
+                        )}
 
                         {srv.models.length > 0 && (
                           <div className="flex flex-wrap gap-1.5">
@@ -935,7 +1137,7 @@ export function AddAccountModal({
                           </div>
                         )}
 
-                        {srv.requiresAuth && (
+                        {srv.requiresAuth && !isUnreachable && (
                           <input
                             type="password"
                             value={localApiKeys[srv.id] || ""}
