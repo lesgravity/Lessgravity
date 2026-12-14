@@ -129,7 +129,9 @@ jobs:
   build-macos:
     name: Build macOS (arm64 + x64)
     needs: verify
-    runs-on: macos-26
+    # Build both arm64 and x64 on macos-15-intel (no native C++ addons in Desktop)
+    # to avoid GitHub's congested macOS arm64 runner queues.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
