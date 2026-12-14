@@ -152,7 +152,8 @@ export function App() {
     useState<ServerSelfUpdateProgress | null>(null)
   const serverSelfPollActiveRef = useRef(false)
   const autoUpdateTriggeredRef = useRef<string | null>(null)
-  const alwaysAutoUpdateTriggeredRef = useRef<string | null>(null)
+  const alwaysClientUpdateRef = useRef<string | null>(null)
+  const alwaysServerUpdateRef = useRef<string | null>(null)
   const relaunchToastShownRef = useRef<string | null>(null)
   const [notificationHistory, setNotificationHistory] = useState<NotificationHistoryItem[]>([])
 
@@ -751,10 +752,13 @@ export function App() {
         const key = `client:${runtimeClientVersion}->${targetVer}`
         const curProg = await window.lessgravityDesktop.updaterGetProgress?.().catch(() => null)
         const busyOrDone = Boolean(
-          curProg && ["checking", "downloading", "installing", "ready_to_relaunch"].includes(curProg.status)
+          curProg &&
+            ["checking", "downloading", "installing", "ready_to_relaunch", "opened_installer"].includes(
+              curProg.status
+            )
         )
-        if (alwaysAutoUpdateTriggeredRef.current !== key && !busyOrDone) {
-          alwaysAutoUpdateTriggeredRef.current = key
+        if (alwaysClientUpdateRef.current !== key && !busyOrDone) {
+          alwaysClientUpdateRef.current = key
           await window.lessgravityDesktop.updaterDownloadClient(targetVer).catch(() => null)
         }
       }
@@ -769,8 +773,8 @@ export function App() {
       ) {
         const targetSrv = formatTwoDigitVersion(updateStatus.latestEngine.version)
         const key = `server:${updateStatus.serverVersion}->${targetSrv}`
-        if (alwaysAutoUpdateTriggeredRef.current !== key) {
-          alwaysAutoUpdateTriggeredRef.current = key
+        if (alwaysServerUpdateRef.current !== key) {
+          alwaysServerUpdateRef.current = key
           if (updateStatus.selfUpdateSupported) {
             await triggerServerSelfUpdate(targetSrv)
           }
@@ -827,7 +831,9 @@ export function App() {
         : null
       const clientAlreadyWorking = Boolean(
         curClientProg &&
-          ["checking", "downloading", "installing", "ready_to_relaunch"].includes(curClientProg.status)
+          ["checking", "downloading", "installing", "ready_to_relaunch", "opened_installer"].includes(
+            curClientProg.status
+          )
       )
 
       if (

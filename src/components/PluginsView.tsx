@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useState } from "react"
 import {
   ArrowUpCircle,
+  ArrowUpDown,
   Box,
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Cpu,
   Download,
   ExternalLink,
+  FileCode2,
   FolderOpen,
+  GitFork,
   Github,
   Globe,
   Laptop,
@@ -18,11 +22,12 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
+  Save,
   Search,
   Server,
-  Settings,
-  Sparkles,
+  Settings2,
   Star,
+  Tag,
   Trash2,
   User,
   X,
@@ -33,6 +38,7 @@ import type {
   ExternalHarnessId,
   GitHubRepoSearchItem,
   HarnessNativePlugin,
+  HarnessPluginDetails,
   HarnessProtocol,
   HarnessRecord,
   InstalledPlugin,
@@ -46,6 +52,8 @@ interface PluginsViewProps {
   isAdmin: boolean
   onOpenPluginSettings?: (pluginId: string) => void
 }
+
+type GitHubSearchSortOption = "stars" | "updated" | "relevance" | "forks"
 
 const RUNTIME_BADGE: Record<PluginRuntimeTarget, { label: string; cls: string }> = {
   sandbox: { label: "Vanilla", cls: "bg-indigo-500/15 text-indigo-200 border-indigo-500/30" },
@@ -76,7 +84,7 @@ function RepoIcon({
   const [failed, setFailed] = useState(false)
   const dims =
     size === "lg"
-      ? "w-10 h-10 rounded-xl text-sm"
+      ? "w-9 h-9 rounded-xl text-sm"
       : size === "sm"
         ? "w-7 h-7 rounded-lg text-[11px]"
         : "w-9 h-9 rounded-xl text-xs"
@@ -96,12 +104,13 @@ function RepoIcon({
     )
   }
 
-  const initials = (name || "LG")
-    .split(/[\s\-_/]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((s) => s[0]?.toUpperCase() || "")
-    .join("") || "LG"
+  const initials =
+    (name || "LG")
+      .split(/[\s\-_/]+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((s) => s[0]?.toUpperCase() || "")
+      .join("") || "LG"
 
   const grad =
     fallbackKind === "vanilla"
@@ -119,6 +128,29 @@ function RepoIcon({
   )
 }
 
+function formatShortDate(iso?: string): string {
+  if (!iso) return ""
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return ""
+  return new Date(ts).toLocaleDateString("ru-RU")
+}
+
+function extractVanillaPluginTags(p: InstalledPlugin): string[] {
+  const tags = new Set<string>()
+  const raw = p.manifest as Record<string, unknown> | undefined
+  if (raw) {
+    for (const key of ["tags", "keywords"] as const) {
+      const val = raw[key]
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (typeof item === "string" && item.trim()) tags.add(item.trim().toLowerCase())
+        }
+      }
+    }
+  }
+  return Array.from(tags).slice(0, 6)
+}
+
 export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsViewProps) {
   const isElectron = Boolean(window.lessgravityDesktop)
 
@@ -131,23 +163,43 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const [vanillaExpanded, setVanillaExpanded] = useState(true)
   const [expandedHarnesses, setExpandedHarnesses] = useState<Record<string, boolean>>({})
 
-  // Native Lessgravity plugin installer drawer
+  // Native Lessgravity plugin installer drawer (with sort + pagination)
   const [showVanillaInstall, setShowVanillaInstall] = useState(false)
   const [vanillaRepoUrl, setVanillaRepoUrl] = useState("")
   const [vanillaScope, setVanillaScope] = useState<PluginInstallScope>(isAdmin ? "global" : "user")
   const [installingVanilla, setInstallingVanilla] = useState(false)
   const [vanillaGhQuery, setVanillaGhQuery] = useState("")
+  const [vanillaGhSort, setVanillaGhSort] = useState<GitHubSearchSortOption>("stars")
+  const [vanillaGhPage, setVanillaGhPage] = useState(1)
+  const [vanillaGhHasMore, setVanillaGhHasMore] = useState(false)
   const [vanillaGhResults, setVanillaGhResults] = useState<GitHubRepoSearchItem[]>([])
   const [vanillaGhLoading, setVanillaGhLoading] = useState(false)
+  const [vanillaGhLoadingMore, setVanillaGhLoadingMore] = useState(false)
   const [installingVanillaRepo, setInstallingVanillaRepo] = useState<string | null>(null)
 
-  // Per-harness native plugin installer drawer (`harnessId` or null)
+  // Per-harness native plugin installer drawer (`harnessId` or null, with sort + pagination)
   const [pluginDrawerHarnessId, setPluginDrawerHarnessId] = useState<ExternalHarnessId | null>(null)
   const [harnessRepoUrl, setHarnessRepoUrl] = useState("")
   const [installingHarnessPluginUrl, setInstallingHarnessPluginUrl] = useState<string | null>(null)
   const [harnessGhQuery, setHarnessGhQuery] = useState("")
+  const [harnessGhSort, setHarnessGhSort] = useState<GitHubSearchSortOption>("stars")
+  const [harnessGhPage, setHarnessGhPage] = useState(1)
+  const [harnessGhHasMore, setHarnessGhHasMore] = useState(false)
   const [harnessGhResults, setHarnessGhResults] = useState<GitHubRepoSearchItem[]>([])
   const [harnessGhLoading, setHarnessGhLoading] = useState(false)
+  const [harnessGhLoadingMore, setHarnessGhLoadingMore] = useState(false)
+
+  // Harness Native Plugin Settings / Inspector Modal
+  const [inspectModal, setInspectModal] = useState<{
+    harnessId: ExternalHarnessId
+    harnessName: string
+    plugin: HarnessNativePlugin
+    loading: boolean
+    details: HarnessPluginDetails | null
+    configDraft: string
+    saving: boolean
+    showFiles: boolean
+  } | null>(null)
 
   // Busy flags
   const [checkingUpdates, setCheckingUpdates] = useState(false)
@@ -195,13 +247,18 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const filteredVanillaPlugins = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return plugins
-    return plugins.filter(
-      (p) =>
+    return plugins.filter((p) => {
+      const tags = extractVanillaPluginTags(p)
+      const caps = p.capabilities || []
+      return (
         p.name.toLowerCase().includes(q) ||
         p.slug.toLowerCase().includes(q) ||
         p.description.toLowerCase().includes(q) ||
-        p.author.toLowerCase().includes(q)
-    )
+        p.author.toLowerCase().includes(q) ||
+        tags.some((t) => t.includes(q)) ||
+        caps.some((c) => c.toLowerCase().includes(q))
+      )
+    })
   }, [plugins, searchQuery])
 
   const externalHarnesses = useMemo(() => harnesses.filter((h) => !h.builtin), [harnesses])
@@ -212,12 +269,13 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
       .filter((h) => h.installed)
       .filter((h) => {
         if (!q) return true
-        if (h.name.toLowerCase().includes(q) || h.description.toLowerCase().includes(q)) return true
+        if (h.name.toLowerCase().includes(q) || h.id.toLowerCase().includes(q)) return true
         return h.plugins.some(
           (p) =>
             p.name.toLowerCase().includes(q) ||
             p.description.toLowerCase().includes(q) ||
-            p.slug.toLowerCase().includes(q)
+            p.slug.toLowerCase().includes(q) ||
+            (p.tags || []).some((t) => t.toLowerCase().includes(q))
         )
       })
   }, [externalHarnesses, searchQuery])
@@ -230,8 +288,8 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
         if (!q) return true
         return (
           h.name.toLowerCase().includes(q) ||
-          h.description.toLowerCase().includes(q) ||
-          h.npmPackage.toLowerCase().includes(q)
+          h.id.toLowerCase().includes(q) ||
+          (h.npmPackage || "").toLowerCase().includes(q)
         )
       })
   }, [externalHarnesses, searchQuery])
@@ -274,8 +332,8 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     try {
       let updatedCount = 0
       if (pluginUpdatesCount > 0) {
-        const res = await client.post<{ updated: number }>("/api/plugins/update-all")
-        updatedCount += res.updated || 0
+        const res = await client.post<{ updated?: number; updatedCount?: number }>("/api/plugins/update-all")
+        updatedCount += res.updatedCount ?? res.updated ?? 0
       }
       for (const h of installedHarnesses.filter((x) => x.updateAvailable)) {
         await client.post(`/api/harnesses/${h.id}/update`)
@@ -303,6 +361,21 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
       await refreshAll(true)
     } catch (err) {
       toast.error(err, "Не удалось переключить плагин")
+    } finally {
+      setBusyPluginId(null)
+    }
+  }
+
+  async function handleToggleVanillaAutoUpdate(plugin: InstalledPlugin) {
+    if (plugin.canEdit === false) return
+    const next = plugin.autoUpdate === false
+    setBusyPluginId(plugin.id)
+    try {
+      await client.patch(`/api/plugins/${plugin.id}`, { autoUpdate: next })
+      setPlugins((prev) => prev.map((x) => (x.id === plugin.id ? { ...x, autoUpdate: next } : x)))
+      toast.success(next ? `Автообновление «${plugin.name}» включено` : `Автообновление «${plugin.name}» выключено`)
+    } catch (err) {
+      toast.error(err, "Не удалось изменить автообновление")
     } finally {
       setBusyPluginId(null)
     }
@@ -387,30 +460,52 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     }
   }
 
-  async function handleSearchVanillaGitHub(query = vanillaGhQuery) {
-    setVanillaGhLoading(true)
+  async function handleSearchVanillaGitHub(
+    query = vanillaGhQuery,
+    sort: GitHubSearchSortOption = vanillaGhSort,
+    page = 1,
+    append = false
+  ) {
+    if (append) setVanillaGhLoadingMore(true)
+    else setVanillaGhLoading(true)
     try {
-      const res = await client.get<{ items: GitHubRepoSearchItem[] }>(
-        `/api/plugins/github-search?q=${encodeURIComponent(query.trim())}&perPage=12`
+      const res = await client.get<{
+        items?: GitHubRepoSearchItem[]
+        results?: GitHubRepoSearchItem[]
+        hasMore?: boolean
+      }>(
+        `/api/plugins/github-search?q=${encodeURIComponent(query.trim())}&sort=${encodeURIComponent(sort)}&page=${page}&perPage=12`
       )
-      setVanillaGhResults(Array.isArray(res.items) ? res.items : [])
+      const incoming = Array.isArray(res.items)
+        ? res.items
+        : Array.isArray(res.results)
+          ? res.results
+          : []
+      setVanillaGhPage(page)
+      setVanillaGhHasMore(Boolean(res.hasMore))
+      setVanillaGhResults((prev) => {
+        if (!append) return incoming
+        const seen = new Set(prev.map((x) => x.fullName.toLowerCase()))
+        return [...prev, ...incoming.filter((x) => !seen.has(x.fullName.toLowerCase()))]
+      })
     } catch (err) {
       toast.error(err, "Ошибка поиска плагинов Lessgravity на GitHub")
     } finally {
       setVanillaGhLoading(false)
+      setVanillaGhLoadingMore(false)
     }
   }
 
   // --- Harness Install / Update / Uninstall Actions ---
   async function handleInstallHarness(h: HarnessRecord) {
     setBusyHarnessId(h.id)
-    const tid = toast.loading(`Установка харнесса «${h.name}» (${h.npmPackage})...`)
+    const tid = toast.loading(`Установка «${h.name}» (${h.npmPackage})...`)
     try {
       const res = await client.post<{ harness: HarnessRecord }>(`/api/harnesses/${h.id}/install`)
       await refreshAll(true)
       setExpandedHarnesses((prev) => ({ ...prev, [h.id]: true }))
       toast.success(
-        `Харнесс «${h.name}» установлен${res.harness?.installedVersion ? ` (v${res.harness.installedVersion})` : ""}`,
+        `«${h.name}» установлен${res.harness?.installedVersion ? ` (v${res.harness.installedVersion})` : ""}`,
         { id: tid }
       )
     } catch (err) {
@@ -423,14 +518,11 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
 
   async function handleUpdateHarness(h: HarnessRecord) {
     setBusyHarnessId(h.id)
-    const tid = toast.loading(`Обновление харнесса «${h.name}»...`)
+    const tid = toast.loading(`Обновление «${h.name}»...`)
     try {
       const res = await client.post<{ harness: HarnessRecord }>(`/api/harnesses/${h.id}/update`)
       await refreshAll(true)
-      toast.success(
-        `Харнесс «${h.name}» обновлён до v${res.harness?.installedVersion || "latest"}`,
-        { id: tid }
-      )
+      toast.success(`«${h.name}» обновлён до v${res.harness?.installedVersion || "latest"}`, { id: tid })
     } catch (err) {
       toast.error(err, { id: tid })
       await refreshAll(true)
@@ -464,21 +556,47 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     setExpandedHarnesses((prev) => ({ ...prev, [harnessId]: true }))
     setHarnessRepoUrl("")
     setHarnessGhQuery("")
+    setHarnessGhPage(1)
+    setHarnessGhHasMore(false)
     setHarnessGhResults([])
-    await handleSearchHarnessPlugins(harnessId, "")
+    await handleSearchHarnessPlugins(harnessId, "", harnessGhSort, 1, false)
   }
 
-  async function handleSearchHarnessPlugins(harnessId: ExternalHarnessId, query: string) {
-    setHarnessGhLoading(true)
+  async function handleSearchHarnessPlugins(
+    harnessId: ExternalHarnessId,
+    query: string,
+    sort: GitHubSearchSortOption = harnessGhSort,
+    page = 1,
+    append = false
+  ) {
+    if (append) setHarnessGhLoadingMore(true)
+    else setHarnessGhLoading(true)
     try {
-      const res = await client.get<{ items: GitHubRepoSearchItem[] }>(
-        `/api/harnesses/${harnessId}/plugins/search?q=${encodeURIComponent(query.trim())}`
+      const apiSort = sort === "relevance" ? "best-match" : sort
+      const res = await client.get<{
+        items?: GitHubRepoSearchItem[]
+        results?: GitHubRepoSearchItem[]
+        hasMore?: boolean
+      }>(
+        `/api/harnesses/${harnessId}/plugins/search?q=${encodeURIComponent(query.trim())}&sort=${encodeURIComponent(apiSort)}&page=${page}`
       )
-      setHarnessGhResults(Array.isArray(res.items) ? res.items : [])
+      const incoming = Array.isArray(res.items)
+        ? res.items
+        : Array.isArray(res.results)
+          ? res.results
+          : []
+      setHarnessGhPage(page)
+      setHarnessGhHasMore(Boolean(res.hasMore))
+      setHarnessGhResults((prev) => {
+        if (!append) return incoming
+        const seen = new Set(prev.map((x) => x.fullName.toLowerCase()))
+        return [...prev, ...incoming.filter((x) => !seen.has(x.fullName.toLowerCase()))]
+      })
     } catch (err) {
       toast.error(err, "Ошибка поиска плагинов на GitHub")
     } finally {
       setHarnessGhLoading(false)
+      setHarnessGhLoadingMore(false)
     }
   }
 
@@ -486,7 +604,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     const target = (repoSpec ?? harnessRepoUrl).trim()
     if (!target) return
     setInstallingHarnessPluginUrl(target)
-    const tid = toast.loading(`Установка нативного плагина в ${harnessId}...`)
+    const tid = toast.loading(`Установка плагина в ${harnessId}...`)
     try {
       const res = await client.post<{ plugin: HarnessNativePlugin }>(
         `/api/harnesses/${harnessId}/plugins/import-github`,
@@ -494,7 +612,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
       )
       if (!repoSpec) setHarnessRepoUrl("")
       await refreshAll(true)
-      toast.success(`Плагин «${res.plugin.name}» установлен нативно в ${harnessId}`, { id: tid })
+      toast.success(`Плагин «${res.plugin.name}» установлен`, { id: tid })
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
@@ -505,10 +623,16 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   async function handleToggleHarnessPlugin(harnessId: ExternalHarnessId, plugin: HarnessNativePlugin) {
     setBusyHarnessPluginId(plugin.id)
     try {
-      await client.patch(`/api/harnesses/${harnessId}/plugins/${plugin.id}`, { enabled: !plugin.enabled })
+      const res = await client.patch<{ plugin: HarnessNativePlugin }>(
+        `/api/harnesses/${harnessId}/plugins/${plugin.id}`,
+        { enabled: !plugin.enabled }
+      )
       await refreshAll(true)
+      if (inspectModal && inspectModal.plugin.id === plugin.id && res.plugin) {
+        setInspectModal((prev) => (prev ? { ...prev, plugin: res.plugin } : null))
+      }
     } catch (err) {
-      toast.error(err, "Не удалось переключить плагин харнесса")
+      toast.error(err, "Не удалось переключить плагин")
     } finally {
       setBusyHarnessPluginId(null)
     }
@@ -520,6 +644,9 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     try {
       await client.post(`/api/harnesses/${harnessId}/plugins/${plugin.id}/update`)
       await refreshAll(true)
+      if (inspectModal && inspectModal.plugin.id === plugin.id) {
+        await handleOpenHarnessPluginSettings(harnessId, inspectModal.harnessName, plugin)
+      }
       toast.success(`Плагин «${plugin.name}» обновлён`, { id: tid })
     } catch (err) {
       toast.error(err, { id: tid })
@@ -529,10 +656,11 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   }
 
   async function handleDeleteHarnessPlugin(harnessId: ExternalHarnessId, plugin: HarnessNativePlugin) {
-    if (!window.confirm(`Удалить плагин «${plugin.name}» из харнесса?`)) return
+    if (!window.confirm(`Удалить плагин «${plugin.name}»?`)) return
     setBusyHarnessPluginId(plugin.id)
     try {
       await client.del(`/api/harnesses/${harnessId}/plugins/${plugin.id}`)
+      if (inspectModal?.plugin.id === plugin.id) setInspectModal(null)
       await refreshAll(true)
       toast.success(`Плагин «${plugin.name}» удалён`)
     } catch (err) {
@@ -542,22 +670,181 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     }
   }
 
-  return (
-    <div className="h-full overflow-y-auto px-6 py-5 space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500/25 via-violet-500/20 to-cyan-500/25 border border-indigo-400/30 flex items-center justify-center">
-              <Puzzle className="w-4 h-4 text-indigo-200" />
+  async function handleOpenHarnessPluginSettings(
+    harnessId: ExternalHarnessId,
+    harnessName: string,
+    plugin: HarnessNativePlugin
+  ) {
+    setInspectModal({
+      harnessId,
+      harnessName,
+      plugin,
+      loading: true,
+      details: null,
+      configDraft: "",
+      saving: false,
+      showFiles: false,
+    })
+    try {
+      const details = await client.get<HarnessPluginDetails>(
+        `/api/harnesses/${harnessId}/plugins/${plugin.id}/details`
+      )
+      setInspectModal((prev) =>
+        prev && prev.plugin.id === plugin.id
+          ? {
+              ...prev,
+              loading: false,
+              plugin: details.plugin,
+              details,
+              configDraft: details.configContent || "",
+            }
+          : prev
+      )
+    } catch (err) {
+      toast.error(err, "Не удалось загрузить детали плагина")
+      setInspectModal((prev) => (prev ? { ...prev, loading: false } : null))
+    }
+  }
+
+  async function handleSaveHarnessPluginConfig() {
+    if (!inspectModal) return
+    try {
+      JSON.parse(inspectModal.configDraft)
+    } catch (err) {
+      toast.error(`Ошибка синтаксиса JSON: ${err instanceof Error ? err.message : String(err)}`)
+      return
+    }
+    setInspectModal((prev) => (prev ? { ...prev, saving: true } : null))
+    try {
+      const updated = await client.patch<HarnessPluginDetails>(
+        `/api/harnesses/${inspectModal.harnessId}/plugins/${inspectModal.plugin.id}/config`,
+        {
+          configContent: inspectModal.configDraft,
+          configFilePath: inspectModal.details?.configFilePath || undefined,
+        }
+      )
+      setInspectModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              plugin: updated.plugin,
+              details: updated,
+              configDraft: updated.configContent || prev.configDraft,
+            }
+          : null
+      )
+      await refreshAll(true)
+      toast.success("Конфигурация плагина сохранена")
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить конфигурацию")
+      setInspectModal((prev) => (prev ? { ...prev, saving: false } : null))
+    }
+  }
+
+  function renderGitHubRepoCard(
+    repo: GitHubRepoSearchItem,
+    opts: {
+      already: boolean
+      installing: boolean
+      accent: "indigo" | "emerald"
+      onInstall: () => void
+    }
+  ) {
+    const hoverText = opts.accent === "emerald" ? "hover:text-emerald-300" : "hover:text-indigo-300"
+    const installBtn =
+      opts.accent === "emerald"
+        ? "bg-emerald-600/85 hover:bg-emerald-500 text-white"
+        : "bg-indigo-600/85 hover:bg-indigo-500 text-white"
+    const updatedLabel = formatShortDate(repo.updatedAt)
+
+    return (
+      <div
+        key={repo.fullName}
+        className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-2.5 flex items-start justify-between gap-2.5"
+      >
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          <RepoIcon iconUrl={repo.iconUrl} name={repo.name} size="sm" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => openExternalUrl(repo.htmlUrl || repo.url)}
+                className={`text-xs font-semibold text-white ${hoverText} truncate cursor-pointer text-left`}
+              >
+                {repo.name}
+              </button>
+              <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-300/90 shrink-0" title="Звёзды">
+                <Star className="w-2.5 h-2.5" />
+                {repo.stars.toLocaleString("ru-RU")}
+              </span>
+              {(repo.forks || 0) > 0 && (
+                <span className="inline-flex items-center gap-0.5 text-[10px] text-zinc-400 shrink-0" title="Форки">
+                  <GitFork className="w-2.5 h-2.5" />
+                  {(repo.forks || 0).toLocaleString("ru-RU")}
+                </span>
+              )}
+              {updatedLabel && (
+                <span className="inline-flex items-center gap-0.5 text-[10px] text-zinc-500 shrink-0" title="Обновлён">
+                  <Clock className="w-2.5 h-2.5" />
+                  {updatedLabel}
+                </span>
+              )}
             </div>
-            <div>
-              <h1 className="text-lg font-bold text-white tracking-tight">Плагины и Харнессы</h1>
-              <p className="text-xs text-zinc-400">
-                Нативные плагины Lessgravity (Vanilla) и подключаемые агентные оболочки со своими нативными плагинами
-              </p>
-            </div>
+            <div className="text-[10px] text-zinc-500 truncate">{repo.fullName}</div>
+            {repo.description && (
+              <p className="text-[11px] text-zinc-400 line-clamp-2 mt-0.5 leading-snug">{repo.description}</p>
+            )}
+            {Array.isArray(repo.topics) && repo.topics.length > 0 && (
+              <div className="flex flex-wrap gap-1 mt-1.5">
+                {repo.topics.slice(0, 6).map((topic) => (
+                  <span
+                    key={topic}
+                    className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.06] text-[9.5px] text-zinc-400 font-mono"
+                  >
+                    #{topic}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
+        </div>
+        <button
+          type="button"
+          disabled={opts.already || opts.installing}
+          onClick={opts.onInstall}
+          className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition ${
+            opts.already
+              ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 cursor-default"
+              : installBtn
+          }`}
+        >
+          {opts.already ? (
+            <span className="inline-flex items-center gap-1">
+              <Check className="w-3 h-3" /> Установлен
+            </span>
+          ) : opts.installing ? (
+            <Loader2 className="w-3 h-3 animate-spin" />
+          ) : (
+            "Установить"
+          )}
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="h-full overflow-y-auto px-6 py-5 space-y-5">
+      {/* Page Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500/25 via-violet-500/20 to-cyan-500/25 border border-indigo-400/30 flex items-center justify-center">
+            <Puzzle className="w-4 h-4 text-indigo-200" />
+          </div>
+          <h1 className="text-base font-bold text-white tracking-tight">Плагины и Харнессы</h1>
+          <span className="px-2 py-0.5 rounded-md bg-white/[0.05] text-[10.5px] font-mono text-zinc-400">
+            {plugins.length + installedHarnesses.reduce((acc, h) => acc + h.plugins.length, 0)} плаг.
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -566,7 +853,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск плагинов и харнессов..."
+              placeholder="Поиск по названию или тегам..."
               className="pl-8 pr-3 py-1.5 w-56 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/50"
             />
           </div>
@@ -601,14 +888,14 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
           <span>Загрузка плагинов и харнессов...</span>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* =================================================================
               SECTION 1: LESSGRAVITY (VANILLA) NATIVE CONTAINER CARD
              ================================================================= */}
           <div className="rounded-2xl border border-indigo-500/25 bg-[#10121d]/90 shadow-lg shadow-black/25 overflow-hidden">
-            {/* Container Header */}
-            <div className="p-4 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-gradient-to-r from-indigo-500/[0.08] via-violet-500/[0.04] to-transparent">
-              <div className="flex items-center gap-3 min-w-0">
+            {/* Compact Single-Row Container Header (no verbose description) */}
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-gradient-to-r from-indigo-500/[0.08] via-violet-500/[0.04] to-transparent">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <button
                   type="button"
                   onClick={() => setVanillaExpanded((v) => !v)}
@@ -618,55 +905,47 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                   {vanillaExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                 </button>
                 <RepoIcon name="Lessgravity Vanilla" size="lg" fallbackKind="vanilla" />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-sm font-bold text-white">Lessgravity · Vanilla</h2>
-                    <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-[10px] font-semibold text-indigo-200">
-                      Базовый · По умолчанию
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-white/[0.06] text-[10px] font-mono text-zinc-300">
-                      {plugins.length} нативн. плаг.
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-400 mt-0.5">
-                    Встроенный агентный движок Lessgravity. Здесь устанавливаются только нативные плагины формата{" "}
-                    <code className="text-indigo-300/90">lessgravity-plugin.json</code> (провайдеры, сервисы, роуты, UI, правила и скиллы Vanilla).
-                  </p>
+                <div className="flex items-center gap-2 flex-wrap min-w-0">
+                  <h2 className="text-sm font-bold text-white">Lessgravity · Vanilla</h2>
+                  <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-[10px] font-semibold text-indigo-200">
+                    Базовый
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-white/[0.06] text-[10px] font-mono text-zinc-300">
+                    {plugins.length} плаг.
+                  </span>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !showVanillaInstall
-                    setShowVanillaInstall(next)
-                    setVanillaExpanded(true)
-                    if (next && vanillaGhResults.length === 0) {
-                      handleSearchVanillaGitHub("").catch(() => {})
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border ${
-                    showVanillaInstall
-                      ? "bg-indigo-600 border-indigo-400/50 text-white"
-                      : "bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-400/35 text-indigo-200"
-                  }`}
-                >
-                  {showVanillaInstall ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                  <span>Установить плагин Lessgravity</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showVanillaInstall
+                  setShowVanillaInstall(next)
+                  setVanillaExpanded(true)
+                  if (next && vanillaGhResults.length === 0) {
+                    handleSearchVanillaGitHub("", vanillaGhSort, 1, false).catch(() => {})
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border shrink-0 ${
+                  showVanillaInstall
+                    ? "bg-indigo-600 border-indigo-400/50 text-white"
+                    : "bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-400/35 text-indigo-200"
+                }`}
+              >
+                {showVanillaInstall ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                <span>Установить плагин</span>
+              </button>
             </div>
 
             {vanillaExpanded && (
               <div className="p-4 space-y-4">
                 {/* Inline Native Lessgravity Plugin Installer Drawer */}
                 {showVanillaInstall && (
-                  <div className="rounded-xl border border-indigo-500/30 bg-[#0b0d16] p-4 space-y-3">
+                  <div className="rounded-xl border border-indigo-500/30 bg-[#0b0d16] p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-xs font-semibold text-indigo-200 flex items-center gap-1.5">
                         <Github className="w-3.5 h-3.5" />
-                        Установка нативного плагина Lessgravity из GitHub или папки
+                        <span>GitHub или локальная папка</span>
                       </div>
                       {isAdmin && (
                         <div className="inline-flex rounded-lg bg-white/[0.04] p-0.5 border border-white/[0.07]">
@@ -699,7 +978,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && vanillaRepoUrl.trim()) handleInstallVanillaFromGitHub()
                         }}
-                        placeholder="https://github.com/owner/lessgravity-plugin или owner/repo"
+                        placeholder="https://github.com/owner/repo или owner/repo"
                         className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.09] text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/50"
                       />
                       <button
@@ -728,89 +1007,87 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                       )}
                     </div>
 
-                    {/* Native Lessgravity GitHub Search */}
+                    {/* Native Lessgravity GitHub Search with Sort & Pagination */}
                     <div className="pt-2 border-t border-white/[0.06] space-y-2.5">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <input
                           value={vanillaGhQuery}
                           onChange={(e) => setVanillaGhQuery(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") handleSearchVanillaGitHub(vanillaGhQuery)
+                            if (e.key === "Enter") {
+                              handleSearchVanillaGitHub(vanillaGhQuery, vanillaGhSort, 1, false)
+                            }
                           }}
-                          placeholder="Поиск нативных плагинов Lessgravity на GitHub..."
-                          className="flex-1 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/40"
+                          placeholder="Поиск плагинов Lessgravity на GitHub..."
+                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/40"
                         />
+                        <div
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-200"
+                          title="Сортировка результатов"
+                        >
+                          <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <select
+                            value={vanillaGhSort}
+                            onChange={(e) => {
+                              const nextSort = e.target.value as GitHubSearchSortOption
+                              setVanillaGhSort(nextSort)
+                              handleSearchVanillaGitHub(vanillaGhQuery, nextSort, 1, false).catch(() => {})
+                            }}
+                            className="bg-transparent text-xs text-zinc-100 focus:outline-none cursor-pointer"
+                          >
+                            <option value="stars" className="bg-[#0e101a]">По звёздам</option>
+                            <option value="updated" className="bg-[#0e101a]">По обновлению</option>
+                            <option value="relevance" className="bg-[#0e101a]">По релевантности</option>
+                            <option value="forks" className="bg-[#0e101a]">По форкам</option>
+                          </select>
+                        </div>
                         <button
                           type="button"
                           disabled={vanillaGhLoading}
-                          onClick={() => handleSearchVanillaGitHub(vanillaGhQuery)}
+                          onClick={() => handleSearchVanillaGitHub(vanillaGhQuery, vanillaGhSort, 1, false)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-medium text-zinc-200 cursor-pointer"
                         >
-                          {vanillaGhLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                          {vanillaGhLoading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Search className="w-3.5 h-3.5" />
+                          )}
                           <span>Найти</span>
                         </button>
                       </div>
 
                       {vanillaGhResults.length > 0 && (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
-                          {vanillaGhResults.map((repo) => {
-                            const already = plugins.some(
-                              (p) =>
-                                p.sourceUrl?.toLowerCase().includes(repo.fullName.toLowerCase()) ||
-                                p.slug.toLowerCase() === repo.name.toLowerCase()
-                            )
-                            return (
-                              <div
-                                key={repo.fullName}
-                                className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-2.5 flex items-start justify-between gap-2.5"
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                            {vanillaGhResults.map((repo) => {
+                              const already = plugins.some(
+                                (p) =>
+                                  p.sourceUrl?.toLowerCase().includes(repo.fullName.toLowerCase()) ||
+                                  p.slug.toLowerCase() === repo.name.toLowerCase()
+                              )
+                              return renderGitHubRepoCard(repo, {
+                                already,
+                                installing: installingVanillaRepo === repo.fullName,
+                                accent: "indigo",
+                                onInstall: () => handleInstallVanillaFromGitHub(repo.fullName),
+                              })
+                            })}
+                          </div>
+                          {vanillaGhHasMore && (
+                            <div className="flex justify-center pt-1">
+                              <button
+                                type="button"
+                                disabled={vanillaGhLoadingMore}
+                                onClick={() =>
+                                  handleSearchVanillaGitHub(vanillaGhQuery, vanillaGhSort, vanillaGhPage + 1, true)
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer disabled:opacity-50"
                               >
-                                <div className="flex items-start gap-2.5 min-w-0">
-                                  <RepoIcon iconUrl={repo.iconUrl} name={repo.name} size="sm" />
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => openExternalUrl(repo.htmlUrl || repo.url)}
-                                        className="text-xs font-semibold text-white hover:text-indigo-300 truncate cursor-pointer text-left"
-                                      >
-                                        {repo.name}
-                                      </button>
-                                      <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-300/90 shrink-0">
-                                        <Star className="w-2.5 h-2.5" />
-                                        {repo.stars}
-                                      </span>
-                                    </div>
-                                    <div className="text-[10px] text-zinc-500 truncate">{repo.fullName}</div>
-                                    {repo.description && (
-                                      <p className="text-[11px] text-zinc-400 line-clamp-2 mt-0.5 leading-snug">
-                                        {repo.description}
-                                      </p>
-                                    )}
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={already || installingVanillaRepo === repo.fullName}
-                                  onClick={() => handleInstallVanillaFromGitHub(repo.fullName)}
-                                  className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition ${
-                                    already
-                                      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 cursor-default"
-                                      : "bg-indigo-600/80 hover:bg-indigo-500 text-white"
-                                  }`}
-                                >
-                                  {already ? (
-                                    <span className="inline-flex items-center gap-1">
-                                      <Check className="w-3 h-3" /> Установлен
-                                    </span>
-                                  ) : installingVanillaRepo === repo.fullName ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    "Установить"
-                                  )}
-                                </button>
-                              </div>
-                            )
-                          })}
+                                {vanillaGhLoadingMore && <Loader2 className="w-3 h-3 animate-spin" />}
+                                <span>Загрузить ещё</span>
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -819,8 +1096,8 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
 
                 {/* Nested Native Lessgravity Plugin Cards */}
                 {filteredVanillaPlugins.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-6 text-center text-xs text-zinc-500">
-                    Нативные плагины Lessgravity не найдены. Нажмите «Установить плагин Lessgravity», чтобы добавить из GitHub или папки.
+                  <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-5 text-center text-xs text-zinc-500">
+                    Плагины не найдены
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -832,74 +1109,133 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                       const iconUrl = p.iconUrl || p.manifest?.icon || null
                       const hasUpdate = Boolean(p.updateMeta?.updateAvailable && p.canEdit !== false)
                       const isBusy = busyPluginId === p.id
+                      const caps = p.capabilities || []
+                      const extraTags = extractVanillaPluginTags(p)
+                      const isGitHub = p.source === "github" || Boolean(p.sourceUrl?.includes("github.com"))
 
                       return (
                         <div
                           key={p.id}
-                          className={`rounded-xl border p-3.5 transition flex flex-col justify-between gap-3 ${
+                          className={`rounded-xl border p-3.5 transition flex flex-col justify-between gap-2.5 ${
                             effectiveActive
                               ? "border-white/[0.1] bg-[#141726]/90"
                               : "border-white/[0.05] bg-[#0e101a]/70 opacity-75"
                           }`}
                         >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-start gap-3 min-w-0">
-                              <RepoIcon iconUrl={iconUrl} name={p.name} size="md" />
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-sm font-semibold text-white truncate">{p.name}</span>
-                                  <span className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[10px] text-zinc-300">
-                                    v{p.version}
+                          <div className="flex items-start gap-3 min-w-0">
+                            <RepoIcon iconUrl={iconUrl} name={p.name} size="md" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-sm font-semibold text-white truncate">{p.name}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[10px] text-zinc-300">
+                                  v{p.version}
+                                </span>
+                                <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${rt.cls}`}>
+                                  {rt.label}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] ${
+                                    isPersonal
+                                      ? "bg-violet-500/15 text-violet-300"
+                                      : "bg-emerald-500/15 text-emerald-300"
+                                  }`}
+                                >
+                                  {isPersonal ? <User className="w-2.5 h-2.5" /> : <Server className="w-2.5 h-2.5" />}
+                                  {isPersonal ? "Личный" : "Общий"}
+                                </span>
+                                {p.runtimeStatus?.state === "running" && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                    Работает
                                   </span>
-                                  <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${rt.cls}`}>
-                                    {rt.label}
+                                )}
+                                {p.runtimeStatus?.state === "error" && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px]">
+                                    Ошибка
                                   </span>
-                                  <span
-                                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] ${
-                                      isPersonal
-                                        ? "bg-violet-500/15 text-violet-300"
-                                        : "bg-emerald-500/15 text-emerald-300"
-                                    }`}
-                                  >
-                                    {isPersonal ? <User className="w-2.5 h-2.5" /> : <Server className="w-2.5 h-2.5" />}
-                                    {isPersonal ? "Личный" : "Общий"}
-                                  </span>
-                                  {p.runtimeStatus?.state === "running" && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                      Работает
-                                    </span>
-                                  )}
-                                  {p.runtimeStatus?.state === "error" && (
-                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px]">
-                                      Ошибка
-                                    </span>
-                                  )}
-                                </div>
+                                )}
+                              </div>
+                              {p.description?.trim() && (
                                 <p className="text-xs text-zinc-400 mt-1 line-clamp-2 leading-relaxed">
-                                  {p.description?.trim() || "Нативный плагин Lessgravity"}
+                                  {p.description.trim()}
                                 </p>
-                                <div className="flex items-center gap-2 mt-1.5 text-[10.5px] text-zinc-500 flex-wrap">
-                                  {p.author && <span>@{p.author}</span>}
-                                  {p.skills.length > 0 && <span>· {p.skills.length} скилл.</span>}
-                                  {p.rules.length > 0 && <span>· {p.rules.length} прав.</span>}
-                                  {p.sourceUrl && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openExternalUrl(p.sourceUrl)}
-                                      className="inline-flex items-center gap-0.5 text-indigo-300/80 hover:text-indigo-200 cursor-pointer"
-                                    >
-                                      <span>GitHub</span>
-                                      <ExternalLink className="w-2.5 h-2.5" />
-                                    </button>
-                                  )}
-                                </div>
+                              )}
+
+                              {/* Capability & Tag Pills */}
+                              <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px]">
+                                {p.skills.length > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.07] text-zinc-300">
+                                    Скиллов: {p.skills.length}
+                                  </span>
+                                )}
+                                {p.rules.length > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.07] text-zinc-300">
+                                    Правил: {p.rules.length}
+                                  </span>
+                                )}
+                                {p.mcpServers.length > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-500/25 text-cyan-300">
+                                    MCP: {p.mcpServers.length}
+                                  </span>
+                                )}
+                                {p.agents.length > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/25 text-indigo-300">
+                                    Агентов: {p.agents.length}
+                                  </span>
+                                )}
+                                {caps.includes("service") && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300">
+                                    Сервис 24/7
+                                  </span>
+                                )}
+                                {caps.includes("provider") && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-300">
+                                    Провайдер
+                                  </span>
+                                )}
+                                {caps.includes("routes") && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-sky-500/10 border border-sky-500/25 text-sky-300">
+                                    API / Webhooks
+                                  </span>
+                                )}
+                                {caps.includes("desktop") && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-500/25 text-cyan-300">
+                                    Desktop
+                                  </span>
+                                )}
+                                {p.settingsSchema.length > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-violet-500/10 border border-violet-500/25 text-violet-300">
+                                    Настроек: {p.settingsSchema.length}
+                                  </span>
+                                )}
+                                {extraTags.map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="px-1.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-zinc-400 font-mono"
+                                  >
+                                    #{tag}
+                                  </span>
+                                ))}
+                              </div>
+
+                              <div className="flex items-center gap-2 mt-1.5 text-[10.5px] text-zinc-500 flex-wrap">
+                                {p.author && <span>@{p.author}</span>}
+                                {p.sourceUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openExternalUrl(p.sourceUrl)}
+                                    className="inline-flex items-center gap-0.5 text-indigo-300/80 hover:text-indigo-200 cursor-pointer"
+                                  >
+                                    <span>GitHub</span>
+                                    <ExternalLink className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
-                            <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <button
                                 type="button"
                                 disabled={isBusy}
@@ -913,6 +1249,18 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                                 {effectiveActive ? "ON" : "OFF"}
                               </button>
 
+                              {onOpenPluginSettings && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenPluginSettings(p.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-[11px] text-zinc-200 cursor-pointer transition"
+                                  title="Настройки плагина"
+                                >
+                                  <Settings2 className="w-3 h-3 text-violet-300" />
+                                  <span>Настройки</span>
+                                </button>
+                              )}
+
                               {hasUpdate && (
                                 <button
                                   type="button"
@@ -924,32 +1272,45 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                                   <span>v{p.updateMeta?.latestVersion || "new"}</span>
                                 </button>
                               )}
-                            </div>
 
-                            <div className="flex items-center gap-1">
-                              {onOpenPluginSettings && (
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenPluginSettings(p.id)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300 cursor-pointer"
-                                  title="Настройки плагина"
-                                >
-                                  <Settings className="w-3 h-3" />
-                                  <span>Настройки</span>
-                                </button>
-                              )}
-                              {p.canDelete !== false && p.source !== "builtin" && (
+                              {p.canEdit !== false && isGitHub && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => handleDeleteVanillaPlugin(p)}
-                                  className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
-                                  title="Удалить плагин"
+                                  onClick={() => handleToggleVanillaAutoUpdate(p)}
+                                  title={
+                                    p.autoUpdate === false
+                                      ? "Автообновление выключено (нажмите, чтобы включить)"
+                                      : "Автообновление включено (нажмите, чтобы выключить)"
+                                  }
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-medium border cursor-pointer transition ${
+                                    p.autoUpdate === false
+                                      ? "bg-zinc-800/80 border-white/[0.08] text-zinc-500"
+                                      : p.effectiveAutoUpdate === false
+                                        ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
+                                        : "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                                  }`}
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  {p.autoUpdate === false
+                                    ? "Авто: ВЫКЛ"
+                                    : p.effectiveAutoUpdate === false
+                                      ? "Авто: пауза"
+                                      : "Авто: ВКЛ"}
                                 </button>
                               )}
                             </div>
+
+                            {p.canDelete !== false && p.source !== "builtin" && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDeleteVanillaPlugin(p)}
+                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                                title="Удалить плагин"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       )
@@ -965,14 +1326,9 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
              ================================================================= */}
           {installedHarnesses.length > 0 && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-emerald-400" />
-                  <h2 className="text-sm font-bold text-white">Установленные харнессы ({installedHarnesses.length})</h2>
-                </div>
-                <span className="text-[11px] text-zinc-500">
-                  Плагины внутри каждого харнесса устанавливаются и работают нативно в его собственной среде
-                </span>
+              <div className="flex items-center gap-2">
+                <Cpu className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-sm font-bold text-white">Установленные харнессы ({installedHarnesses.length})</h2>
               </div>
 
               {installedHarnesses.map((h) => {
@@ -987,9 +1343,9 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                     key={h.id}
                     className="rounded-2xl border border-emerald-500/25 bg-[#10131e]/95 shadow-lg shadow-black/25 overflow-hidden"
                   >
-                    {/* Harness Container Header */}
-                    <div className="p-4 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-gradient-to-r from-emerald-500/[0.08] via-teal-500/[0.03] to-transparent">
-                      <div className="flex items-center gap-3 min-w-0">
+                    {/* Compact Single-Row Harness Container Header (no unnecessary descriptions!) */}
+                    <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-gradient-to-r from-emerald-500/[0.08] via-teal-500/[0.03] to-transparent">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <button
                           type="button"
                           onClick={() =>
@@ -1000,47 +1356,42 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                           {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                         </button>
                         <RepoIcon iconUrl={h.iconUrl} name={h.name} size="lg" fallbackKind="harness" />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="text-sm font-bold text-white">{h.name}</h3>
-                            {h.installedVersion && (
-                              <span className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[10px] text-zinc-200">
-                                v{h.installedVersion}
-                              </span>
-                            )}
-                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${proto.cls}`}>
-                              {proto.label}
+                        <div className="flex items-center gap-2 flex-wrap min-w-0">
+                          <h3 className="text-sm font-bold text-white">{h.name}</h3>
+                          {h.installedVersion && (
+                            <span className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[10px] text-zinc-200">
+                              v{h.installedVersion}
                             </span>
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-medium">
-                              <Box className="w-2.5 h-2.5" />
-                              Engine
+                          )}
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${proto.cls}`}>
+                            {proto.label}
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-medium">
+                            <Box className="w-2.5 h-2.5" />
+                            Engine
+                          </span>
+                          {h.pcAvailable && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-medium"
+                              title={h.pcVersion ? `На ПК: ${h.pcVersion}` : "Обнаружен на ПК"}
+                            >
+                              <Monitor className="w-2.5 h-2.5" />
+                              На ПК
                             </span>
-                            {h.pcAvailable && (
-                              <span
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-medium"
-                                title={h.pcVersion ? `На ПК: ${h.pcVersion}` : "Обнаружен на вашем ПК"}
-                              >
-                                <Monitor className="w-2.5 h-2.5" />
-                                На ПК
-                              </span>
-                            )}
-                            <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10px] font-mono text-zinc-400">
-                              {h.plugins.length} плаг.
-                            </span>
-                          </div>
-                          <p className="text-xs text-zinc-400 mt-0.5 flex items-center gap-2 flex-wrap">
-                            <span>{h.description}</span>
-                            {h.githubRepo && (
-                              <button
-                                type="button"
-                                onClick={() => openExternalUrl(`https://github.com/${h.githubRepo}`)}
-                                className="inline-flex items-center gap-0.5 text-emerald-300/80 hover:text-emerald-200 cursor-pointer"
-                              >
-                                <span>{h.githubRepo}</span>
-                                <ExternalLink className="w-2.5 h-2.5" />
-                              </button>
-                            )}
-                          </p>
+                          )}
+                          <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10px] font-mono text-zinc-400">
+                            {h.plugins.length} плаг.
+                          </span>
+                          {h.githubRepo && (
+                            <button
+                              type="button"
+                              onClick={() => openExternalUrl(`https://github.com/${h.githubRepo}`)}
+                              className="inline-flex items-center gap-0.5 text-[11px] text-emerald-300/75 hover:text-emerald-200 cursor-pointer"
+                            >
+                              <span>{h.githubRepo}</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1057,7 +1408,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                             ) : (
                               <ArrowUpCircle className="w-3.5 h-3.5" />
                             )}
-                            <span>Обновить до v{h.latestVersion || "latest"}</span>
+                            <span>v{h.latestVersion || "new"}</span>
                           </button>
                         )}
 
@@ -1079,7 +1430,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                           disabled={isBusy}
                           onClick={() => handleUninstallHarness(h)}
                           className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer disabled:opacity-50"
-                          title={`Удалить харнесс ${h.name}`}
+                          title={`Удалить ${h.name}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1090,12 +1441,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                       <div className="p-4 space-y-4">
                         {/* Inline Native Plugin Installer Drawer INSIDE this Harness Card */}
                         {isDrawerOpen && (
-                          <div className="rounded-xl border border-emerald-500/30 bg-[#0b0e16] p-4 space-y-3">
-                            <div className="text-xs font-semibold text-emerald-200 flex items-center gap-1.5">
-                              <Sparkles className="w-3.5 h-3.5" />
-                              Нативная установка плагина в {h.name} (без прослоек совместимости)
-                            </div>
-
+                          <div className="rounded-xl border border-emerald-500/30 bg-[#0b0e16] p-3.5 space-y-3">
                             <div className="flex flex-wrap items-center gap-2">
                               <input
                                 value={harnessRepoUrl}
@@ -1105,7 +1451,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                                     handleInstallHarnessPlugin(extId)
                                   }
                                 }}
-                                placeholder={`https://github.com/owner/repo (нативный плагин/скилл ${h.shortName})`}
+                                placeholder="https://github.com/owner/repo или owner/repo"
                                 className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.09] text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/50"
                               />
                               <button
@@ -1119,26 +1465,50 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                                 ) : (
                                   <Download className="w-3.5 h-3.5" />
                                 )}
-                                <span>Установить в {h.shortName}</span>
+                                <span>Установить</span>
                               </button>
                             </div>
 
-                            {/* Native GitHub Search for THIS Harness */}
+                            {/* Native GitHub Search for THIS Harness with Sort & Pagination */}
                             <div className="pt-2 border-t border-white/[0.06] space-y-2.5">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <input
                                   value={harnessGhQuery}
                                   onChange={(e) => setHarnessGhQuery(e.target.value)}
                                   onKeyDown={(e) => {
-                                    if (e.key === "Enter") handleSearchHarnessPlugins(extId, harnessGhQuery)
+                                    if (e.key === "Enter") {
+                                      handleSearchHarnessPlugins(extId, harnessGhQuery, harnessGhSort, 1, false)
+                                    }
                                   }}
-                                  placeholder={`Поиск плагинов/скиллов для ${h.name} на GitHub...`}
-                                  className="flex-1 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/40"
+                                  placeholder={`Поиск плагинов и скиллов для ${h.name} на GitHub...`}
+                                  className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/40"
                                 />
+                                <div
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-200"
+                                  title="Сортировка результатов"
+                                >
+                                  <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                                  <select
+                                    value={harnessGhSort}
+                                    onChange={(e) => {
+                                      const nextSort = e.target.value as GitHubSearchSortOption
+                                      setHarnessGhSort(nextSort)
+                                      handleSearchHarnessPlugins(extId, harnessGhQuery, nextSort, 1, false).catch(() => {})
+                                    }}
+                                    className="bg-transparent text-xs text-zinc-100 focus:outline-none cursor-pointer"
+                                  >
+                                    <option value="stars" className="bg-[#0e101a]">По звёздам</option>
+                                    <option value="updated" className="bg-[#0e101a]">По обновлению</option>
+                                    <option value="relevance" className="bg-[#0e101a]">По релевантности</option>
+                                    <option value="forks" className="bg-[#0e101a]">По форкам</option>
+                                  </select>
+                                </div>
                                 <button
                                   type="button"
                                   disabled={harnessGhLoading}
-                                  onClick={() => handleSearchHarnessPlugins(extId, harnessGhQuery)}
+                                  onClick={() =>
+                                    handleSearchHarnessPlugins(extId, harnessGhQuery, harnessGhSort, 1, false)
+                                  }
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-medium text-zinc-200 cursor-pointer"
                                 >
                                   {harnessGhLoading ? (
@@ -1151,65 +1521,43 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                               </div>
 
                               {harnessGhResults.length > 0 && (
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
-                                  {harnessGhResults.map((repo) => {
-                                    const already = h.plugins.some(
-                                      (hp) =>
-                                        hp.sourceUrl?.toLowerCase().includes(repo.fullName.toLowerCase()) ||
-                                        hp.slug.toLowerCase() === repo.name.toLowerCase()
-                                    )
-                                    return (
-                                      <div
-                                        key={repo.fullName}
-                                        className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-2.5 flex items-start justify-between gap-2.5"
+                                <div className="space-y-2">
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                                    {harnessGhResults.map((repo) => {
+                                      const already = h.plugins.some(
+                                        (hp) =>
+                                          hp.sourceUrl?.toLowerCase().includes(repo.fullName.toLowerCase()) ||
+                                          hp.slug.toLowerCase() === repo.name.toLowerCase()
+                                      )
+                                      return renderGitHubRepoCard(repo, {
+                                        already,
+                                        installing: installingHarnessPluginUrl === repo.fullName,
+                                        accent: "emerald",
+                                        onInstall: () => handleInstallHarnessPlugin(extId, repo.fullName),
+                                      })
+                                    })}
+                                  </div>
+                                  {harnessGhHasMore && (
+                                    <div className="flex justify-center pt-1">
+                                      <button
+                                        type="button"
+                                        disabled={harnessGhLoadingMore}
+                                        onClick={() =>
+                                          handleSearchHarnessPlugins(
+                                            extId,
+                                            harnessGhQuery,
+                                            harnessGhSort,
+                                            harnessGhPage + 1,
+                                            true
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer disabled:opacity-50"
                                       >
-                                        <div className="flex items-start gap-2.5 min-w-0">
-                                          <RepoIcon iconUrl={repo.iconUrl} name={repo.name} size="sm" />
-                                          <div className="min-w-0">
-                                            <div className="flex items-center gap-1.5">
-                                              <button
-                                                type="button"
-                                                onClick={() => openExternalUrl(repo.htmlUrl || repo.url)}
-                                                className="text-xs font-semibold text-white hover:text-emerald-300 truncate cursor-pointer text-left"
-                                              >
-                                                {repo.name}
-                                              </button>
-                                              <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-300/90 shrink-0">
-                                                <Star className="w-2.5 h-2.5" />
-                                                {repo.stars}
-                                              </span>
-                                            </div>
-                                            <div className="text-[10px] text-zinc-500 truncate">{repo.fullName}</div>
-                                            {repo.description && (
-                                              <p className="text-[11px] text-zinc-400 line-clamp-2 mt-0.5 leading-snug">
-                                                {repo.description}
-                                              </p>
-                                            )}
-                                          </div>
-                                        </div>
-                                        <button
-                                          type="button"
-                                          disabled={already || installingHarnessPluginUrl === repo.fullName}
-                                          onClick={() => handleInstallHarnessPlugin(extId, repo.fullName)}
-                                          className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition ${
-                                            already
-                                              ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 cursor-default"
-                                              : "bg-emerald-600/80 hover:bg-emerald-500 text-white"
-                                          }`}
-                                        >
-                                          {already ? (
-                                            <span className="inline-flex items-center gap-1">
-                                              <Check className="w-3 h-3" /> Установлен
-                                            </span>
-                                          ) : installingHarnessPluginUrl === repo.fullName ? (
-                                            <Loader2 className="w-3 h-3 animate-spin" />
-                                          ) : (
-                                            "Установить"
-                                          )}
-                                        </button>
-                                      </div>
-                                    )
-                                  })}
+                                        {harnessGhLoadingMore && <Loader2 className="w-3 h-3 animate-spin" />}
+                                        <span>Загрузить ещё</span>
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -1218,13 +1566,16 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
 
                         {/* Nested Native Plugin Plaques inside this Harness Container */}
                         {h.plugins.length === 0 ? (
-                          <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-5 text-center text-xs text-zinc-500">
-                            Нативные плагины для {h.name} ещё не установлены. Нажмите «+ Плагин для {h.shortName}», чтобы скачать их напрямую из GitHub.
+                          <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-4 text-center text-xs text-zinc-500">
+                            Плагины не установлены
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                             {h.plugins.map((hp) => {
                               const hpBusy = busyHarnessPluginId === hp.id
+                              const comps = hp.components
+                              const tags = (hp.tags || []).slice(0, 6)
+
                               return (
                                 <div
                                   key={hp.id}
@@ -1243,9 +1594,59 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                                           v{hp.version}
                                         </span>
                                       </div>
-                                      <p className="text-[11px] text-zinc-400 mt-0.5 line-clamp-2 leading-snug">
-                                        {hp.description || `Нативный плагин для ${h.name}`}
-                                      </p>
+                                      {hp.description && (
+                                        <p className="text-[11px] text-zinc-400 mt-0.5 line-clamp-2 leading-snug">
+                                          {hp.description}
+                                        </p>
+                                      )}
+
+                                      {/* Component & Tag Pills */}
+                                      {((comps &&
+                                        (comps.skills > 0 ||
+                                          comps.commands > 0 ||
+                                          comps.hooks > 0 ||
+                                          comps.mcpServers > 0 ||
+                                          comps.agents > 0)) ||
+                                        tags.length > 0) && (
+                                        <div className="flex flex-wrap items-center gap-1 mt-1.5 text-[9.5px]">
+                                          {comps && comps.skills > 0 && (
+                                            <span className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.07] text-zinc-300">
+                                              Скиллов: {comps.skills}
+                                            </span>
+                                          )}
+                                          {comps && comps.commands > 0 && (
+                                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300">
+                                              Команд: {comps.commands}
+                                            </span>
+                                          )}
+                                          {comps && comps.hooks > 0 && (
+                                            <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300">
+                                              Хуков: {comps.hooks}
+                                            </span>
+                                          )}
+                                          {comps && comps.mcpServers > 0 && (
+                                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300">
+                                              MCP: {comps.mcpServers}
+                                            </span>
+                                          )}
+                                          {comps && comps.agents > 0 && (
+                                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300">
+                                              Агентов: {comps.agents}
+                                            </span>
+                                          )}
+                                          {tags
+                                            .filter((t) => !["skills", "commands", "hooks", "mcp", "agents"].includes(t))
+                                            .map((t) => (
+                                              <span
+                                                key={t}
+                                                className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.06] text-zinc-400 font-mono"
+                                              >
+                                                #{t}
+                                              </span>
+                                            ))}
+                                        </div>
+                                      )}
+
                                       <div className="flex items-center gap-2 mt-1 text-[10px] text-zinc-500">
                                         {hp.author && <span>@{hp.author}</span>}
                                         {hp.sourceUrl && (
@@ -1263,18 +1664,29 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                                   </div>
 
                                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05]">
-                                    <button
-                                      type="button"
-                                      disabled={hpBusy}
-                                      onClick={() => handleToggleHarnessPlugin(extId, hp)}
-                                      className={`px-2 py-0.5 rounded-lg text-[10.5px] font-semibold border cursor-pointer ${
-                                        hp.enabled
-                                          ? "bg-emerald-500/20 border-emerald-500/35 text-emerald-200"
-                                          : "bg-zinc-800 border-white/[0.08] text-zinc-400"
-                                      }`}
-                                    >
-                                      {hp.enabled ? "ON" : "OFF"}
-                                    </button>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={hpBusy}
+                                        onClick={() => handleToggleHarnessPlugin(extId, hp)}
+                                        className={`px-2 py-0.5 rounded-lg text-[10.5px] font-semibold border cursor-pointer ${
+                                          hp.enabled
+                                            ? "bg-emerald-500/20 border-emerald-500/35 text-emerald-200"
+                                            : "bg-zinc-800 border-white/[0.08] text-zinc-400"
+                                        }`}
+                                      >
+                                        {hp.enabled ? "ON" : "OFF"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenHarnessPluginSettings(extId, h.name, hp)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-[10.5px] text-zinc-200 cursor-pointer transition"
+                                        title="Настройки и конфигурация плагина"
+                                      >
+                                        <Settings2 className="w-3 h-3 text-violet-300" />
+                                        <span>Настройки</span>
+                                      </button>
+                                    </div>
                                     <div className="flex items-center gap-1">
                                       {hp.sourceUrl && (
                                         <button
@@ -1316,18 +1728,13 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
           )}
 
           {/* =================================================================
-              SECTION 3: AVAILABLE HARNESSES CATALOG (INSTALL ON DEMAND)
+              SECTION 3: AVAILABLE HARNESSES CATALOG (COMPACT, ZERO FLUFF)
              ================================================================= */}
           {availableHarnesses.length > 0 && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-sky-400" />
-                  <h2 className="text-sm font-bold text-white">Подключить агентный харнесс</h2>
-                </div>
-                <span className="text-[11px] text-zinc-500">
-                  Устанавливаются по желанию в изолированную среду Engine и работают через любые модели Lessgravity
-                </span>
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-sky-400" />
+                <h2 className="text-sm font-bold text-white">Подключить харнесс</h2>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1337,56 +1744,48 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                   return (
                     <div
                       key={h.id}
-                      className="rounded-2xl border border-white/[0.08] bg-[#11131e]/90 p-4 flex flex-col justify-between gap-3 hover:border-white/[0.14] transition"
+                      className="rounded-2xl border border-white/[0.08] bg-[#11131e]/90 p-3.5 flex flex-col justify-between gap-2.5 hover:border-white/[0.14] transition"
                     >
-                      <div className="flex items-start gap-3">
-                        <RepoIcon iconUrl={h.iconUrl} name={h.name} size="lg" fallbackKind="harness" />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-bold text-white">{h.name}</span>
-                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${proto.cls}`}>
-                              {proto.label}
-                            </span>
-                            {h.pcAvailable && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px]">
-                                <Laptop className="w-2.5 h-2.5" />
-                                Уже есть на ПК
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <RepoIcon iconUrl={h.iconUrl} name={h.name} size="lg" fallbackKind="harness" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-sm font-bold text-white">{h.name}</span>
+                              <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${proto.cls}`}>
+                                {proto.label}
                               </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-zinc-400 mt-1 leading-relaxed">{h.description}</p>
-                          <div className="flex items-center gap-2 mt-1.5 text-[10.5px] text-zinc-500 font-mono flex-wrap">
-                            <span>{h.npmPackage}</span>
-                            {h.githubRepo && (
-                              <button
-                                type="button"
-                                onClick={() => openExternalUrl(`https://github.com/${h.githubRepo}`)}
-                                className="inline-flex items-center gap-0.5 text-sky-300/80 hover:text-sky-200 cursor-pointer font-sans"
-                              >
-                                <span>GitHub</span>
-                                <ExternalLink className="w-2.5 h-2.5" />
-                              </button>
-                            )}
-                          </div>
-                          {h.installError && h.installStatus === "error" && (
-                            <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-300 line-clamp-2">
-                              {h.installError}
+                              {h.pcAvailable && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px]"
+                                  title={h.pcVersion ? `На ПК: ${h.pcVersion}` : "Обнаружен на ПК"}
+                                >
+                                  <Laptop className="w-2.5 h-2.5" />
+                                  На ПК
+                                </span>
+                              )}
                             </div>
-                          )}
+                            <div className="flex items-center gap-2 mt-1 text-[10.5px] text-zinc-500 font-mono flex-wrap">
+                              <span>{h.npmPackage}</span>
+                              {h.githubRepo && (
+                                <button
+                                  type="button"
+                                  onClick={() => openExternalUrl(`https://github.com/${h.githubRepo}`)}
+                                  className="inline-flex items-center gap-0.5 text-sky-300/80 hover:text-sky-200 cursor-pointer font-sans"
+                                >
+                                  <span>GitHub</span>
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]">
-                        <span className="text-[11px] text-zinc-500">
-                          {h.pcAvailable
-                            ? "Доступен на ПК · можно также установить на Engine"
-                            : "Не установлен — установите для выбора в чате"}
-                        </span>
                         <button
                           type="button"
                           disabled={isInstalling}
                           onClick={() => handleInstallHarness(h)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition cursor-pointer disabled:opacity-60"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition cursor-pointer disabled:opacity-60 shrink-0"
                         >
                           {isInstalling ? (
                             <>
@@ -1401,12 +1800,261 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                           )}
                         </button>
                       </div>
+
+                      {h.installError && h.installStatus === "error" && (
+                        <div className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-300 line-clamp-2">
+                          {h.installError}
+                        </div>
+                      )}
                     </div>
                   )
                 })}
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* =================================================================
+          HARNESS NATIVE PLUGIN SETTINGS & INSPECTOR MODAL
+         ================================================================= */}
+      {inspectModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setInspectModal(null)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[85vh] rounded-2xl border border-white/[0.12] bg-[#10121e] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 bg-[#141728]">
+              <div className="flex items-center gap-3 min-w-0">
+                <RepoIcon iconUrl={inspectModal.plugin.iconUrl} name={inspectModal.plugin.name} size="md" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-white truncate">{inspectModal.plugin.name}</h3>
+                    <span className="px-1.5 py-0.5 rounded bg-white/[0.08] font-mono text-[10px] text-zinc-300">
+                      v{inspectModal.plugin.version}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-medium">
+                      {inspectModal.harnessName}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] text-zinc-400 mt-0.5">
+                    {inspectModal.plugin.author && <span>@{inspectModal.plugin.author}</span>}
+                    {inspectModal.plugin.sourceUrl && (
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(inspectModal.plugin.sourceUrl)}
+                        className="inline-flex items-center gap-0.5 text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                      >
+                        <span>GitHub</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectModal(null)}
+                className="p-1.5 rounded-lg hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {inspectModal.loading ? (
+                <div className="py-12 flex items-center justify-center gap-2 text-zinc-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
+                  <span>Загрузка параметров плагина...</span>
+                </div>
+              ) : (
+                <>
+                  {inspectModal.plugin.description && (
+                    <p className="text-zinc-300 leading-relaxed">{inspectModal.plugin.description}</p>
+                  )}
+
+                  {/* Quick controls & path */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <button
+                        type="button"
+                        disabled={busyHarnessPluginId === inspectModal.plugin.id}
+                        onClick={() => handleToggleHarnessPlugin(inspectModal.harnessId, inspectModal.plugin)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                          inspectModal.plugin.enabled
+                            ? "bg-emerald-500/20 border-emerald-500/35 text-emerald-200"
+                            : "bg-zinc-800 border-white/[0.08] text-zinc-400"
+                        }`}
+                      >
+                        {inspectModal.plugin.enabled ? "Включён (ON)" : "Выключен (OFF)"}
+                      </button>
+                      {inspectModal.plugin.sourceUrl && (
+                        <button
+                          type="button"
+                          disabled={busyHarnessPluginId === inspectModal.plugin.id}
+                          onClick={() => handleUpdateHarnessPlugin(inspectModal.harnessId, inspectModal.plugin)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-[11px] text-zinc-200 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Обновить</span>
+                        </button>
+                      )}
+                    </div>
+                    <span className="font-mono text-[10px] text-zinc-500 truncate max-w-[300px]" title={inspectModal.plugin.installPath}>
+                      {inspectModal.plugin.installPath}
+                    </span>
+                  </div>
+
+                  {/* Tags & Components */}
+                  {inspectModal.details && (
+                    <div className="space-y-2">
+                      {inspectModal.details.tags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Tag className="w-3 h-3 text-zinc-500" />
+                          {inspectModal.details.tags.map((t) => (
+                            <span
+                              key={t}
+                              className="px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.08] text-[10.5px] font-mono text-zinc-300"
+                            >
+                              #{t}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {inspectModal.details.components.skills.length > 0 && (
+                          <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5">
+                            <div className="text-[10.5px] font-semibold text-zinc-300 mb-1">
+                              Скиллы ({inspectModal.details.components.skills.length})
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {inspectModal.details.components.skills.map((s) => (
+                                <span key={s} className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-200 font-mono text-[10px]">
+                                  {s}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {inspectModal.details.components.commands.length > 0 && (
+                          <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5">
+                            <div className="text-[10.5px] font-semibold text-zinc-300 mb-1">
+                              Команды ({inspectModal.details.components.commands.length})
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {inspectModal.details.components.commands.map((c) => (
+                                <span key={c} className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 font-mono text-[10px]">
+                                  /{c}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {inspectModal.details.components.mcpServers.length > 0 && (
+                          <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5">
+                            <div className="text-[10.5px] font-semibold text-zinc-300 mb-1">
+                              MCP серверы ({inspectModal.details.components.mcpServers.length})
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {inspectModal.details.components.mcpServers.map((m) => (
+                                <span key={m} className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 font-mono text-[10px]">
+                                  {m}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {inspectModal.details.components.hooks.length > 0 && (
+                          <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5">
+                            <div className="text-[10.5px] font-semibold text-zinc-300 mb-1">
+                              Хуки ({inspectModal.details.components.hooks.length})
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {inspectModal.details.components.hooks.map((hk) => (
+                                <span key={hk} className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 font-mono text-[10px]">
+                                  {hk}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Editable Native JSON Config */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
+                        <FileCode2 className="w-3.5 h-3.5 text-violet-300" />
+                        <span>
+                          Конфигурация ({inspectModal.details?.configFilePath || "plugin.json"})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={inspectModal.saving || !inspectModal.configDraft.trim()}
+                        onClick={() => handleSaveHarnessPluginConfig()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {inspectModal.saving ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Save className="w-3 h-3" />
+                        )}
+                        <span>Сохранить JSON</span>
+                      </button>
+                    </div>
+                    <textarea
+                      value={inspectModal.configDraft}
+                      onChange={(e) =>
+                        setInspectModal((prev) => (prev ? { ...prev, configDraft: e.target.value } : null))
+                      }
+                      rows={10}
+                      spellCheck={false}
+                      placeholder='{\n  "name": "..."\n}'
+                      className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] p-3 font-mono text-[11px] text-zinc-200 leading-relaxed focus:outline-none focus:border-violet-500/50"
+                    />
+                  </div>
+
+                  {/* Installed Files List */}
+                  {inspectModal.details && inspectModal.details.files.length > 0 && (
+                    <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInspectModal((prev) => (prev ? { ...prev, showFiles: !prev.showFiles } : null))
+                        }
+                        className="w-full px-3 py-2 flex items-center justify-between text-[11px] text-zinc-300 hover:bg-white/[0.03] cursor-pointer"
+                      >
+                        <span>Файлы плагина ({inspectModal.details.files.length})</span>
+                        {inspectModal.showFiles ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      {inspectModal.showFiles && (
+                        <div className="px-3 pb-2.5 max-h-40 overflow-y-auto font-mono text-[10.5px] text-zinc-400 space-y-0.5 border-t border-white/[0.05] pt-2">
+                          {inspectModal.details.files.map((f) => (
+                            <div key={f} className="truncate">
+                              {f}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

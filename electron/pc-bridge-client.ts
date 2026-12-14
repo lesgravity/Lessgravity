@@ -922,10 +922,10 @@ export class PcBridgeClient {
     }
     for (const [k, v] of Object.entries(rawEnv)) {
       if (!k || BLOCKED_HARNESS_ENV_KEYS.has(k.toUpperCase())) continue
-      if (typeof v === "string") {
-        mergedEnv[k] = v
-      } else if (v === null) {
+      if (v === null || (v === "" && /^(?:HTTP|HTTPS|ALL)_PROXY$/i.test(k))) {
         delete mergedEnv[k]
+      } else if (typeof v === "string") {
+        mergedEnv[k] = v
       }
     }
 

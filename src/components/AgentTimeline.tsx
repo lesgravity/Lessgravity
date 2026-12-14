@@ -1076,11 +1076,12 @@ function StageIcon({ phase }: { phase?: string }) {
       return <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-pulse shrink-0" />
     case "waiting_api":
     case "retrying":
+    case "api_retry":
       return <Globe className="w-3.5 h-3.5 text-indigo-400 animate-pulse shrink-0" />
     case "tool_running":
       return <Terminal className="w-3.5 h-3.5 text-cyan-400 animate-pulse shrink-0" />
     default:
-      return <Loader2 className="w-3.5 h-3.5 text-violet-400 animate-spin shrink-0" />
+      return null
   }
 }
 

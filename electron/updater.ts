@@ -2,12 +2,14 @@ import { app, Notification, shell } from "electron"
 import { execFile, spawn } from "node:child_process"
 import {
   chmodSync,
+  copyFileSync,
   createWriteStream,
   existsSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -148,7 +150,40 @@ function detectCurrentMacAppBundle(): string | null {
   if (idx <= 0) return null
   const bundlePath = execPath.slice(0, idx + 4)
   if (bundlePath.includes("/Volumes/")) return null // running directly from mounted read-only DMG
+  if (bundlePath.includes("/AppTranslocation/")) return null
   return existsSync(bundlePath) ? bundlePath : null
+}
+
+/**
+ * Pre-flight probe BEFORE downloading the `.zip` asset on macOS:
+ * verifies we actually have permission (incl. macOS App Management TCC) to write into
+ * both the parent directory (`/Applications`) and inside the current `.app` bundle.
+ * Prevents downloading the 150 MB `.zip` only to hit `EPERM` and download the 159 MB `.dmg` twice!
+ */
+function canModifyMacAppBundle(bundlePath: string): boolean {
+  const parentDir = dirname(bundlePath)
+  const probeId = `.lg-upd-probe-${process.pid}-${Date.now()}`
+  const parentProbe = join(parentDir, probeId)
+  const bundleProbe = join(bundlePath, "Contents", probeId)
+  try {
+    writeFileSync(parentProbe, "ok", "utf8")
+    rmSync(parentProbe, { force: true })
+    writeFileSync(bundleProbe, "ok", "utf8")
+    rmSync(bundleProbe, { force: true })
+    return true
+  } catch {
+    try {
+      rmSync(parentProbe, { force: true })
+    } catch {
+      // ignore
+    }
+    try {
+      rmSync(bundleProbe, { force: true })
+    } catch {
+      // ignore
+    }
+    return false
+  }
 }
 
 function formatMb(bytes: number): string {
@@ -172,6 +207,8 @@ export class DesktopUpdater {
     controller: AbortController
     promise: Promise<ClientUpdateResult>
   } | null = null
+  private autoCheckInFlight: Promise<ClientUpdateResult | null> | null = null
+  private readonly handledVersions = new Set<string>()
 
   constructor(userDataDir: string) {
     this.cfgPath = join(userDataDir, "updater-config.json")
@@ -280,27 +317,48 @@ export class DesktopUpdater {
   /**
    * Background check for `clientAutoUpdatePolicy === "always"`: downloads & installs ANY newer release
    * automatically (not only MAJOR mismatches) and triggers `ready_to_relaunch` + OS notification.
+   * Strictly singleflight + deduplicated per version so an update is NEVER downloaded twice.
    */
   async checkAndAutoInstallIfAlways(): Promise<ClientUpdateResult | null> {
     const cfg = this.getConfig()
     if (cfg.clientAutoUpdatePolicy !== "always") return null
+    if (this.autoCheckInFlight) return await this.autoCheckInFlight
     if (
       this.activeDownload ||
-      ["checking", "downloading", "installing", "ready_to_relaunch"].includes(this.progress.status)
+      ["checking", "downloading", "installing", "ready_to_relaunch", "opened_installer"].includes(
+        this.progress.status
+      )
     ) {
       return null
     }
-    try {
-      const releases = await this.listReleases()
-      const latest = releases[0]
-      if (!latest) return null
-      const cur = parseTwoDigit(this.getClientVersion())
-      const isNewer = latest.major > cur.major || (latest.major === cur.major && latest.minor > cur.minor)
-      if (!isNewer) return null
-      return await this.downloadAndOpenRelease(latest.version)
-    } catch {
-      return null
-    }
+
+    const task = (async (): Promise<ClientUpdateResult | null> => {
+      try {
+        const releases = await this.listReleases()
+        const latest = releases[0]
+        if (!latest) return null
+        const cur = parseTwoDigit(this.getClientVersion())
+        const isNewer = latest.major > cur.major || (latest.major === cur.major && latest.minor > cur.minor)
+        if (!isNewer) return null
+        if (this.handledVersions.has(latest.version)) return null
+        if (
+          this.activeDownload ||
+          ["checking", "downloading", "installing", "ready_to_relaunch", "opened_installer"].includes(
+            this.progress.status
+          )
+        ) {
+          return null
+        }
+        return await this.downloadAndOpenRelease(latest.version)
+      } catch {
+        return null
+      } finally {
+        this.autoCheckInFlight = null
+      }
+    })()
+
+    this.autoCheckInFlight = task
+    return await task
   }
 
   private async listReleasesViaAtom(): Promise<DesktopReleaseInfo[]> {
@@ -670,6 +728,37 @@ export class DesktopUpdater {
       return await this.activeDownload.promise
     }
 
+    const cleanRequested = targetVersion ? parseTwoDigit(targetVersion).display : ""
+    if (
+      this.progress.status === "ready_to_relaunch" &&
+      this.progress.version &&
+      (!cleanRequested || this.progress.version === cleanRequested)
+    ) {
+      return {
+        ok: true,
+        version: this.progress.version,
+        installedInPlace: true,
+        readyToRelaunch: true,
+        downloadedPath: this.progress.downloadedPath,
+        releaseUrl: this.progress.releaseUrl,
+      }
+    }
+    if (
+      this.progress.status === "opened_installer" &&
+      this.progress.version &&
+      (!cleanRequested || this.progress.version === cleanRequested) &&
+      this.progress.downloadedPath &&
+      existsSync(this.progress.downloadedPath)
+    ) {
+      await shell.openPath(this.progress.downloadedPath).catch(() => {})
+      return {
+        ok: true,
+        version: this.progress.version,
+        downloadedPath: this.progress.downloadedPath,
+        releaseUrl: this.progress.releaseUrl,
+      }
+    }
+
     const controller = new AbortController()
     const run = async (): Promise<ClientUpdateResult> => {
       try {
@@ -716,9 +805,11 @@ export class DesktopUpdater {
           }
         }
 
-        // 1. macOS in-place auto-install directly onto the currently running `.app` via .zip asset!
+        // 1. macOS in-place auto-install directly onto the currently running `.app` via .zip asset.
+        // Only choose `.zip` when our pre-flight write probe confirms macOS allows modifying the bundle;
+        // otherwise jump straight to the `.dmg` installer so we NEVER download both `.zip` and `.dmg`!
         const macBundle = detectCurrentMacAppBundle()
-        if (macBundle && chosen.macZipAsset?.downloadUrl) {
+        if (macBundle && chosen.macZipAsset?.downloadUrl && canModifyMacAppBundle(macBundle)) {
           const tmpZip = join(tmpdir(), chosen.macZipAsset.name)
           try {
             await this.downloadFileWithProgress(
@@ -729,31 +820,63 @@ export class DesktopUpdater {
               chosen.macZipAsset.size,
               controller
             )
-            await this.installMacZipInPlace(tmpZip, macBundle, chosen.version)
             try {
-              rmSync(tmpZip, { force: true })
-            } catch {
-              // ignore
-            }
-            this.setProgress({
-              status: "ready_to_relaunch",
-              version: chosen.version,
-              percent: 100,
-              message: `Версия v${chosen.version} установлена! Перезапустите приложение.`,
-              downloadedPath: macBundle,
-              releaseUrl: chosen.url,
-            })
-            return {
-              ok: true,
-              version: chosen.version,
-              installedInPlace: true,
-              readyToRelaunch: true,
-              downloadedPath: macBundle,
-              releaseUrl: chosen.url,
+              await this.installMacZipInPlace(tmpZip, macBundle, chosen.version)
+              try {
+                rmSync(tmpZip, { force: true })
+              } catch {
+                // ignore
+              }
+              this.handledVersions.add(chosen.version)
+              this.setProgress({
+                status: "ready_to_relaunch",
+                version: chosen.version,
+                percent: 100,
+                message: `Версия v${chosen.version} установлена! Перезапустите приложение.`,
+                downloadedPath: macBundle,
+                releaseUrl: chosen.url,
+              })
+              return {
+                ok: true,
+                version: chosen.version,
+                installedInPlace: true,
+                readyToRelaunch: true,
+                downloadedPath: macBundle,
+                releaseUrl: chosen.url,
+              }
+            } catch (swapErr) {
+              if (controller.signal.aborted) throw swapErr
+              // Do NOT re-download a second 159 MB .dmg after already downloading the .zip!
+              // Move the downloaded archive into ~/Downloads and open it for one-click install.
+              const downloadsDir = app.getPath("downloads")
+              const destZip = join(downloadsDir, chosen.macZipAsset.name)
+              try {
+                copyFileSync(tmpZip, destZip)
+                rmSync(tmpZip, { force: true })
+              } catch {
+                // fallback to tmpZip directly if copy failed
+              }
+              const finalArchive = existsSync(destZip) ? destZip : tmpZip
+              await shell.openPath(finalArchive)
+              this.handledVersions.add(chosen.version)
+              this.setProgress({
+                status: "opened_installer",
+                version: chosen.version,
+                percent: 100,
+                message: `Архив v${chosen.version} скачан и открыт (${chosen.macZipAsset.name})`,
+                downloadedPath: finalArchive,
+                releaseUrl: chosen.url,
+              })
+              return {
+                ok: true,
+                version: chosen.version,
+                downloadedPath: finalArchive,
+                releaseUrl: chosen.url,
+              }
             }
           } catch (inPlaceErr) {
             if (controller.signal.aborted) throw inPlaceErr
-            // Fall through to DMG download if in-place replace had permission errors
+            // Download of .zip itself failed before completing -> fall through to platform asset
           }
         }
 
@@ -776,6 +899,7 @@ export class DesktopUpdater {
           )
           chmodSync(nextPath, 0o755)
           renameSync(nextPath, appImagePath)
+          this.handledVersions.add(chosen.version)
           this.setProgress({
             status: "ready_to_relaunch",
             version: chosen.version,
@@ -797,6 +921,7 @@ export class DesktopUpdater {
         // 3. Fallback: download platform installer (.dmg / .exe / .deb) and open it
         if (!chosen.platformAsset?.downloadUrl) {
           await shell.openExternal(chosen.url)
+          this.handledVersions.add(chosen.version)
           this.setProgress({
             status: "opened_installer",
             version: chosen.version,
@@ -809,15 +934,28 @@ export class DesktopUpdater {
 
         const downloadsDir = app.getPath("downloads")
         const destPath = join(downloadsDir, chosen.platformAsset.name)
-        await this.downloadFileWithProgress(
-          chosen.platformAsset.downloadUrl,
-          destPath,
-          chosen.version,
-          chosen.platformAsset.name,
-          chosen.platformAsset.size,
-          controller
-        )
+        const alreadyDownloaded =
+          existsSync(destPath) &&
+          chosen.platformAsset.size > 1_000_000 &&
+          (() => {
+            try {
+              return statSync(destPath).size === chosen.platformAsset!.size
+            } catch {
+              return false
+            }
+          })()
+        if (!alreadyDownloaded) {
+          await this.downloadFileWithProgress(
+            chosen.platformAsset.downloadUrl,
+            destPath,
+            chosen.version,
+            chosen.platformAsset.name,
+            chosen.platformAsset.size,
+            controller
+          )
+        }
         await shell.openPath(destPath)
+        this.handledVersions.add(chosen.version)
         this.setProgress({
           status: "opened_installer",
           version: chosen.version,

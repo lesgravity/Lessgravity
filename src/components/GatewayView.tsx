@@ -740,7 +740,7 @@ export function GatewayView({
     {
       id: "claude",
       title: "Claude Code CLI (Anthropic Protocol)",
-      code: `export ANTHROPIC_BASE_URL="${base}"\nexport ANTHROPIC_API_KEY="<YOUR_API_KEY>"\nclaude`,
+      code: `export ANTHROPIC_BASE_URL="${base}"\nexport ANTHROPIC_API_KEY="<YOUR_API_KEY>"\nexport ANTHROPIC_MODEL="auto"\nexport ANTHROPIC_SMALL_FAST_MODEL="auto"\nclaude`,
     },
     {
       id: "openai",

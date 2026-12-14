@@ -627,6 +627,14 @@ export type HarnessExecutionTarget = "sandbox" | "pc"
 export type HarnessProtocol = "native" | "anthropic" | "openai-responses" | "openai-chat" | "gemini"
 export type HarnessInstallStatus = "not_installed" | "installing" | "installed" | "updating" | "error"
 
+export interface HarnessNativePluginComponentsCount {
+  skills: number
+  commands: number
+  hooks: number
+  mcpServers: number
+  agents: number
+}
+
 export interface HarnessNativePlugin {
   id: string
   harnessId: ExternalHarnessId
@@ -642,8 +650,26 @@ export interface HarnessNativePlugin {
   installedCommitSha?: string | null
   latestVersion?: string | null
   updateAvailable?: boolean
+  tags?: string[]
+  components?: HarnessNativePluginComponentsCount
   createdAt: string
   updatedAt: string
+}
+
+export interface HarnessPluginDetails {
+  plugin: HarnessNativePlugin
+  tags: string[]
+  components: {
+    skills: string[]
+    commands: string[]
+    hooks: string[]
+    mcpServers: string[]
+    agents: string[]
+  }
+  files: string[]
+  configFilePath: string | null
+  configContent: string | null
+  readmeExcerpt: string
 }
 
 export interface HarnessRecord {
