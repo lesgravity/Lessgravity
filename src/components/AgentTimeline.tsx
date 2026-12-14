@@ -217,44 +217,13 @@ function truncateText(s: string, max: number): string {
   return `${clean.slice(0, max - 1)}…`
 }
 
-function computeClientLineDiff(
-  oldText: string,
-  newText: string
-): { addedLines: number; removedLines: number } {
-  if (oldText === newText) return { addedLines: 0, removedLines: 0 }
-  const a = oldText ? oldText.replace(/\r\n/g, "\n").split("\n") : []
-  const b = newText ? newText.replace(/\r\n/g, "\n").split("\n") : []
-  if (a.length === 0) return { addedLines: b.length, removedLines: 0 }
-  if (b.length === 0) return { addedLines: 0, removedLines: a.length }
-  let start = 0
-  while (start < a.length && start < b.length && a[start] === b[start]) start++
-  let endA = a.length - 1
-  let endB = b.length - 1
-  while (endA >= start && endB >= start && a[endA] === b[endB]) {
-    endA--
-    endB--
-  }
-  const midA = a.slice(start, endA + 1)
-  const midB = b.slice(start, endB + 1)
-  if (midA.length === 0) return { addedLines: midB.length, removedLines: 0 }
-  if (midB.length === 0) return { addedLines: 0, removedLines: midA.length }
-
-  const freq = new Map<string, number>()
-  for (const line of midA) freq.set(line, (freq.get(line) || 0) + 1)
-  let shared = 0
-  for (const line of midB) {
-    const c = freq.get(line) || 0
-    if (c > 0) {
-      shared++
-      freq.set(line, c - 1)
-    }
-  }
-  return { addedLines: midB.length - shared, removedLines: midA.length - shared }
-}
-
+/**
+ * Reads authoritative line diff metrics (`addedLines`, `removedLines`, `created`) produced
+ * by the Engine / PC Bridge file tools — the UI no longer recomputes diffs client-side.
+ */
 function resolveToolDiffStats(
   toolName: string,
-  args: Record<string, unknown>,
+  _args: Record<string, unknown>,
   res: Record<string, unknown> | null
 ): { addedLines: number; removedLines: number; created: boolean } {
   const resData =
@@ -267,28 +236,9 @@ function resolveToolDiffStats(
       : null
 
   const src = copiedObj || resData || res
-  let added = Number(src?.addedLines ?? res?.addedLines ?? 0) || 0
-  let removed = Number(src?.removedLines ?? res?.removedLines ?? 0) || 0
+  const added = Number(src?.addedLines ?? res?.addedLines ?? 0) || 0
+  const removed = Number(src?.removedLines ?? res?.removedLines ?? 0) || 0
   const created = Boolean(src?.created ?? res?.created)
-
-  if (added === 0 && removed === 0) {
-    if (toolName === "sandbox_edit_file" || toolName === "pc_edit_file") {
-      if (typeof args.old_text === "string" && typeof args.new_text === "string") {
-        const computed = computeClientLineDiff(args.old_text, args.new_text)
-        const mult = Math.max(1, Number(src?.replaced ?? res?.replaced ?? 1) || 1)
-        added = computed.addedLines * mult
-        removed = computed.removedLines * mult
-      }
-    } else if (
-      toolName === "sandbox_write_file" ||
-      toolName === "pc_write_file" ||
-      toolName === "session_temp_write"
-    ) {
-      if (typeof args.content === "string" && args.content.length > 0) {
-        added = args.content.replace(/\r\n/g, "\n").split("\n").length
-      }
-    }
-  }
   return { addedLines: added, removedLines: removed, created }
 }
 

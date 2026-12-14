@@ -51,7 +51,6 @@ import { WorkspaceView } from "./components/WorkspaceView"
 import type {
   AuthMeResponse,
   ClientUpdateProgress,
-  DesktopReleaseInfo,
   DockerUpdateProgress,
   NavTab,
   PcBridgeState,
@@ -62,46 +61,9 @@ import type {
 import {
   areVersionsCompatible,
   CLIENT_VERSION,
-  compareTwoDigitVersions,
-  findLatestCommonRelease,
   formatTwoDigitVersion,
   parseTwoDigitVersion,
 } from "./version"
-
-async function fetchPublicGitHubReleases(repo: string): Promise<DesktopReleaseInfo[]> {
-  try {
-    const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=20`, {
-      headers: { Accept: "application/vnd.github+json" },
-    })
-    if (!res.ok) return []
-    const items = (await res.json()) as Array<{
-      tag_name?: string
-      html_url?: string
-      published_at?: string
-      draft?: boolean
-      prerelease?: boolean
-      body?: string
-    }>
-    const out: DesktopReleaseInfo[] = []
-    for (const r of items) {
-      if (r.draft || r.prerelease || !r.tag_name) continue
-      const p = parseTwoDigitVersion(r.tag_name)
-      if (p.major <= 0) continue
-      out.push({
-        tag: r.tag_name,
-        version: p.display,
-        major: p.major,
-        minor: p.minor,
-        publishedAt: r.published_at || "",
-        url: r.html_url || `https://github.com/${repo}/releases/tag/${r.tag_name}`,
-        notes: (r.body || "").slice(0, 1000),
-      })
-    }
-    return out.sort((a, b) => compareTwoDigitVersions(b.version, a.version))
-  } catch {
-    return []
-  }
-}
 
 const PROFILES_STORAGE_KEY = "lessgravity:profiles:v1"
 const LAST_PROFILE_ID_KEY = "lg:lastProfileId"
@@ -371,23 +333,12 @@ export function App() {
         setServerSelfUpdateProgress((prev) => (prev && prev.status !== "done" ? null : prev))
       }
     } catch {
-      // Fallback when connected to an older server that doesn't expose /api/updates/status yet:
-      // query public GitHub releases directly so we still recommend upgrading to the latest common release!
+      // Engine owns the authoritative GitHub release matrix (`/api/updates/status`);
+      // when temporarily unreachable, only report local major compatibility without querying GitHub from the UI.
       if (latestAuth) {
         const sv = formatTwoDigitVersion(latestAuth.server.version)
         const parsedServer = parseTwoDigitVersion(sv)
         const compatible = areVersionsCompatible(runtimeClientVersion, sv)
-        const [desktopReleases, engineReleases] = await Promise.all([
-          fetchPublicGitHubReleases("lesgravity/Lessgravity"),
-          fetchPublicGitHubReleases("lesgravity/lessgravity-engine"),
-        ])
-        const latestDesktop = desktopReleases[0] || null
-        const latestEngine = engineReleases[0] || null
-        const common = findLatestCommonRelease(
-          desktopReleases.map((r) => r.version),
-          engineReleases.map((r) => r.version)
-        )
-        const targetCommon = common?.serverVersion || latestEngine?.version || runtimeClientVersion
         setUpdateStatus({
           serverVersion: sv,
           serverMajor: parsedServer.major,
@@ -397,27 +348,22 @@ export function App() {
           requiresSyncUpdate: !compatible,
           reason: compatible
             ? "Версии клиента и сервера совместимы."
-            : `Клиент v${runtimeClientVersion} и сервер v${sv} несовместимы. Обновитесь до общей версии v${targetCommon}.`,
-          recommendedCommonVersion: targetCommon,
-          recommendedClientVersion:
-            common?.clientVersion || latestDesktop?.version || runtimeClientVersion,
-          recommendedServerVersion: common?.serverVersion || latestEngine?.version || targetCommon,
-          latestDesktop,
-          latestEngine,
-          clientUpdateAvailable: Boolean(
-            latestDesktop && compareTwoDigitVersions(latestDesktop.version, runtimeClientVersion) > 0
-          ),
-          serverUpdateAvailable: Boolean(
-            latestEngine && compareTwoDigitVersions(latestEngine.version, sv) > 0
-          ),
-          availableDesktopVersions: desktopReleases.slice(0, 15),
-          availableEngineVersions: engineReleases.slice(0, 15),
+            : `Клиент v${runtimeClientVersion} и сервер v${sv} несовместимы. Обновите клиент или сервер.`,
+          recommendedCommonVersion: compatible ? sv : "",
+          recommendedClientVersion: "",
+          recommendedServerVersion: "",
+          latestDesktop: null,
+          latestEngine: null,
+          clientUpdateAvailable: false,
+          serverUpdateAvailable: false,
+          availableDesktopVersions: [],
+          availableEngineVersions: [],
           serverAutoUpdateEnabled: true,
           pinnedServerVersion: "",
           dockerImage: "ghcr.io/lesgravity/lessgravity-engine",
           isLocalDeploy: Boolean(latestAuth.server.isLocalDeploy),
           checkedAt: new Date().toISOString(),
-          fetchError: null,
+          fetchError: "Не удалось получить статус обновлений от сервера",
         })
       }
     }

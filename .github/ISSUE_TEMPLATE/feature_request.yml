@@ -1,0 +1,28 @@
+name: Предложить идею / улучшение
+description: Предложите новую функцию или улучшение интерфейса Lessgravity.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу или проблему это решает?
+      description: Опишите сценарий использования, которого сейчас не хватает.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+      description: Как это должно выглядеть и работать в интерфейсе?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы и дополнительный контекст
+      description: Скриншоты, примеры из других инструментов или детали реализации.
+    validations:
+      required: false

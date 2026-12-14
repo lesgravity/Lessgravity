@@ -1,0 +1,66 @@
+name: Сообщить об ошибке
+description: Нашли баг в Lessgravity Desktop или Web UI? Опишите шаги воспроизведения.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за отчёт! Пожалуйста, не прикладывайте секретные API-ключи, OAuth-токены и логины/пароли прокси.
+
+  - type: input
+    id: client_version
+    attributes:
+      label: Версия клиента Lessgravity
+      placeholder: например, v2.27 (Desktop macOS arm64 / Web)
+    validations:
+      required: true
+
+  - type: input
+    id: engine_version
+    attributes:
+      label: Версия Lessgravity Engine
+      placeholder: например, v2.30 (Docker локально / VPS)
+    validations:
+      required: false
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Платформа
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x64)
+        - Windows (x64)
+        - Linux (AppImage / deb)
+        - Web UI (браузер)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание проблемы
+      description: Что именно произошло и что ожидалось вместо этого?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      placeholder: |
+        1. Открыть раздел «...»
+        2. Нажать «...»
+        3. Возникает ошибка «...»
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Скриншоты или логи (без секретов)
+      description: Приложите скриншоты или вывод консоли DevTools / Electron.
+      render: shell
+    validations:
+      required: false

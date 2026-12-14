@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Сообщить об уязвимости безопасности (Private Advisory)
+    url: https://github.com/lesgravity/Lessgravity/security/advisories/new
+    about: Не публикуйте критические уязвимости в открытых Issues — используйте приватный канал безопасности.
+  - name: Серверное ядро Lessgravity Engine
+    url: https://github.com/lesgravity/lessgravity-engine/issues
+    about: Проблемы с API-шлюзом, роутером, прокси, песочницей, харнессами или Docker-образом.
