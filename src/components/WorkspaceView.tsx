@@ -812,6 +812,8 @@ export function WorkspaceView({
         content: text,
         ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
         model: selectedModel,
+        runtime: selectedHarness,
+        harnessTarget: selectedHarnessTarget,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       })
@@ -1388,24 +1390,16 @@ export function WorkspaceView({
     }
   }
 
-  function handleSelectHarness(harnessId: HarnessId) {
+  function handleSelectHarness(harnessId: HarnessId, targetOverride?: HarnessExecutionTarget) {
     setSelectedHarness(harnessId)
+    if (targetOverride) {
+      setSelectedHarnessTarget(targetOverride)
+    }
     if (activeSessionId) {
       client
         .patch(`/api/sessions/${activeSessionId}`, {
           runtime: harnessId,
-          harnessTarget: selectedHarnessTarget,
-        })
-        .catch(() => {})
-    }
-  }
-
-  function handleSelectHarnessTarget(target: HarnessExecutionTarget) {
-    setSelectedHarnessTarget(target)
-    if (activeSessionId) {
-      client
-        .patch(`/api/sessions/${activeSessionId}`, {
-          harnessTarget: target,
+          ...(targetOverride ? { harnessTarget: targetOverride } : {}),
         })
         .catch(() => {})
     }
@@ -2097,7 +2091,6 @@ export function WorkspaceView({
           onSelectModel={handleSelectModel}
           onSelectEffort={handleSelectEffort}
           onSelectHarness={handleSelectHarness}
-          onSelectHarnessTarget={handleSelectHarnessTarget}
           onOpenPluginsTab={onGoToPlugins}
           onSelectPermissionMode={handleSelectPermissionMode}
           onTogglePcBridge={onTogglePcBridge}

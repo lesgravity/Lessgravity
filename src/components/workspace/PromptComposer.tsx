@@ -79,8 +79,7 @@ interface PromptComposerProps {
   onRunSlashCommand: (cmd: string) => void
   onSelectModel: (model: UnifiedModel) => void
   onSelectEffort: (effort: EffortLevel) => void
-  onSelectHarness?: (harnessId: HarnessId) => void
-  onSelectHarnessTarget?: (target: HarnessExecutionTarget) => void
+  onSelectHarness?: (harnessId: HarnessId, targetOverride?: HarnessExecutionTarget) => void
   onOpenPluginsTab?: () => void
   onSelectPermissionMode: (mode: PcPermissionMode) => void
   onTogglePcBridge: (enabled: boolean) => void
@@ -131,7 +130,6 @@ export function PromptComposer({
   onSelectModel,
   onSelectEffort,
   onSelectHarness,
-  onSelectHarnessTarget,
   onOpenPluginsTab,
   onSelectPermissionMode,
   onTogglePcBridge,
@@ -719,10 +717,15 @@ export function PromptComposer({
                               key={h.id}
                               type="button"
                               onClick={() => {
-                                onSelectHarness(h.id)
-                                if (h.id !== "vanilla" && !h.installed && h.pcAvailable && onSelectHarnessTarget) {
-                                  onSelectHarnessTarget("pc")
+                                let targetOverride: HarnessExecutionTarget | undefined
+                                if (h.id !== "vanilla") {
+                                  if (!h.installed && h.pcAvailable) {
+                                    targetOverride = "pc"
+                                  } else if (h.installed && !h.pcAvailable && selectedHarnessTarget === "pc") {
+                                    targetOverride = "sandbox"
+                                  }
                                 }
+                                onSelectHarness(h.id, targetOverride)
                                 if (h.id === "vanilla") {
                                   onOpenPickerChange(null)
                                 }
@@ -787,7 +790,7 @@ export function PromptComposer({
                         })}
                       </div>
 
-                      {isExternal && onSelectHarnessTarget && (
+                      {isExternal && (
                         <div className="pt-1.5 mt-1 border-t border-white/[0.08] px-1">
                           <div className="text-[10px] text-zinc-400 mb-1 px-1">Где запускать {activeHarnessObj.shortName}:</div>
                           <div className="grid grid-cols-2 gap-1">
@@ -795,7 +798,7 @@ export function PromptComposer({
                               type="button"
                               disabled={!activeHarnessObj.installed}
                               onClick={() => {
-                                onSelectHarnessTarget("sandbox")
+                                onSelectHarness(selectedHarness, "sandbox")
                                 onOpenPickerChange(null)
                               }}
                               className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
@@ -811,7 +814,7 @@ export function PromptComposer({
                               type="button"
                               disabled={!effectivePcOnline}
                               onClick={() => {
-                                onSelectHarnessTarget("pc")
+                                onSelectHarness(selectedHarness, "pc")
                                 onOpenPickerChange(null)
                               }}
                               title={effectivePcOnline ? "Запустить напрямую на вашем ПК через PC Bridge" : "Подключите PC Bridge (Desktop)"}

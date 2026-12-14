@@ -650,6 +650,7 @@ export interface HarnessNativePlugin {
   installedCommitSha?: string | null
   latestVersion?: string | null
   updateAvailable?: boolean
+  isDefaultPlugin?: boolean
   tags?: string[]
   components?: HarnessNativePluginComponentsCount
   createdAt: string

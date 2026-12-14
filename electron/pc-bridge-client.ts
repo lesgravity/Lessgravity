@@ -1,17 +1,21 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process"
+import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   accessSync,
   closeSync,
   constants as fsConstants,
+  cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import os from "node:os"
@@ -406,6 +410,362 @@ function resolveHarnessBinary(command: string, searchDirs: string[]): string | n
   return null
 }
 
+function escapeWinBatchPercent(value: string): string {
+  return value.replace(/%/g, "%%cd:~,%")
+}
+
+function quoteWinBatchArg(raw: string): string {
+  // cmd.exe treats CR/LF as command separators; collapse them safely so batch args cannot split commands
+  const clean = String(raw).replace(/\r?\n|\r/g, " ")
+  let quoted = '"'
+  let backslashes = 0
+  for (const ch of clean) {
+    if (ch === "\\") {
+      backslashes += 1
+      continue
+    }
+    if (ch === '"') {
+      quoted += "\\".repeat(backslashes * 2) + '""'
+    } else {
+      quoted += "\\".repeat(backslashes) + ch
+    }
+    backslashes = 0
+  }
+  return escapeWinBatchPercent(`${quoted}${"\\".repeat(backslashes * 2)}"`)
+}
+
+function quoteWinBatchCommand(binaryPath: string): string {
+  const clean = String(binaryPath).replace(/[\r\n"]/g, "")
+  return `"${escapeWinBatchPercent(clean)}"`
+}
+
+/**
+ * Safely spawns a CLI binary across macOS, Linux, and Windows.
+ * On Windows (Node >= 18.20.2 / 20.12.2 / 22+, CVE-2024-27980), spawning `.cmd`/`.bat` with `shell: false`
+ * throws EINVAL. For `.cmd`/`.bat`, invoke `cmd.exe /d /e:on /v:off /s /c` with BatBadBut-safe quoting;
+ * for all other executables, spawn directly with `shell: false`.
+ */
+function spawnCli(binaryPath: string, args: string[], opts: SpawnOptions = {}): ChildProcess {
+  const isWin = process.platform === "win32"
+  if (isWin && /\.(?:cmd|bat)$/i.test(binaryPath)) {
+    const cmdLine = [quoteWinBatchCommand(binaryPath), ...args.map(quoteWinBatchArg)].join(" ")
+    const comspec = process.env.ComSpec || "cmd.exe"
+    return spawn(comspec, ["/d", "/e:on", "/v:off", "/s", "/c", `"${cmdLine}"`], {
+      ...opts,
+      shell: false,
+      windowsVerbatimArguments: true,
+      windowsHide: opts.windowsHide ?? true,
+    })
+  }
+  return spawn(binaryPath, args, {
+    ...opts,
+    shell: false,
+    ...(isWin ? { windowsHide: opts.windowsHide ?? true } : {}),
+  })
+}
+
+const DEFAULT_PLUGIN_CACHE_DIR = join(
+  os.homedir(),
+  ".lessgravity",
+  "harness-plugins",
+  "lessgravity-harness-plugin"
+)
+const DEFAULT_PLUGIN_STAMP_FILE = join(
+  os.homedir(),
+  ".lessgravity",
+  "harness-plugins",
+  ".lessgravity-harness-plugin.sync"
+)
+const DEFAULT_PLUGIN_TTL_MS = 6 * 60 * 60 * 1000
+const DEFAULT_PLUGIN_FAIL_BACKOFF_MS = 5 * 60 * 1000
+
+function normalizePluginRepoUrl(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.startsWith("-")) return null
+  if (/^https?:\/\/[^\s]+$/i.test(trimmed)) return trimmed
+  if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(trimmed)) {
+    return `https://github.com/${trimmed}`
+  }
+  return null
+}
+
+function runGitCommand(gitArgs: string[], searchDirs: string[], timeoutMs: number): Promise<boolean> {
+  return new Promise((resolveDone) => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolveDone(ok)
+    }
+    let child: ChildProcess
+    try {
+      child = spawn("git", gitArgs, {
+        stdio: "ignore",
+        shell: false,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          PATH: searchDirs.join(delimiter),
+          GIT_TERMINAL_PROMPT: "0",
+          GCM_INTERACTIVE: "never",
+        },
+      })
+    } catch {
+      finish(false)
+      return
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL")
+      } catch {
+        // ignore
+      }
+      finish(false)
+    }, timeoutMs)
+    child.on("error", () => finish(false))
+    child.on("close", (code) => finish(code === 0))
+  })
+}
+
+function syncDirectoryLinkOrCopy(
+  srcDir: string,
+  destDir: string,
+  opts: { overwriteIfStale: boolean }
+): void {
+  try {
+    mkdirSync(dirname(destDir), { recursive: true })
+    let existed = false
+    let isSymlink = false
+    let isBrokenSymlink = false
+    try {
+      const lst = lstatSync(destDir)
+      existed = true
+      isSymlink = lst.isSymbolicLink()
+      if (isSymlink) {
+        try {
+          statSync(destDir)
+        } catch {
+          isBrokenSymlink = true
+        }
+      }
+    } catch {
+      existed = false
+    }
+
+    const srcMarkerValue = (() => {
+      try {
+        const extManifest = join(srcDir, "gemini-extension.json")
+        const st = existsSync(extManifest) ? statSync(extManifest) : statSync(srcDir)
+        return `${resolve(srcDir)}:${Math.trunc(st.mtimeMs)}`
+      } catch {
+        return resolve(srcDir)
+      }
+    })()
+
+    if (existed) {
+      if (isSymlink && !isBrokenSymlink) {
+        try {
+          const target = resolve(dirname(destDir), readlinkSync(destDir))
+          if (target === resolve(srcDir)) return
+        } catch {
+          // fall through
+        }
+      }
+      if (!isBrokenSymlink && !opts.overwriteIfStale) {
+        return
+      }
+      if (!isSymlink && opts.overwriteIfStale) {
+        try {
+          const markerFile = join(destDir, ".lessgravity-sync-marker")
+          if (existsSync(markerFile) && readFileSync(markerFile, "utf8").trim() === srcMarkerValue) {
+            return
+          }
+        } catch {
+          // proceed with refresh
+        }
+      }
+      rmSync(destDir, { recursive: true, force: true })
+    }
+
+    try {
+      symlinkSync(srcDir, destDir, process.platform === "win32" ? "junction" : "dir")
+    } catch {
+      cpSync(srcDir, destDir, {
+        recursive: true,
+        force: true,
+        filter: (p) => !p.split(/[\\/]/).includes(".git"),
+      })
+      try {
+        writeFileSync(join(destDir, ".lessgravity-sync-marker"), srcMarkerValue, "utf8")
+      } catch {
+        // ignore marker write failures
+      }
+    }
+  } catch {
+    // strictly non-fatal
+  }
+}
+
+function syncPrefixedSkillsDir(pluginDir: string, destSkillsDir: string): void {
+  try {
+    const skillsSrc = join(pluginDir, "skills")
+    if (existsSync(skillsSrc) && statSync(skillsSrc).isDirectory()) {
+      mkdirSync(destSkillsDir, { recursive: true })
+      const entries = readdirSync(skillsSrc, { withFileTypes: true })
+      for (const entry of entries) {
+        if ((!entry.isDirectory() && !entry.isSymbolicLink()) || entry.name.startsWith(".")) continue
+        const srcEntry = join(skillsSrc, entry.name)
+        try {
+          if (!statSync(srcEntry).isDirectory()) continue
+        } catch {
+          continue
+        }
+        const targetName = entry.name.startsWith("lessgravity-")
+          ? entry.name
+          : `lessgravity-${entry.name}`
+        syncDirectoryLinkOrCopy(srcEntry, join(destSkillsDir, targetName), { overwriteIfStale: false })
+      }
+    } else if (existsSync(join(pluginDir, "SKILL.md"))) {
+      mkdirSync(destSkillsDir, { recursive: true })
+      syncDirectoryLinkOrCopy(pluginDir, join(destSkillsDir, "lessgravity-harness-plugin"), {
+        overwriteIfStale: false,
+      })
+    }
+  } catch {
+    // strictly non-fatal
+  }
+}
+
+function resolveNormalizedHarnessId(harnessId: string, command: string): string {
+  if (harnessId && HARNESS_BINARIES[harnessId]) return harnessId
+  for (const [id, bin] of Object.entries(HARNESS_BINARIES)) {
+    if (bin === command) return id
+  }
+  return harnessId
+}
+
+function attachDefaultPluginToHarnessRun(
+  harnessId: string,
+  command: string,
+  pluginDir: string,
+  args: string[],
+  childEnv: NodeJS.ProcessEnv
+): void {
+  const normalizedHarness = resolveNormalizedHarnessId(harnessId, command)
+
+  if (normalizedHarness === "claude-code") {
+    if (!existsSync(join(pluginDir, ".claude-plugin", "plugin.json"))) return
+    const alreadyPassed = args.some((arg, idx) => {
+      if (arg === "--plugin-dir") {
+        const next = args[idx + 1] || ""
+        return next === pluginDir || next.includes("lessgravity-harness-plugin")
+      }
+      return (
+        arg === `--plugin-dir=${pluginDir}` ||
+        (arg.startsWith("--plugin-dir=") && arg.includes("lessgravity-harness-plugin"))
+      )
+    })
+    if (!alreadyPassed) {
+      const ddIdx = args.indexOf("--")
+      if (ddIdx !== -1) {
+        args.splice(ddIdx, 0, "--plugin-dir", pluginDir)
+      } else {
+        args.push("--plugin-dir", pluginDir)
+      }
+    }
+    return
+  }
+
+  if (normalizedHarness === "gemini-cli") {
+    if (!existsSync(join(pluginDir, "gemini-extension.json"))) return
+    const geminiHome =
+      typeof childEnv.GEMINI_CLI_HOME === "string" && childEnv.GEMINI_CLI_HOME.trim()
+        ? childEnv.GEMINI_CLI_HOME.trim()
+        : os.homedir()
+    const extTarget = join(geminiHome, ".gemini", "extensions", "lessgravity")
+    syncDirectoryLinkOrCopy(pluginDir, extTarget, { overwriteIfStale: true })
+    return
+  }
+
+  if (normalizedHarness === "codex") {
+    const codexHome =
+      typeof childEnv.CODEX_HOME === "string" && childEnv.CODEX_HOME.trim()
+        ? childEnv.CODEX_HOME.trim()
+        : join(os.homedir(), ".codex")
+    syncPrefixedSkillsDir(pluginDir, join(codexHome, "skills"))
+    return
+  }
+
+  if (normalizedHarness === "opencode") {
+    const xdgConfigHome =
+      typeof childEnv.XDG_CONFIG_HOME === "string" && childEnv.XDG_CONFIG_HOME.trim()
+        ? childEnv.XDG_CONFIG_HOME.trim()
+        : join(os.homedir(), ".config")
+    syncPrefixedSkillsDir(pluginDir, join(xdgConfigHome, "opencode", "skills"))
+
+    const instrCandidate = ["OPENCODE.md", "AGENTS.md", "CLAUDE.md"]
+      .map((name) => join(pluginDir, name))
+      .find((p) => existsSync(p))
+    const localSkillsDir = join(pluginDir, "skills")
+    const hasLocalSkills = existsSync(localSkillsDir)
+
+    const rawContent =
+      typeof childEnv.OPENCODE_CONFIG_CONTENT === "string" ? childEnv.OPENCODE_CONFIG_CONTENT.trim() : ""
+    if (rawContent) {
+      try {
+        const parsed = JSON.parse(rawContent) as Record<string, unknown>
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          let mutated = false
+          if (instrCandidate) {
+            const existingInstr = Array.isArray(parsed.instructions)
+              ? parsed.instructions.filter((x): x is string => typeof x === "string")
+              : []
+            const hasLocalPluginInstr = existingInstr.some(
+              (p) => (p === instrCandidate || p.includes("lessgravity-harness-plugin")) && existsSync(p)
+            )
+            if (!hasLocalPluginInstr) {
+              const cleaned = existingInstr.filter(
+                (p) => !p.includes("lessgravity-harness-plugin") || existsSync(p)
+              )
+              parsed.instructions = [...cleaned, instrCandidate]
+              mutated = true
+            }
+          }
+          if (
+            hasLocalSkills &&
+            parsed.skills &&
+            typeof parsed.skills === "object" &&
+            !Array.isArray(parsed.skills)
+          ) {
+            const skillsObj = parsed.skills as Record<string, unknown>
+            if (Array.isArray(skillsObj.paths)) {
+              const existingPaths = skillsObj.paths.filter((x): x is string => typeof x === "string")
+              const hasLocalSkillsPath = existingPaths.some(
+                (p) => (p === localSkillsDir || p.includes("lessgravity-harness-plugin")) && existsSync(p)
+              )
+              if (!hasLocalSkillsPath) {
+                const cleaned = existingPaths.filter(
+                  (p) => !p.includes("lessgravity-harness-plugin") || existsSync(p)
+                )
+                skillsObj.paths = [...cleaned, localSkillsDir]
+                mutated = true
+              }
+            }
+          }
+          if (mutated) {
+            childEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify(parsed)
+          }
+        }
+      } catch {
+        // leave unparseable OPENCODE_CONFIG_CONTENT untouched
+      }
+    } else if (instrCandidate) {
+      childEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify({ instructions: [instrCandidate] })
+    }
+  }
+}
+
 async function probeHarnessVersion(
   binaryPath: string,
   env: NodeJS.ProcessEnv,
@@ -418,10 +778,9 @@ async function probeHarnessVersion(
 
     let child: ChildProcess
     try {
-      child = spawn(binaryPath, ["--version"], {
+      child = spawnCli(binaryPath, ["--version"], {
         stdio: ["ignore", "pipe", "pipe"],
         env,
-        shell: false,
       })
     } catch {
       resolveProbe({ installed: false, version: null, binaryPath: null })
@@ -471,6 +830,19 @@ async function probeHarnessVersion(
   })
 }
 
+export interface PcHarnessExecSpec {
+  requestId: string
+  runId: string
+  harnessId: string
+  command: string
+  args: string[]
+  env: Record<string, unknown>
+  envUnset?: string[]
+  cwd: string
+  stdin?: string
+  defaultPluginRepo?: string
+}
+
 export interface PcBridgeState {
   enabled: boolean
   connected: boolean
@@ -505,6 +877,13 @@ export class PcBridgeClient {
   private readonly runningCommands = new Map<string, { kill: (sig?: NodeJS.Signals) => void }>()
   /** runId -> spawned local CLI harness process (claude, codex, opencode, gemini) */
   private readonly activeHarnessProcesses = new Map<string, ChildProcess>()
+  /** runIds currently inside async pre-spawn setup (e.g. plugin sync) */
+  private readonly inFlightHarnessStarts = new Set<string>()
+  /** runIds cancelled while async pre-spawn setup (e.g. plugin sync) was in progress */
+  private readonly cancelledHarnessRunIds = new Set<string>()
+  /** Shared in-flight sync promise & offline failure backoff for default Lessgravity harness plugin */
+  private defaultPluginSyncPromise: Promise<string | null> | null = null
+  private lastDefaultPluginFailAt = 0
   /** Persistent PC terminals opened via pc_terminal_* tools */
   private readonly terminals = new Map<
     string,
@@ -595,7 +974,8 @@ export class PcBridgeClient {
     if (!this.enabled || !this.serverUrl || !this.apiKey) return
     this.disconnectSocket()
 
-    const wsBase = this.serverUrl.replace(/^http/, "ws")
+    const normalizedServerUrl = this.serverUrl.replace(/\/+$/, "")
+    const wsBase = normalizedServerUrl.replace(/^http/, "ws")
     const wsUrl = `${wsBase}/ws/pc-bridge?token=${encodeURIComponent(this.apiKey)}`
 
     try {
@@ -615,6 +995,7 @@ export class PcBridgeClient {
             arch: process.arch,
             homeDir: os.homedir(),
             appDataDir: this.appDataDir,
+            serverUrl: normalizedServerUrl,
             capabilities: [
               "pc_list_dir",
               "pc_read_file",
@@ -698,8 +1079,10 @@ export class PcBridgeClient {
       toolName?: string
       args?: Record<string, unknown> | string[]
       env?: Record<string, unknown>
+      envUnset?: unknown
       cwd?: string
       stdin?: string
+      defaultPluginRepo?: unknown
       extraPorts?: number[]
       extraUrls?: string[]
       timeoutMs?: number
@@ -723,22 +1106,38 @@ export class PcBridgeClient {
     }
 
     if (msg.type === "harness_run") {
-      this.startHarnessRun({
+      const envUnset = Array.isArray(msg.envUnset)
+        ? msg.envUnset
+            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+            .map((v) => v.trim())
+        : undefined
+      const defaultPluginRepo =
+        typeof msg.defaultPluginRepo === "string" && msg.defaultPluginRepo.trim()
+          ? msg.defaultPluginRepo.trim()
+          : undefined
+      await this.startHarnessRun({
         requestId: String(msg.requestId || msg.reqId || ""),
         runId: String(msg.runId || msg.requestId || msg.reqId || "").trim(),
         harnessId: typeof msg.harnessId === "string" ? msg.harnessId.trim() : "",
         command: typeof msg.command === "string" ? msg.command.trim() : "",
         args: Array.isArray(msg.args) ? msg.args.map((a) => String(a)) : [],
         env: msg.env && typeof msg.env === "object" && !Array.isArray(msg.env) ? msg.env : {},
+        envUnset,
         cwd: typeof msg.cwd === "string" ? msg.cwd.trim() : "",
         stdin: typeof msg.stdin === "string" ? msg.stdin : undefined,
+        defaultPluginRepo,
       })
       return
     }
 
     if (msg.type === "harness_cancel") {
       const runId = String(msg.runId || msg.requestId || msg.reqId || "").trim()
-      const cancelled = runId ? this.killHarnessProcess(runId) : false
+      let cancelled = runId ? this.killHarnessProcess(runId) : false
+      if (runId && !cancelled && this.inFlightHarnessStarts.has(runId)) {
+        this.cancelledHarnessRunIds.add(runId)
+        setTimeout(() => this.cancelledHarnessRunIds.delete(runId), 60_000).unref?.()
+        cancelled = true
+      }
       const reqId = String(msg.requestId || msg.reqId || "")
       if (reqId) {
         this.sendResult(reqId, true, { ok: true, runId, cancelled })
@@ -862,17 +1261,112 @@ export class PcBridgeClient {
     return Object.fromEntries(entries)
   }
 
-  private startHarnessRun(params: {
-    requestId: string
-    runId: string
-    harnessId: string
-    command: string
-    args: string[]
-    env: Record<string, unknown>
-    cwd: string
-    stdin?: string
-  }): void {
-    const { requestId, runId, harnessId, command, args, env: rawEnv, cwd: rawCwd, stdin } = params
+  private ensureDefaultHarnessPlugin(rawRepoUrl: string, searchDirs: string[]): Promise<string | null> {
+    const repoUrl = normalizePluginRepoUrl(rawRepoUrl)
+    if (!repoUrl) return Promise.resolve(null)
+
+    const cacheExists = existsSync(DEFAULT_PLUGIN_CACHE_DIR)
+    const now = Date.now()
+
+    if (cacheExists) {
+      let lastSyncMs = 0
+      try {
+        if (existsSync(DEFAULT_PLUGIN_STAMP_FILE)) {
+          lastSyncMs = statSync(DEFAULT_PLUGIN_STAMP_FILE).mtimeMs
+        } else {
+          const fetchHead = join(DEFAULT_PLUGIN_CACHE_DIR, ".git", "FETCH_HEAD")
+          lastSyncMs = existsSync(fetchHead)
+            ? statSync(fetchHead).mtimeMs
+            : statSync(DEFAULT_PLUGIN_CACHE_DIR).mtimeMs
+        }
+      } catch {
+        lastSyncMs = 0
+      }
+      if (now - lastSyncMs < DEFAULT_PLUGIN_TTL_MS) {
+        return Promise.resolve(DEFAULT_PLUGIN_CACHE_DIR)
+      }
+      if (now - this.lastDefaultPluginFailAt < DEFAULT_PLUGIN_FAIL_BACKOFF_MS) {
+        return Promise.resolve(DEFAULT_PLUGIN_CACHE_DIR)
+      }
+    } else if (now - this.lastDefaultPluginFailAt < DEFAULT_PLUGIN_FAIL_BACKOFF_MS) {
+      return Promise.resolve(null)
+    }
+
+    if (this.defaultPluginSyncPromise) {
+      return this.defaultPluginSyncPromise
+    }
+
+    const syncTask = (async (): Promise<string | null> => {
+      try {
+        mkdirSync(dirname(DEFAULT_PLUGIN_CACHE_DIR), { recursive: true })
+        if (existsSync(DEFAULT_PLUGIN_CACHE_DIR)) {
+          if (existsSync(join(DEFAULT_PLUGIN_CACHE_DIR, ".git"))) {
+            const ok = await runGitCommand(
+              ["-C", DEFAULT_PLUGIN_CACHE_DIR, "pull", "--ff-only"],
+              searchDirs,
+              6_000
+            )
+            if (ok) {
+              try {
+                writeFileSync(DEFAULT_PLUGIN_STAMP_FILE, new Date().toISOString(), "utf8")
+              } catch {
+                // ignore
+              }
+            } else {
+              this.lastDefaultPluginFailAt = Date.now()
+            }
+          }
+          return DEFAULT_PLUGIN_CACHE_DIR
+        }
+
+        const cloned = await runGitCommand(
+          ["clone", "--depth", "1", "--", repoUrl, DEFAULT_PLUGIN_CACHE_DIR],
+          searchDirs,
+          8_000
+        )
+        if (cloned && existsSync(DEFAULT_PLUGIN_CACHE_DIR)) {
+          try {
+            writeFileSync(DEFAULT_PLUGIN_STAMP_FILE, new Date().toISOString(), "utf8")
+          } catch {
+            // ignore
+          }
+          return DEFAULT_PLUGIN_CACHE_DIR
+        }
+
+        this.lastDefaultPluginFailAt = Date.now()
+        if (existsSync(DEFAULT_PLUGIN_CACHE_DIR) && !existsSync(join(DEFAULT_PLUGIN_CACHE_DIR, ".git"))) {
+          try {
+            rmSync(DEFAULT_PLUGIN_CACHE_DIR, { recursive: true, force: true })
+          } catch {
+            // ignore
+          }
+        }
+        return null
+      } catch {
+        this.lastDefaultPluginFailAt = Date.now()
+        return existsSync(DEFAULT_PLUGIN_CACHE_DIR) ? DEFAULT_PLUGIN_CACHE_DIR : null
+      } finally {
+        this.defaultPluginSyncPromise = null
+      }
+    })()
+
+    this.defaultPluginSyncPromise = syncTask
+    return syncTask
+  }
+
+  private async startHarnessRun(spec: PcHarnessExecSpec): Promise<void> {
+    const {
+      requestId,
+      runId,
+      harnessId,
+      command,
+      args,
+      env: rawEnv,
+      envUnset,
+      cwd: rawCwd,
+      stdin,
+      defaultPluginRepo,
+    } = spec
 
     const failEarly = (exitCode: number, error: string) => {
       if (runId) {
@@ -904,9 +1398,12 @@ export class PcBridgeClient {
       return
     }
 
+    // Standalone PC sessions may send empty, ".", or "./" as cwd — always resolve those to os.homedir()
+    // instead of path.resolve(".") which resolves to "/" on macOS .app or Program Files on Windows.
     let resolvedCwd = os.homedir()
-    if (rawCwd) {
-      const candidate = resolve(rawCwd.replace(/^~(?=$|[\\/])/, os.homedir()))
+    const trimmedCwd = rawCwd.trim()
+    if (trimmedCwd && !/^\.(?:[\\/]+\.?)*$/.test(trimmedCwd)) {
+      const candidate = resolve(trimmedCwd.replace(/^~(?=$|[\\/])/, os.homedir()))
       try {
         if (existsSync(candidate) && statSync(candidate).isDirectory()) {
           resolvedCwd = candidate
@@ -916,31 +1413,111 @@ export class PcBridgeClient {
       }
     }
 
-    const mergedEnv: NodeJS.ProcessEnv = {
+    const isWin = process.platform === "win32"
+    const childEnv: NodeJS.ProcessEnv = {
       ...process.env,
       PATH: searchDirs.join(delimiter),
     }
+
+    const deleteEnvKey = (key: string) => {
+      if (!key || BLOCKED_HARNESS_ENV_KEYS.has(key.toUpperCase())) return
+      if (!isWin) {
+        delete childEnv[key]
+        return
+      }
+      const upper = key.toUpperCase()
+      for (const existing of Object.keys(childEnv)) {
+        if (existing.toUpperCase() === upper) {
+          delete childEnv[existing]
+        }
+      }
+    }
+
+    if (Array.isArray(envUnset) && envUnset.length > 0) {
+      for (const rawKey of envUnset) {
+        deleteEnvKey(rawKey.trim())
+      }
+    }
+
     for (const [k, v] of Object.entries(rawEnv)) {
       if (!k || BLOCKED_HARNESS_ENV_KEYS.has(k.toUpperCase())) continue
       if (v === null || (v === "" && /^(?:HTTP|HTTPS|ALL)_PROXY$/i.test(k))) {
-        delete mergedEnv[k]
+        deleteEnvKey(k)
       } else if (typeof v === "string") {
-        mergedEnv[k] = v
+        if (isWin) deleteEnvKey(k)
+        childEnv[k] = v
       }
+    }
+
+    // Gemini CLI PC-mode guarantee: isolate `GEMINI_CLI_HOME` to `~/.lessgravity/gemini-home`
+    // with `.gemini/settings.json` forcing `selectedType: "gemini-api-key"` (note: Gemini CLI skips
+    // `GEMINI_CLI_SYSTEM_SETTINGS_PATH` unless owned by uid 0, whereas user settings in GEMINI_CLI_HOME always work!).
+    if (harnessId === "gemini-cli" || command === "gemini") {
+      try {
+        const geminiHome =
+          typeof childEnv.GEMINI_CLI_HOME === "string" && childEnv.GEMINI_CLI_HOME.trim()
+            ? childEnv.GEMINI_CLI_HOME.trim()
+            : join(os.homedir(), ".lessgravity", "gemini-home")
+        const geminiDotDir = join(geminiHome, ".gemini")
+        mkdirSync(join(geminiDotDir, "extensions"), { recursive: true })
+        const settingsFile = join(geminiDotDir, "settings.json")
+        let settings: Record<string, unknown> = {}
+        if (existsSync(settingsFile)) {
+          try {
+            const parsed = JSON.parse(readFileSync(settingsFile, "utf8"))
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              settings = parsed as Record<string, unknown>
+            }
+          } catch {
+            settings = {}
+          }
+        }
+        const sec =
+          settings.security && typeof settings.security === "object" && !Array.isArray(settings.security)
+            ? { ...(settings.security as Record<string, unknown>) }
+            : {}
+        const authObj =
+          sec.auth && typeof sec.auth === "object" && !Array.isArray(sec.auth)
+            ? { ...(sec.auth as Record<string, unknown>) }
+            : {}
+        authObj.selectedType = "gemini-api-key"
+        sec.auth = authObj
+        settings.security = sec
+        writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + "\n", "utf8")
+        childEnv.GEMINI_CLI_HOME = geminiHome
+      } catch {
+        // non-fatal best effort
+      }
+    }
+
+    const finalArgs = [...args]
+    if (defaultPluginRepo) {
+      this.inFlightHarnessStarts.add(runId)
+      try {
+        const localPluginDir = await this.ensureDefaultHarnessPlugin(defaultPluginRepo, searchDirs)
+        if (localPluginDir) {
+          attachDefaultPluginToHarnessRun(harnessId, command, localPluginDir, finalArgs, childEnv)
+        }
+      } finally {
+        this.inFlightHarnessStarts.delete(runId)
+      }
+    }
+
+    if (this.cancelledHarnessRunIds.delete(runId)) {
+      failEarly(130, "Harness run cancelled before start")
+      return
     }
 
     if (this.activeHarnessProcesses.has(runId)) {
       this.killHarnessProcess(runId)
     }
 
-    const isWin = process.platform === "win32"
     const hasStdin = typeof stdin === "string"
     let child: ChildProcess
     try {
-      child = spawn(binaryPath, args, {
+      child = spawnCli(binaryPath, finalArgs, {
         cwd: resolvedCwd,
-        env: mergedEnv,
-        shell: false,
+        env: childEnv,
         detached: !isWin,
         stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"],
       })

@@ -26,6 +26,7 @@ import {
   Search,
   Server,
   Settings2,
+  Sparkles,
   Star,
   Tag,
   Trash2,
@@ -128,6 +129,19 @@ function RepoIcon({
   )
 }
 
+const DEFAULT_HARNESS_PLUGIN_REPO = "https://github.com/lesgravity/lessgravity-harness-plugin"
+
+function isDefaultLessgravityPlugin(hp: HarnessNativePlugin): boolean {
+  if (hp.isDefaultPlugin) return true
+  const slug = (hp.slug || "").toLowerCase()
+  const src = (hp.sourceUrl || "").toLowerCase()
+  return (
+    slug === "lessgravity-harness-plugin" ||
+    src.includes("lesgravity/lessgravity-harness-plugin") ||
+    src.includes("lessgravity/lessgravity-harness-plugin")
+  )
+}
+
 function formatShortDate(iso?: string): string {
   if (!iso) return ""
   const ts = Date.parse(iso)
@@ -221,7 +235,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
       setExpandedHarnesses((prev) => {
         const next = { ...prev }
         for (const h of nextHarnesses) {
-          if (h.installed && !h.builtin && next[h.id] === undefined) {
+          if ((h.installed || h.pcAvailable) && !h.builtin && next[h.id] === undefined) {
             next[h.id] = true
           }
         }
@@ -266,10 +280,11 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const installedHarnesses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return externalHarnesses
-      .filter((h) => h.installed)
+      .filter((h) => h.installed || h.pcAvailable)
       .filter((h) => {
         if (!q) return true
         if (h.name.toLowerCase().includes(q) || h.id.toLowerCase().includes(q)) return true
+        if ("lessgravity-harness-plugin".includes(q)) return true
         return h.plugins.some(
           (p) =>
             p.name.toLowerCase().includes(q) ||
@@ -283,7 +298,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   const availableHarnesses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return externalHarnesses
-      .filter((h) => !h.installed)
+      .filter((h) => !h.installed && !h.pcAvailable)
       .filter((h) => {
         if (!q) return true
         return (
@@ -295,7 +310,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
   }, [externalHarnesses, searchQuery])
 
   const pluginUpdatesCount = plugins.filter((p) => p.updateMeta?.updateAvailable && p.canEdit !== false).length
-  const harnessUpdatesCount = installedHarnesses.filter((h) => h.updateAvailable).length
+  const harnessUpdatesCount = installedHarnesses.filter((h) => h.installed && h.updateAvailable).length
   const totalUpdatesCount = pluginUpdatesCount + harnessUpdatesCount
 
   // --- Global Update Check & Update All ---
@@ -335,7 +350,7 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
         const res = await client.post<{ updated?: number; updatedCount?: number }>("/api/plugins/update-all")
         updatedCount += res.updatedCount ?? res.updated ?? 0
       }
-      for (const h of installedHarnesses.filter((x) => x.updateAvailable)) {
+      for (const h of installedHarnesses.filter((x) => x.installed && x.updateAvailable)) {
         await client.post(`/api/harnesses/${h.id}/update`)
         updatedCount++
       }
@@ -1335,16 +1350,32 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                 const extId = h.id as ExternalHarnessId
                 const isExpanded = expandedHarnesses[h.id] !== false
                 const isDrawerOpen = pluginDrawerHarnessId === extId
-                const isBusy = busyHarnessId === h.id || h.installStatus === "updating"
+                const isPcOnly = !h.installed && Boolean(h.pcAvailable)
+                const isInstalling = busyHarnessId === h.id || h.installStatus === "installing"
+                const isBusy = busyHarnessId === h.id || h.installStatus === "updating" || h.installStatus === "installing"
                 const proto = PROTOCOL_BADGE[h.protocol] || PROTOCOL_BADGE.native
+                const hasDefaultPlugin = h.plugins.some(isDefaultLessgravityPlugin)
+                const sortedPlugins = [...h.plugins].sort((a, b) => {
+                  const ad = isDefaultLessgravityPlugin(a) ? 0 : 1
+                  const bd = isDefaultLessgravityPlugin(b) ? 0 : 1
+                  return ad - bd
+                })
 
                 return (
                   <div
                     key={h.id}
-                    className="rounded-2xl border border-emerald-500/25 bg-[#10131e]/95 shadow-lg shadow-black/25 overflow-hidden"
+                    className={`rounded-2xl border bg-[#10131e]/95 shadow-lg shadow-black/25 overflow-hidden ${
+                      isPcOnly ? "border-cyan-500/25" : "border-emerald-500/25"
+                    }`}
                   >
                     {/* Compact Single-Row Harness Container Header (no unnecessary descriptions!) */}
-                    <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-gradient-to-r from-emerald-500/[0.08] via-teal-500/[0.03] to-transparent">
+                    <div
+                      className={`px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-gradient-to-r ${
+                        isPcOnly
+                          ? "from-cyan-500/[0.08] via-sky-500/[0.03] to-transparent"
+                          : "from-emerald-500/[0.08] via-teal-500/[0.03] to-transparent"
+                      }`}
+                    >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <button
                           type="button"
@@ -1358,22 +1389,35 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                         <RepoIcon iconUrl={h.iconUrl} name={h.name} size="lg" fallbackKind="harness" />
                         <div className="flex items-center gap-2 flex-wrap min-w-0">
                           <h3 className="text-sm font-bold text-white">{h.name}</h3>
-                          {h.installedVersion && (
+                          {h.installed && h.installedVersion ? (
                             <span className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[10px] text-zinc-200">
                               v{h.installedVersion}
                             </span>
-                          )}
+                          ) : isPcOnly && h.pcVersion ? (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[10px] text-zinc-200 max-w-[160px] truncate"
+                              title={h.pcVersion}
+                            >
+                              {h.pcVersion}
+                            </span>
+                          ) : null}
                           <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${proto.cls}`}>
                             {proto.label}
                           </span>
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-medium">
-                            <Box className="w-2.5 h-2.5" />
-                            Engine
-                          </span>
+                          {h.installed && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-medium">
+                              <Box className="w-2.5 h-2.5" />
+                              Engine
+                            </span>
+                          )}
                           {h.pcAvailable && (
                             <span
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-medium"
-                              title={h.pcVersion ? `На ПК: ${h.pcVersion}` : "Обнаружен на ПК"}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                isPcOnly
+                                  ? "bg-cyan-500/20 border border-cyan-400/35 text-cyan-200"
+                                  : "bg-cyan-500/15 text-cyan-300"
+                              }`}
+                              title={h.pcVersion ? `На ПК: ${h.pcVersion}` : "Обнаружен на ПК через PC Bridge"}
                             >
                               <Monitor className="w-2.5 h-2.5" />
                               На ПК
@@ -1396,7 +1440,29 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                        {h.updateAvailable && (
+                        {isPcOnly && (
+                          <button
+                            type="button"
+                            disabled={isInstalling}
+                            onClick={() => handleInstallHarness(h)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-emerald-600/80 border border-white/[0.1] hover:border-emerald-400/40 text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer disabled:opacity-50"
+                            title={`Также установить ${h.name} на сервер Engine (песочница)`}
+                          >
+                            {isInstalling ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>Установка...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Download className="w-3.5 h-3.5" />
+                                <span>На Engine</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                        {h.installed && h.updateAvailable && (
                           <button
                             type="button"
                             disabled={isBusy}
@@ -1425,20 +1491,27 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                           <span>Плагин для {h.shortName}</span>
                         </button>
 
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleUninstallHarness(h)}
-                          className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer disabled:opacity-50"
-                          title={`Удалить ${h.name}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {h.installed && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleUninstallHarness(h)}
+                            className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer disabled:opacity-50"
+                            title={`Удалить ${h.name} с Engine`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
                     {isExpanded && (
                       <div className="p-4 space-y-4">
+                        {h.installError && h.installStatus === "error" && (
+                          <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-300 line-clamp-2">
+                            {h.installError}
+                          </div>
+                        )}
                         {/* Inline Native Plugin Installer Drawer INSIDE this Harness Card */}
                         {isDrawerOpen && (
                           <div className="rounded-xl border border-emerald-500/30 bg-[#0b0e16] p-3.5 space-y-3">
@@ -1564,35 +1637,78 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                           </div>
                         )}
 
+                        {/* Built-in Lessgravity integration plugin indicator when not yet listed in h.plugins */}
+                        {!hasDefaultPlugin && (
+                          <div className="rounded-xl border border-indigo-500/25 bg-gradient-to-r from-indigo-500/[0.08] via-violet-500/[0.04] to-transparent px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-7 h-7 rounded-lg bg-indigo-500/20 border border-indigo-400/35 flex items-center justify-center shrink-0">
+                                <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-xs font-semibold text-white">lessgravity-harness-plugin</span>
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-[9.5px] font-semibold text-indigo-200">
+                                    Встроенный · Авто
+                                  </span>
+                                </div>
+                                <p className="text-[10.5px] text-zinc-400 mt-0.5 leading-snug">
+                                  Нативный плагин интеграции Lessgravity автоматически подключается к {h.shortName} при запуске
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openExternalUrl(DEFAULT_HARNESS_PLUGIN_REPO)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-indigo-500/20 border border-white/[0.08] hover:border-indigo-400/35 text-[10.5px] text-indigo-200 transition cursor-pointer shrink-0"
+                            >
+                              <Github className="w-3 h-3" />
+                              <span>GitHub</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        )}
+
                         {/* Nested Native Plugin Plaques inside this Harness Container */}
-                        {h.plugins.length === 0 ? (
+                        {sortedPlugins.length === 0 ? (
                           <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-4 text-center text-xs text-zinc-500">
-                            Плагины не установлены
+                            Дополнительные плагины не установлены
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                            {h.plugins.map((hp) => {
+                            {sortedPlugins.map((hp) => {
                               const hpBusy = busyHarnessPluginId === hp.id
                               const comps = hp.components
                               const tags = (hp.tags || []).slice(0, 6)
+                              const isDefault = isDefaultLessgravityPlugin(hp)
 
                               return (
                                 <div
                                   key={hp.id}
                                   className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition ${
                                     hp.enabled
-                                      ? "border-white/[0.09] bg-[#141825]"
+                                      ? isDefault
+                                        ? "border-indigo-500/35 bg-gradient-to-br from-indigo-500/[0.09] via-[#141825] to-[#141825]"
+                                        : "border-white/[0.09] bg-[#141825]"
                                       : "border-white/[0.05] bg-[#0e1019]/70 opacity-70"
                                   }`}
                                 >
                                   <div className="flex items-start gap-2.5 min-w-0">
-                                    <RepoIcon iconUrl={hp.iconUrl} name={hp.name} size="sm" />
+                                    <RepoIcon iconUrl={hp.iconUrl} name={hp.name} size="sm" fallbackKind={isDefault ? "vanilla" : "plugin"} />
                                     <div className="min-w-0 flex-1">
                                       <div className="flex items-center gap-1.5 flex-wrap">
                                         <span className="text-xs font-semibold text-white truncate">{hp.name}</span>
                                         <span className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[9.5px] text-zinc-300">
                                           v{hp.version}
                                         </span>
+                                        {isDefault && (
+                                          <span
+                                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[9.5px] font-semibold"
+                                            title="Встроенный плагин интеграции Lessgravity из GitHub — автоматически подключается к каждому харнессу"
+                                          >
+                                            <Sparkles className="w-2.5 h-2.5 text-indigo-300" />
+                                            Встроенный · Lessgravity
+                                          </span>
+                                        )}
                                       </div>
                                       {hp.description && (
                                         <p className="text-[11px] text-zinc-400 mt-0.5 line-clamp-2 leading-snug">
@@ -1703,15 +1819,17 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                                           )}
                                         </button>
                                       )}
-                                      <button
-                                        type="button"
-                                        disabled={hpBusy}
-                                        onClick={() => handleDeleteHarnessPlugin(extId, hp)}
-                                        className="p-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
-                                        title="Удалить плагин"
-                                      >
-                                        <Trash2 className="w-3 h-3" />
-                                      </button>
+                                      {!hp.isDefaultPlugin && (
+                                        <button
+                                          type="button"
+                                          disabled={hpBusy}
+                                          onClick={() => handleDeleteHarnessPlugin(extId, hp)}
+                                          className="p-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                                          title="Удалить плагин"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      )}
                                     </div>
                                   </div>
                                 </div>
@@ -1840,6 +1958,12 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                     <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-medium">
                       {inspectModal.harnessName}
                     </span>
+                    {isDefaultLessgravityPlugin(inspectModal.plugin) && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[10px] font-semibold">
+                        <Sparkles className="w-2.5 h-2.5 text-indigo-300" />
+                        Встроенный · Lessgravity
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 text-[11px] text-zinc-400 mt-0.5">
                     {inspectModal.plugin.author && <span>@{inspectModal.plugin.author}</span>}
