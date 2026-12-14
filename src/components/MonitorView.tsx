@@ -13,6 +13,7 @@ import {
 } from "lucide-react"
 import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency, type EngineApiClient } from "../api"
 import { toast } from "../toast"
+import { downloadBlob } from "../utils/format"
 import { PanelCard, ProviderBadge } from "./Logo"
 
 interface RequestLogRow {
@@ -259,10 +260,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
         .join(",")
     )
     const blob = new Blob([[header.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" })
-    const a = document.createElement("a")
-    a.href = URL.createObjectURL(blob)
-    a.download = `lessgravity-logs-${Date.now()}.csv`
-    a.click()
+    downloadBlob(blob, `lessgravity-logs-${Date.now()}.csv`)
   }
 
   async function handleClearLogs() {

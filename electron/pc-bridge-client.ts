@@ -1,7 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
+  accessSync,
   closeSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
   openSync,
@@ -13,7 +15,8 @@ import {
   writeFileSync,
 } from "node:fs"
 import os from "node:os"
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { StringDecoder } from "node:string_decoder"
 import WebSocket from "ws"
 import {
   applyFlexiblePcTextEdit,
@@ -291,6 +294,183 @@ function looksBinaryFile(absPath: string): boolean {
   }
 }
 
+const HARNESS_BINARIES: Record<string, string> = {
+  "claude-code": "claude",
+  codex: "codex",
+  opencode: "opencode",
+  "gemini-cli": "gemini",
+}
+
+const ALLOWED_HARNESS_COMMANDS = new Set<string>(Object.values(HARNESS_BINARIES))
+
+const BLOCKED_HARNESS_ENV_KEYS = new Set([
+  "PATH",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "DYLD_FRAMEWORK_PATH",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "IFS",
+  "__PROTO__",
+  "CONSTRUCTOR",
+  "PROTOTYPE",
+])
+
+function collectHarnessSearchDirs(): string[] {
+  const home = os.homedir()
+  const isWin = process.platform === "win32"
+  const rawExisting = (process.env.PATH || "")
+    .split(delimiter)
+    .map((p) => p.trim())
+    .filter(Boolean)
+
+  const extra: string[] = []
+  if (isWin) {
+    const appData = process.env.APPDATA || join(home, "AppData", "Roaming")
+    const localAppData = process.env.LOCALAPPDATA || join(home, "AppData", "Local")
+    extra.push(
+      join(appData, "npm"),
+      join(home, ".local", "bin"),
+      join(home, ".npm-global"),
+      join(home, ".npm-global", "bin"),
+      join(home, ".bun", "bin"),
+      join(home, ".opencode", "bin"),
+      join(localAppData, "pnpm")
+    )
+  } else {
+    extra.push(
+      "/opt/homebrew/bin",
+      "/opt/homebrew/sbin",
+      "/usr/local/bin",
+      join(home, ".local", "bin"),
+      join(home, ".npm-global", "bin"),
+      join(home, ".opencode", "bin"),
+      join(home, ".bun", "bin"),
+      join(home, ".volta", "bin"),
+      join(home, ".asdf", "shims"),
+      join(home, ".fnm", "current", "bin"),
+      join(home, ".yarn", "bin"),
+      join(home, "Library", "pnpm"),
+      join(home, ".local", "share", "pnpm")
+    )
+    const nvmVersionsDir = join(home, ".nvm", "versions", "node")
+    if (existsSync(nvmVersionsDir)) {
+      try {
+        const versions = readdirSync(nvmVersionsDir, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => d.name)
+          .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+        for (const ver of versions.slice(0, 6)) {
+          extra.push(join(nvmVersionsDir, ver, "bin"))
+        }
+      } catch {
+        // ignore unreadable nvm dir
+      }
+    }
+  }
+
+  const seen = new Set<string>()
+  const dirs: string[] = []
+  for (const dir of [...rawExisting, ...extra]) {
+    if (!dir) continue
+    const key = isWin ? dir.toLowerCase() : dir
+    if (seen.has(key)) continue
+    seen.add(key)
+    dirs.push(dir)
+  }
+  return dirs
+}
+
+function resolveHarnessBinary(command: string, searchDirs: string[]): string | null {
+  if (!ALLOWED_HARNESS_COMMANDS.has(command)) return null
+  const isWin = process.platform === "win32"
+  const candidates = isWin ? [`${command}.exe`, `${command}.cmd`, `${command}.bat`, command] : [command]
+  for (const dir of searchDirs) {
+    for (const name of candidates) {
+      const full = join(dir, name)
+      try {
+        const st = statSync(full)
+        if (!st.isFile()) continue
+        if (!isWin) {
+          accessSync(full, fsConstants.X_OK)
+        }
+        return full
+      } catch {
+        // continue searching
+      }
+    }
+  }
+  return null
+}
+
+async function probeHarnessVersion(
+  binaryPath: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs = 2500
+): Promise<{ installed: boolean; version: string | null; binaryPath: string | null }> {
+  return new Promise((resolveProbe) => {
+    let settled = false
+    let stdout = ""
+    let stderr = ""
+
+    let child: ChildProcess
+    try {
+      child = spawn(binaryPath, ["--version"], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env,
+        shell: false,
+      })
+    } catch {
+      resolveProbe({ installed: false, version: null, binaryPath: null })
+      return
+    }
+
+    const extractVersion = (): string | null => {
+      const firstLine = `${stdout}\n${stderr}`
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.length > 0)
+      return firstLine ? firstLine.slice(0, 120) : null
+    }
+
+    const finish = (res: { installed: boolean; version: string | null; binaryPath: string | null }) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolveProbe(res)
+    }
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL")
+      } catch {
+        // ignore
+      }
+      finish({ installed: true, version: extractVersion(), binaryPath })
+    }, timeoutMs)
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdout.length < 4096) stdout += chunk.toString("utf8")
+    })
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 4096) stderr += chunk.toString("utf8")
+    })
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT" || err.code === "EACCES") {
+        finish({ installed: false, version: null, binaryPath: null })
+      } else {
+        finish({ installed: true, version: extractVersion(), binaryPath })
+      }
+    })
+    child.on("close", () => {
+      finish({ installed: true, version: extractVersion(), binaryPath })
+    })
+  })
+}
+
 export interface PcBridgeState {
   enabled: boolean
   connected: boolean
@@ -323,6 +503,8 @@ export class PcBridgeClient {
   private lastError: string | null = null
   /** requestId -> kill handle of a currently running local command, so the engine can cancel it on Stop */
   private readonly runningCommands = new Map<string, { kill: (sig?: NodeJS.Signals) => void }>()
+  /** runId -> spawned local CLI harness process (claude, codex, opencode, gemini) */
+  private readonly activeHarnessProcesses = new Map<string, ChildProcess>()
   /** Persistent PC terminals opened via pc_terminal_* tools */
   private readonly terminals = new Map<
     string,
@@ -397,6 +579,7 @@ export class PcBridgeClient {
       clearInterval(this.pingTimer)
       this.pingTimer = null
     }
+    this.killAllHarnessProcesses()
     if (this.ws) {
       try {
         this.ws.close()
@@ -460,6 +643,7 @@ export class PcBridgeClient {
               "pc_terminal_write",
               "pc_terminal_close",
               "scan_local_apis",
+              "harness_exec",
             ],
           })
         )
@@ -478,11 +662,14 @@ export class PcBridgeClient {
       })
 
       ws.on("close", () => {
+        if (this.ws !== ws) return
+        this.ws = null
         this.connected = false
         if (this.pingTimer) {
           clearInterval(this.pingTimer)
           this.pingTimer = null
         }
+        this.killAllHarnessProcesses()
         this.emit()
         if (this.enabled && this.serverUrl && this.apiKey) {
           this.reconnectTimer = setTimeout(() => this.connect(), 5000)
@@ -504,9 +691,15 @@ export class PcBridgeClient {
       type: string
       requestId?: string
       reqId?: string
+      runId?: string
+      harnessId?: string
+      command?: string
       approvalId?: string
       toolName?: string
-      args?: Record<string, unknown>
+      args?: Record<string, unknown> | string[]
+      env?: Record<string, unknown>
+      cwd?: string
+      stdin?: string
       extraPorts?: number[]
       extraUrls?: string[]
       timeoutMs?: number
@@ -514,6 +707,42 @@ export class PcBridgeClient {
 
     if (msg.type === "cancel_tool" && msg.requestId) {
       this.cancelRunningTool(String(msg.requestId))
+      return
+    }
+
+    if (msg.type === "harness_check") {
+      const reqId = String(msg.requestId || msg.reqId || "")
+      if (!reqId) return
+      try {
+        const harnesses = await this.checkLocalHarnesses()
+        this.sendResult(reqId, true, { ok: true, harnesses })
+      } catch (err) {
+        this.sendResult(reqId, false, null, err instanceof Error ? err.message : String(err))
+      }
+      return
+    }
+
+    if (msg.type === "harness_run") {
+      this.startHarnessRun({
+        requestId: String(msg.requestId || msg.reqId || ""),
+        runId: String(msg.runId || msg.requestId || msg.reqId || "").trim(),
+        harnessId: typeof msg.harnessId === "string" ? msg.harnessId.trim() : "",
+        command: typeof msg.command === "string" ? msg.command.trim() : "",
+        args: Array.isArray(msg.args) ? msg.args.map((a) => String(a)) : [],
+        env: msg.env && typeof msg.env === "object" && !Array.isArray(msg.env) ? msg.env : {},
+        cwd: typeof msg.cwd === "string" ? msg.cwd.trim() : "",
+        stdin: typeof msg.stdin === "string" ? msg.stdin : undefined,
+      })
+      return
+    }
+
+    if (msg.type === "harness_cancel") {
+      const runId = String(msg.runId || msg.requestId || msg.reqId || "").trim()
+      const cancelled = runId ? this.killHarnessProcess(runId) : false
+      const reqId = String(msg.requestId || msg.reqId || "")
+      if (reqId) {
+        this.sendResult(reqId, true, { ok: true, runId, cancelled })
+      }
       return
     }
 
@@ -552,11 +781,260 @@ export class PcBridgeClient {
     }
 
     try {
-      const output = await this.executeApprovedTool(msg.toolName, msg.args || {}, msg.requestId)
+      const toolArgs =
+        msg.args && typeof msg.args === "object" && !Array.isArray(msg.args)
+          ? (msg.args as Record<string, unknown>)
+          : {}
+      const output = await this.executeApprovedTool(msg.toolName, toolArgs, msg.requestId)
       this.sendResult(msg.requestId, true, output)
     } catch (err) {
       this.sendResult(msg.requestId, false, null, err instanceof Error ? err.message : String(err))
     }
+  }
+
+  private sendWsJson(payload: Record<string, unknown>): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    try {
+      this.ws.send(JSON.stringify(payload))
+    } catch {
+      // ignore send errors on closing socket
+    }
+  }
+
+  private killChildProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+    try {
+      if (process.platform !== "win32" && typeof child.pid === "number") {
+        process.kill(-child.pid, signal)
+      } else {
+        child.kill(signal)
+      }
+    } catch {
+      try {
+        child.kill(signal)
+      } catch {
+        // already exited
+      }
+    }
+  }
+
+  private killHarnessProcess(runId: string): boolean {
+    const child = this.activeHarnessProcesses.get(runId)
+    if (!child) return false
+    this.activeHarnessProcesses.delete(runId)
+    this.killChildProcessTree(child, "SIGTERM")
+    let exited = false
+    const onExit = () => {
+      exited = true
+      clearTimeout(killTimer)
+    }
+    child.once("exit", onExit)
+    child.once("close", onExit)
+    const killTimer = setTimeout(() => {
+      if (!exited) {
+        this.killChildProcessTree(child, "SIGKILL")
+      }
+    }, 2000)
+    killTimer.unref?.()
+    return true
+  }
+
+  private killAllHarnessProcesses(): void {
+    for (const runId of Array.from(this.activeHarnessProcesses.keys())) {
+      this.killHarnessProcess(runId)
+    }
+  }
+
+  private async checkLocalHarnesses(): Promise<
+    Record<string, { installed: boolean; version: string | null; binaryPath: string | null }>
+  > {
+    const searchDirs = collectHarnessSearchDirs()
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: searchDirs.join(delimiter) }
+    const entries = await Promise.all(
+      Object.entries(HARNESS_BINARIES).map(async ([harnessId, binName]) => {
+        const binaryPath = resolveHarnessBinary(binName, searchDirs)
+        if (!binaryPath) {
+          return [harnessId, { installed: false, version: null, binaryPath: null }] as const
+        }
+        const probed = await probeHarnessVersion(binaryPath, env, 2500)
+        return [harnessId, probed] as const
+      })
+    )
+    return Object.fromEntries(entries)
+  }
+
+  private startHarnessRun(params: {
+    requestId: string
+    runId: string
+    harnessId: string
+    command: string
+    args: string[]
+    env: Record<string, unknown>
+    cwd: string
+    stdin?: string
+  }): void {
+    const { requestId, runId, harnessId, command, args, env: rawEnv, cwd: rawCwd, stdin } = params
+
+    const failEarly = (exitCode: number, error: string) => {
+      if (runId) {
+        this.sendWsJson({ type: "harness_done", runId, exitCode, error })
+      }
+      if (requestId) {
+        this.sendResult(requestId, false, { ok: false, runId, exitCode, error }, error)
+      }
+    }
+
+    if (!runId) {
+      failEarly(1, "Rejected: missing runId for harness_run")
+      return
+    }
+    // Security invariant: strictly allow ONLY known CLI harness binaries, never arbitrary commands
+    if (!ALLOWED_HARNESS_COMMANDS.has(command)) {
+      failEarly(1, `Rejected: unsupported harness command '${command}'`)
+      return
+    }
+    if (harnessId && HARNESS_BINARIES[harnessId] && HARNESS_BINARIES[harnessId] !== command) {
+      failEarly(1, `Rejected: command '${command}' does not match harness '${harnessId}'`)
+      return
+    }
+
+    const searchDirs = collectHarnessSearchDirs()
+    const binaryPath = resolveHarnessBinary(command, searchDirs)
+    if (!binaryPath) {
+      failEarly(127, `Harness binary '${command}' was not found on this PC`)
+      return
+    }
+
+    let resolvedCwd = os.homedir()
+    if (rawCwd) {
+      const candidate = resolve(rawCwd.replace(/^~(?=$|[\\/])/, os.homedir()))
+      try {
+        if (existsSync(candidate) && statSync(candidate).isDirectory()) {
+          resolvedCwd = candidate
+        }
+      } catch {
+        // fall back to os.homedir()
+      }
+    }
+
+    const mergedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: searchDirs.join(delimiter),
+    }
+    for (const [k, v] of Object.entries(rawEnv)) {
+      if (!k || BLOCKED_HARNESS_ENV_KEYS.has(k.toUpperCase())) continue
+      if (typeof v === "string") {
+        mergedEnv[k] = v
+      } else if (v === null) {
+        delete mergedEnv[k]
+      }
+    }
+
+    if (this.activeHarnessProcesses.has(runId)) {
+      this.killHarnessProcess(runId)
+    }
+
+    const isWin = process.platform === "win32"
+    const hasStdin = typeof stdin === "string"
+    let child: ChildProcess
+    try {
+      child = spawn(binaryPath, args, {
+        cwd: resolvedCwd,
+        env: mergedEnv,
+        shell: false,
+        detached: !isWin,
+        stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"],
+      })
+    } catch (err) {
+      failEarly(1, err instanceof Error ? err.message : String(err))
+      return
+    }
+
+    this.activeHarnessProcesses.set(runId, child)
+
+    if (hasStdin && child.stdin) {
+      try {
+        child.stdin.end(stdin)
+      } catch {
+        // ignore broken pipe on fast exit
+      }
+    }
+
+    const MAX_LINE_BUFFER_CHARS = 512 * 1024
+    const makeLineStreamer = (stream: "stdout" | "stderr") => {
+      const decoder = new StringDecoder("utf8")
+      let buffer = ""
+      const emitLine = (rawLine: string) => {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
+        this.sendWsJson({
+          type: "harness_stream",
+          runId,
+          stream,
+          line,
+        })
+      }
+      return {
+        push(chunk: Buffer) {
+          buffer += decoder.write(chunk)
+          let nlIdx = buffer.indexOf("\n")
+          while (nlIdx !== -1) {
+            emitLine(buffer.slice(0, nlIdx))
+            buffer = buffer.slice(nlIdx + 1)
+            nlIdx = buffer.indexOf("\n")
+          }
+          if (buffer.length >= MAX_LINE_BUFFER_CHARS) {
+            emitLine(buffer)
+            buffer = ""
+          }
+        },
+        flush() {
+          buffer += decoder.end()
+          if (buffer.length > 0) {
+            emitLine(buffer)
+            buffer = ""
+          }
+        },
+      }
+    }
+
+    const stdoutStreamer = makeLineStreamer("stdout")
+    const stderrStreamer = makeLineStreamer("stderr")
+
+    child.stdout?.on("data", (chunk: Buffer) => stdoutStreamer.push(chunk))
+    child.stderr?.on("data", (chunk: Buffer) => stderrStreamer.push(chunk))
+
+    let finished = false
+    const finish = (exitCode: number, error?: string, spawnFailed = false) => {
+      if (finished) return
+      finished = true
+      if (this.activeHarnessProcesses.get(runId) === child) {
+        this.activeHarnessProcesses.delete(runId)
+      }
+      stdoutStreamer.flush()
+      stderrStreamer.flush()
+      this.sendWsJson({
+        type: "harness_done",
+        runId,
+        exitCode,
+        ...(error ? { error } : {}),
+      })
+      if (requestId) {
+        if (spawnFailed) {
+          this.sendResult(requestId, false, { ok: false, runId, exitCode, error }, error)
+        } else {
+          this.sendResult(requestId, true, { ok: true, runId, exitCode, ...(error ? { error } : {}) })
+        }
+      }
+    }
+
+    child.on("error", (err) => {
+      finish(1, err.message, true)
+    })
+
+    child.on("close", (code, signal) => {
+      const exitCode = typeof code === "number" ? code : signal ? 130 : 1
+      const errMsg = signal ? `Process terminated by signal ${signal}` : undefined
+      finish(exitCode, errMsg, false)
+    })
   }
 
   /** Kills a locally running command (called when the user presses "Остановить" in the app). */
@@ -1631,7 +2109,12 @@ export class PcBridgeClient {
     }
   }
 
+  stop(): void {
+    this.shutdown()
+  }
+
   shutdown(): void {
+    this.killAllHarnessProcesses()
     for (const t of this.terminals.values()) {
       try {
         if (process.platform !== "win32" && typeof t.child?.pid === "number") {

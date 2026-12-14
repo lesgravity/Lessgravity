@@ -11,9 +11,7 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   dockerControl: (action: "start" | "stop" | "restart") =>
     ipcRenderer.invoke("docker:control", action),
   dockerLogs: (tail?: number) => ipcRenderer.invoke("docker:logs", tail),
-  dockerDeployLogs: () => ipcRenderer.invoke("docker:deploy-logs"),
   dockerUpdateVersion: (targetTag?: string) => ipcRenderer.invoke("docker:update-version", targetTag),
-  dockerCleanupOld: () => ipcRenderer.invoke("docker:cleanup-old"),
   dockerGetUpdateProgress: () => ipcRenderer.invoke("docker:get-update-progress"),
   localApiScan: (
     opts?:
@@ -44,10 +42,7 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
     ipcRenderer.invoke("sandbox:prepare-drag", payload),
   sandboxStartNativeDrag: (payload: { cacheKey: string }): boolean =>
     Boolean(ipcRenderer.sendSync("sandbox:start-drag", payload)),
-  pluginsScanClaudeLocal: () => ipcRenderer.invoke("plugins:scan-claude-local"),
   pluginsReadFolder: (folderPath: string) => ipcRenderer.invoke("plugins:read-folder", folderPath),
-  pluginsReadLocalStore: () => ipcRenderer.invoke("plugins:read-local-store"),
-  pluginsWriteLocalStore: (plugins: unknown[]) => ipcRenderer.invoke("plugins:write-local-store", plugins),
   pluginsDesktopAssetsStatus: (pluginId: string) =>
     ipcRenderer.invoke("plugins:desktop-assets-status", pluginId),
   pluginsDesktopInstallAssets: (pluginId: string, assets: unknown[]) =>
@@ -58,7 +53,6 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
     ipcRenderer.invoke("plugins:desktop-open-assets-dir", pluginId),
   updaterGetConfig: () => ipcRenderer.invoke("updater:get-config"),
   updaterSetConfig: (patch: Record<string, unknown>) => ipcRenderer.invoke("updater:set-config", patch),
-  updaterListReleases: () => ipcRenderer.invoke("updater:list-releases"),
   updaterDownloadClient: (targetVersion?: string) => ipcRenderer.invoke("updater:download-client", targetVersion),
   updaterGetProgress: () => ipcRenderer.invoke("updater:get-progress"),
   updaterCancel: () => ipcRenderer.invoke("updater:cancel"),

@@ -21,8 +21,8 @@ import {
   X,
 } from "lucide-react"
 import { formatTokens, formatUsd, useDisplayCurrency, type EngineApiClient } from "../api"
-import { getActiveLocalPluginsForAgent } from "../local-plugins"
 import { toast } from "../toast"
+import { downloadBlob } from "../utils/format"
 import {
   copyImageFromSrc,
   copyText,
@@ -56,6 +56,7 @@ import {
   exportSessionToMarkdown,
   formatAttachmentSize,
   MAX_CHAT_ATTACHMENTS,
+  normalizeClientHarnessId,
   readFilesAsAttachments,
   resolveEffectiveEffort,
   SAMPLE_PROMPTS,
@@ -71,6 +72,9 @@ import type {
   AgentSession,
   ChatAttachment,
   EffortLevel,
+  HarnessExecutionTarget,
+  HarnessId,
+  HarnessRecord,
   PcApproval,
   PcBridgeState,
   PcPermissionMode,
@@ -87,6 +91,7 @@ interface WorkspaceViewProps {
   serverPcOnline: boolean
   onTogglePcBridge: (enabled: boolean) => void
   onGoToAccounts?: () => void
+  onGoToPlugins?: () => void
 }
 
 export function WorkspaceView({
@@ -95,6 +100,7 @@ export function WorkspaceView({
   serverPcOnline,
   onTogglePcBridge,
   onGoToAccounts,
+  onGoToPlugins,
 }: WorkspaceViewProps) {
   useDisplayCurrency()
   const [projects, setProjects] = useState<AgentProject[]>([])
@@ -126,6 +132,9 @@ export function WorkspaceView({
   const stopWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [models, setModels] = useState<UnifiedModel[]>([])
   const [selectedModel, setSelectedModel] = useState("auto")
+  const [harnesses, setHarnesses] = useState<HarnessRecord[]>([])
+  const [selectedHarness, setSelectedHarness] = useState<HarnessId>("vanilla")
+  const [selectedHarnessTarget, setSelectedHarnessTarget] = useState<HarnessExecutionTarget>("sandbox")
   const [selectedEffort, setSelectedEffort] = useState<EffortLevel>(() => {
     const saved = localStorage.getItem("lg:reasoningEffort") as EffortLevel | null
     return saved && saved in EFFORT_META ? saved : "medium"
@@ -288,18 +297,24 @@ export function WorkspaceView({
   )
 
   async function loadSessionsAndModels() {
-    const [sessRes, modelsRes, appRes] = await Promise.all([
+    const [sessRes, modelsRes, appRes, harnessesRes] = await Promise.all([
       client.get<{ sessions: AgentSession[]; projects?: AgentProject[] }>("/api/sessions"),
       client.get<{ data: UnifiedModel[] }>("/v1/models"),
       client.get<{ approvals: PcApproval[] }>("/api/pc-approvals?status=pending"),
+      client.get<{ harnesses: HarnessRecord[] }>("/api/harnesses").catch(() => ({ harnesses: [] })),
     ])
     setSessions(sessRes.sessions)
     if (Array.isArray(sessRes.projects)) setProjects(sessRes.projects)
     setModels(modelsRes.data || [])
     setApprovals(appRes.approvals || [])
+    if (Array.isArray(harnessesRes.harnesses)) setHarnesses(harnessesRes.harnesses)
     if (!activeSessionId && sessRes.sessions.length > 0) {
       setActiveSessionId(sessRes.sessions[0].id)
       setSelectedModel(sessRes.sessions[0].model || "auto")
+      setSelectedHarness(normalizeClientHarnessId(sessRes.sessions[0].runtime))
+      setSelectedHarnessTarget(
+        sessRes.sessions[0].metadata?.harnessTarget === "pc" ? "pc" : "sandbox"
+      )
     }
   }
 
@@ -340,6 +355,8 @@ export function WorkspaceView({
       setLiveStage(null)
     }
     setSelectedModel(detail.session.model || "auto")
+    setSelectedHarness(normalizeClientHarnessId(detail.session.runtime))
+    setSelectedHarnessTarget(detail.session.metadata?.harnessTarget === "pc" ? "pc" : "sandbox")
     if (detail.session.metadata?.permissionMode) {
       setPermissionMode(detail.session.metadata.permissionMode)
     }
@@ -554,6 +571,13 @@ export function WorkspaceView({
         }
       } else if (event.type === "account.updated" || event.type === "routes.updated") {
         scheduleSessionsRefresh(350)
+      } else if (event.type === "harnesses.updated" || event.type === "pc_bridge.status") {
+        client
+          .get<{ harnesses: HarnessRecord[] }>("/api/harnesses")
+          .then((r) => {
+            if (Array.isArray(r.harnesses)) setHarnesses(r.harnesses)
+          })
+          .catch(() => {})
       } else if (event.type === "pc_approval.requested" || event.type === "pc_approval.resolved") {
         client
           .get<{ approvals: PcApproval[] }>("/api/pc-approvals?status=pending")
@@ -767,6 +791,8 @@ export function WorkspaceView({
       if (!sid) {
         const created = await client.post<{ session: AgentSession }>("/api/sessions", {
           model: selectedModel,
+          runtime: selectedHarness,
+          harnessTarget: selectedHarnessTarget,
         })
         sid = created.session.id
         setSessions((prev) => [created.session, ...prev])
@@ -779,7 +805,6 @@ export function WorkspaceView({
       setHistoryCursor(-1)
       isNearBottomRef.current = true
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
-      const localClientPlugins = await getActiveLocalPluginsForAgent().catch(() => [])
       const res = await client.post<{
         queued?: boolean
         queue?: QueuedSessionMessage[]
@@ -789,7 +814,6 @@ export function WorkspaceView({
         model: selectedModel,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
-        ...(localClientPlugins.length > 0 ? { clientPlugins: localClientPlugins } : {}),
       })
       if (res?.queued) {
         if (Array.isArray(res.queue)) setQueuedMessages(res.queue)
@@ -1011,12 +1035,10 @@ export function WorkspaceView({
     try {
       isNearBottomRef.current = true
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
-      const localClientPlugins = await getActiveLocalPluginsForAgent().catch(() => [])
       await client.post(`/api/sessions/${activeSessionId}/continue`, {
         model: selectedModel,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
-        ...(localClientPlugins.length > 0 ? { clientPlugins: localClientPlugins } : {}),
       })
       await loadSessionDetails(activeSessionId)
     } catch (err) {
@@ -1173,14 +1195,7 @@ export function WorkspaceView({
       const { blob } = await client.getBlob(
         `/api/sessions/${activeSessionId}/files/raw?path=${encodeURIComponent(path)}&download=1`
       )
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement("a")
-      a.href = url
-      a.download = path.split("/").pop() || "file"
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      downloadBlob(blob, path.split("/").pop() || "file")
     } catch (err) {
       toast.error(err, `Не удалось скачать ${path}`)
     }
@@ -1370,6 +1385,29 @@ export function WorkspaceView({
     localStorage.setItem("lg:reasoningEffort", eff)
     if (activeSessionId) {
       client.patch(`/api/sessions/${activeSessionId}`, { reasoningEffort: eff }).catch(() => {})
+    }
+  }
+
+  function handleSelectHarness(harnessId: HarnessId) {
+    setSelectedHarness(harnessId)
+    if (activeSessionId) {
+      client
+        .patch(`/api/sessions/${activeSessionId}`, {
+          runtime: harnessId,
+          harnessTarget: selectedHarnessTarget,
+        })
+        .catch(() => {})
+    }
+  }
+
+  function handleSelectHarnessTarget(target: HarnessExecutionTarget) {
+    setSelectedHarnessTarget(target)
+    if (activeSessionId) {
+      client
+        .patch(`/api/sessions/${activeSessionId}`, {
+          harnessTarget: target,
+        })
+        .catch(() => {})
     }
   }
 
@@ -2033,6 +2071,9 @@ export function WorkspaceView({
           models={models}
           selectedModel={selectedModel}
           selectedEffort={selectedEffort}
+          harnesses={harnesses}
+          selectedHarness={selectedHarness}
+          selectedHarnessTarget={selectedHarnessTarget}
           permissionMode={permissionMode}
           effectivePcOnline={effectivePcOnline}
           pcBridgeState={pcBridgeState}
@@ -2055,6 +2096,9 @@ export function WorkspaceView({
           }}
           onSelectModel={handleSelectModel}
           onSelectEffort={handleSelectEffort}
+          onSelectHarness={handleSelectHarness}
+          onSelectHarnessTarget={handleSelectHarnessTarget}
+          onOpenPluginsTab={onGoToPlugins}
           onSelectPermissionMode={handleSelectPermissionMode}
           onTogglePcBridge={onTogglePcBridge}
           onEnhancePrompt={() => {

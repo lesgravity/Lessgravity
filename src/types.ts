@@ -51,17 +51,11 @@ export interface DesktopBridgeApi {
   }>
   dockerControl: (action: "start" | "stop" | "restart") => Promise<{ ok: boolean; output: string }>
   dockerLogs: (tail?: number) => Promise<string>
-  dockerDeployLogs: () => Promise<string[]>
   dockerUpdateVersion: (targetTag?: string) => Promise<{
     ok: boolean
     image: string
     logs: string
     error?: string
-  }>
-  dockerCleanupOld?: () => Promise<{
-    ok: boolean
-    removedContainers: string[]
-    removedImages: string[]
   }>
   dockerGetUpdateProgress?: () => Promise<DockerUpdateProgress>
   localApiScan?: (
@@ -117,10 +111,7 @@ export interface DesktopBridgeApi {
     fileName: string
   }) => Promise<{ ok: boolean; localPath?: string }>
   sandboxStartNativeDrag?: (payload: { cacheKey: string }) => boolean
-  pluginsScanClaudeLocal: () => Promise<ScannedLocalPluginBundle[]>
   pluginsReadFolder: (folderPath: string) => Promise<Record<string, string>>
-  pluginsReadLocalStore: () => Promise<InstalledPlugin[]>
-  pluginsWriteLocalStore: (plugins: InstalledPlugin[]) => Promise<boolean>
   pluginsDesktopAssetsStatus?: (pluginId: string) => Promise<DesktopPluginAssetsStatus>
   pluginsDesktopInstallAssets?: (
     pluginId: string,
@@ -130,7 +121,6 @@ export interface DesktopBridgeApi {
   pluginsDesktopOpenAssetsDir?: (pluginId: string) => Promise<boolean>
   updaterGetConfig: () => Promise<ClientUpdaterConfig>
   updaterSetConfig: (patch: Partial<ClientUpdaterConfig>) => Promise<ClientUpdaterConfig>
-  updaterListReleases: () => Promise<DesktopReleaseInfo[]>
   updaterDownloadClient: (targetVersion?: string) => Promise<ClientUpdateResult>
   updaterGetProgress?: () => Promise<ClientUpdateProgress>
   updaterCancel?: () => Promise<boolean>
@@ -631,13 +621,77 @@ export interface AgentProject {
   updatedAt: string
 }
 
+export type HarnessId = "vanilla" | "claude-code" | "codex" | "opencode" | "gemini-cli"
+export type ExternalHarnessId = Exclude<HarnessId, "vanilla">
+export type HarnessExecutionTarget = "sandbox" | "pc"
+export type HarnessProtocol = "native" | "anthropic" | "openai-responses" | "openai-chat" | "gemini"
+export type HarnessInstallStatus = "not_installed" | "installing" | "installed" | "updating" | "error"
+
+export interface HarnessNativePlugin {
+  id: string
+  harnessId: ExternalHarnessId
+  slug: string
+  name: string
+  version: string
+  description: string
+  author: string
+  iconUrl: string | null
+  sourceUrl: string
+  enabled: boolean
+  installPath: string
+  installedCommitSha?: string | null
+  latestVersion?: string | null
+  updateAvailable?: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HarnessRecord {
+  id: HarnessId
+  name: string
+  shortName: string
+  description: string
+  iconUrl: string | null
+  githubRepo: string
+  npmPackage: string
+  protocol: HarnessProtocol
+  builtin: boolean
+  installed: boolean
+  installStatus: HarnessInstallStatus
+  installError?: string | null
+  installedVersion?: string | null
+  latestVersion?: string | null
+  updateAvailable: boolean
+  binaryPath?: string | null
+  installProgress?: number | null
+  pcAvailable?: boolean
+  pcVersion?: string | null
+  plugins: HarnessNativePlugin[]
+}
+
+export interface GitHubRepoSearchItem {
+  fullName: string
+  name: string
+  owner: string
+  author?: string
+  description: string
+  iconUrl?: string | null
+  stars: number
+  forks?: number
+  updatedAt: string
+  topics: string[]
+  htmlUrl?: string
+  url: string
+  defaultBranch?: string
+}
+
 export interface AgentSession {
   id: string
   userId: string
   projectId: string | null
   title: string
   model: string
-  runtime: "native"
+  runtime: HarnessId | "native"
   systemPrompt: string
   sandboxPath: string
   status: "idle" | "running" | "awaiting_pc_approval" | "awaiting_user_input" | "paused" | "error" | "archived"
@@ -645,6 +699,8 @@ export interface AgentSession {
   metadata?: {
     permissionMode?: PcPermissionMode
     reasoningEffort?: EffortLevel
+    harnessTarget?: HarnessExecutionTarget
+    harnessSessionId?: string | null
     workingDir?: string
     plan?: SessionPlan | null
     queuedMessages?: QueuedSessionMessage[]
@@ -948,8 +1004,6 @@ export interface PluginUpdateMeta {
 
 export interface InstalledPlugin {
   id: string
-  /** Legacy client-local storage marker ("local") vs server-stored ("server"). */
-  installScope?: "server" | "local"
   /** Canonical ownership scope: "user" ("Для себя", 24/7 on server) or "global" ("Для всех", server-wide). */
   scope?: PluginInstallScope
   ownerUserId: string | null
@@ -959,8 +1013,9 @@ export interface InstalledPlugin {
   version: string
   description: string
   author: string
-  format: "lessgravity" | "claude-code"
-  source: "builtin" | "local" | "claude-local" | "github" | "custom"
+  iconUrl?: string | null
+  format: "lessgravity"
+  source: "builtin" | "local" | "github" | "custom"
   sourceUrl: string
   enabled: boolean
   runtime?: PluginRuntimeTarget
@@ -985,16 +1040,6 @@ export interface InstalledPlugin {
   canDelete?: boolean
   createdAt: string
   updatedAt: string
-}
-
-export interface ScannedLocalPluginBundle {
-  slug: string
-  name: string
-  source: "claude-local" | "local"
-  format: "claude-code" | "lessgravity"
-  path: string
-  files: Record<string, string>
-  skillCount: number
 }
 
 export interface DiscoveredExternalSession {

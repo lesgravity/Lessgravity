@@ -105,16 +105,6 @@ export interface DiscoveredAiAppSummary {
   sessions: DiscoveredExternalSession[]
 }
 
-export interface ScannedLocalPluginBundle {
-  slug: string
-  name: string
-  source: "claude-local" | "local"
-  format: "claude-code" | "lessgravity"
-  path: string
-  files: Record<string, string>
-  skillCount: number
-}
-
 const APP_LABELS: Record<ExternalAiAppId, string> = {
   claude_code: "Claude Code",
   codex: "OpenAI Codex CLI",
@@ -1684,13 +1674,15 @@ export function readExternalSessionsForImport(
 }
 
 // ============================================================================
-// Local Claude Code / Lessgravity Plugin Folder Reader & Scanner
+// Native Lessgravity Plugin Folder Reader
 // ============================================================================
 
 export function readPluginDirectoryFiles(dirPath: string): Record<string, string> {
   const files: Record<string, string> = {}
   const root = resolve(dirPath)
   if (!existsSync(root)) return files
+
+  const MAX_PLUGIN_FILE_BYTES = 256 * 1024
 
   const walk = (cur: string, depth: number) => {
     if (depth > 4 || Object.keys(files).length >= 80) return
@@ -1707,21 +1699,30 @@ export function readPluginDirectoryFiles(dirPath: string): Record<string, string
       if (e.isDirectory()) {
         walk(full, depth + 1)
       } else if (e.isFile()) {
+        if (/^(?:icon|logo)\.png$/i.test(rel)) {
+          try {
+            const st = statSync(full)
+            if (st.isFile() && st.size <= MAX_PLUGIN_FILE_BYTES) {
+              files[rel] = `data:image/png;base64,${readFileSync(full).toString("base64")}`
+            }
+          } catch {
+            // ignore unreadable icon
+          }
+          continue
+        }
         if (
           rel === "lessgravity-plugin.json" ||
-          rel === ".claude-plugin/plugin.json" ||
-          rel === "plugin.json" ||
           rel === "package.json" ||
           rel === ".mcp.json" ||
           rel === "hooks/hooks.json" ||
-          rel === "CLAUDE.md" ||
           rel === "AGENTS.md" ||
           /^readme\.md$/i.test(rel) ||
+          /^(?:icon|logo)\.svg$/i.test(rel) ||
           /(^|\/)SKILL\.md$/i.test(rel) ||
           /^(?:commands|agents|rules)\/[^/]+\.md$/i.test(rel) ||
-          /^(?:server|desktop|scripts|src|lib)\/(?:[^/]+\/){0,3}[^/]+\.(?:mjs|cjs|js|json|sh)$/i.test(rel)
+          /^(?:server|desktop|scripts|src|lib)\/(?:[^/]+\/){0,3}[^/]+\.(?:mjs|cjs|js|ts|json|sh|md)$/i.test(rel)
         ) {
-          const text = safeReadText(full, 256 * 1024)
+          const text = safeReadText(full, MAX_PLUGIN_FILE_BYTES)
           if (text !== null) files[rel] = text
         }
       }
@@ -1729,69 +1730,4 @@ export function readPluginDirectoryFiles(dirPath: string): Record<string, string
   }
   walk(root, 0)
   return files
-}
-
-export function scanLocalClaudePlugins(): ScannedLocalPluginBundle[] {
-  const claudeRoot = join(os.homedir(), ".claude")
-  if (!existsSync(claudeRoot)) return []
-  const found: ScannedLocalPluginBundle[] = []
-
-  // 1. Installed Claude Code plugins in ~/.claude/plugins/*
-  const pluginsDir = join(claudeRoot, "plugins")
-  if (existsSync(pluginsDir)) {
-    try {
-      for (const entry of readdirSync(pluginsDir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name === "cache") continue
-        const full = join(pluginsDir, entry.name)
-        const files = readPluginDirectoryFiles(full)
-        if (Object.keys(files).length === 0) continue
-        const skillCount = Object.keys(files).filter((k) => /(^|\/)SKILL\.md$/i.test(k) || k.startsWith("commands/")).length
-        found.push({
-          slug: entry.name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-"),
-          name: entry.name,
-          source: "claude-local",
-          format: files["lessgravity-plugin.json"] ? "lessgravity" : "claude-code",
-          path: full,
-          files,
-          skillCount,
-        })
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  // 2. Standalone personal Claude skills & commands (~/.claude/skills, ~/.claude/commands, ~/.claude/CLAUDE.md)
-  const personalFiles: Record<string, string> = {}
-  const skillsDir = join(claudeRoot, "skills")
-  if (existsSync(skillsDir)) {
-    for (const [rel, content] of Object.entries(readPluginDirectoryFiles(skillsDir))) {
-      personalFiles[`skills/${rel}`] = content
-    }
-  }
-  const cmdsDir = join(claudeRoot, "commands")
-  if (existsSync(cmdsDir)) {
-    for (const [rel, content] of Object.entries(readPluginDirectoryFiles(cmdsDir))) {
-      personalFiles[`commands/${rel}`] = content
-    }
-  }
-  const claudeMd = safeReadText(join(claudeRoot, "CLAUDE.md"), 128 * 1024)
-  if (claudeMd) personalFiles["CLAUDE.md"] = claudeMd
-
-  if (Object.keys(personalFiles).length > 0) {
-    const skillCount = Object.keys(personalFiles).filter(
-      (k) => /(^|\/)SKILL\.md$/i.test(k) || k.startsWith("commands/")
-    ).length
-    found.unshift({
-      slug: "claude-personal-skills",
-      name: "Claude Code Personal Skills",
-      source: "claude-local",
-      format: "claude-code",
-      path: claudeRoot,
-      files: personalFiles,
-      skillCount,
-    })
-  }
-
-  return found
 }

@@ -25,6 +25,7 @@ import {
   Wallet,
   Zap,
 } from "lucide-react"
+import { formatLatencyMs as formatLatency } from "../utils/format"
 import {
   formatAmountInDisplayCurrency,
   formatConvertedUsd,
@@ -125,11 +126,6 @@ const CURRENCIES: Array<{ code: DisplayCurrency; label: string }> = [
   { code: "CNY", label: "¥ CNY" },
   { code: "EUR", label: "€ EUR" },
 ]
-
-function formatLatency(ms: number): string {
-  if (!ms || ms <= 0) return "—"
-  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} с` : `${Math.round(ms)} мс`
-}
 
 function StatCard({
   icon,

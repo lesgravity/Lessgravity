@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react"
 import {
   AlertTriangle,
   ArrowUpCircle,
-  Bell,
   Bot,
   Check,
   CheckCircle2,
@@ -31,6 +30,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Trash2,
   User,
   X,
 } from "lucide-react"
@@ -40,13 +40,6 @@ import {
   type EngineApiClient,
 } from "../api"
 import { detectSystemLanguage, useI18n, type AppLanguageSetting } from "../i18n"
-import {
-  listLocalPlugins,
-  migrateLegacyLocalPluginsToServer,
-  resolvePluginDisplayDescription,
-  subscribeLocalPlugins,
-  updateLocalPlugin,
-} from "../local-plugins"
 import { APP_THEMES, useAppTheme, type AppThemeId } from "../theme"
 import { toast } from "../toast"
 import type {
@@ -318,27 +311,11 @@ export function SettingsModal({
           desktopNotifications: true,
         })
       }
-      let srvPlugins = plgRes?.plugins || []
-      if (isElectron && plgRes) {
-        const existingSlugs = new Set(srvPlugins.map((p) => p.slug.toLowerCase()))
-        const migrated = await migrateLegacyLocalPluginsToServer(
-          (body) => client.post("/api/plugins", body),
-          existingSlugs
-        )
-        if (migrated > 0 && !cancelled) {
-          const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
-          if (refreshed?.plugins) srvPlugins = refreshed.plugins
-        }
-      }
-      const remainingLocal = isElectron ? await listLocalPlugins().catch(() => [] as InstalledPlugin[]) : []
-      const combinedPlugins: InstalledPlugin[] = [
-        ...srvPlugins.map((p) => ({ ...p, installScope: "server" as const })),
-        ...remainingLocal.map((p) => ({ ...p, installScope: "local" as const })),
-      ]
-      setPlugins(combinedPlugins)
+      const srvPlugins = plgRes?.plugins || []
+      setPlugins(srvPlugins)
       const drafts: Record<string, Record<string, unknown>> = {}
-      for (const p of combinedPlugins) {
-        const isEditableByUser = p.installScope === "local" || p.canEdit !== false
+      for (const p of srvPlugins) {
+        const isEditableByUser = p.canEdit !== false
         drafts[p.id] = isEditableByUser
           ? { ...(p.settingsValues || {}) }
           : { ...(p.settingsValues || {}), ...(p.userSettingsValues || {}) }
@@ -351,12 +328,8 @@ export function SettingsModal({
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
-    const unsubLocal = subscribeLocalPlugins(() => {
-      loadAll().catch(() => {})
-    })
     return () => {
       cancelled = true
-      unsubLocal()
     }
   }, [open, client])
 
@@ -494,10 +467,7 @@ export function SettingsModal({
       await client.patch("/api/user/preferences", { pluginAutoUpdate: next })
       const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
       if (refreshed?.plugins) {
-        setPlugins((prev) => [
-          ...refreshed.plugins.map((p) => ({ ...p, installScope: "server" as const })),
-          ...prev.filter((p) => p.installScope === "local"),
-        ])
+        setPlugins(refreshed.plugins)
       }
       toast.success(
         next
@@ -519,10 +489,7 @@ export function SettingsModal({
       if (res.settings) setServerSettings(res.settings)
       const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
       if (refreshed?.plugins) {
-        setPlugins((prev) => [
-          ...refreshed.plugins.map((p) => ({ ...p, installScope: "server" as const })),
-          ...prev.filter((p) => p.installScope === "local"),
-        ])
+        setPlugins(refreshed.plugins)
       }
       toast.success(
         next
@@ -541,10 +508,7 @@ export function SettingsModal({
       const res = await client.post<{ checked: number; updatesAvailable: number }>("/api/plugins/check-updates")
       const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
       if (refreshed?.plugins) {
-        setPlugins((prev) => [
-          ...refreshed.plugins.map((p) => ({ ...p, installScope: "server" as const })),
-          ...prev.filter((p) => p.installScope === "local"),
-        ])
+        setPlugins(refreshed.plugins)
       }
       toast.success(
         res.updatesAvailable > 0
@@ -560,7 +524,7 @@ export function SettingsModal({
   }
 
   async function handleToggleSinglePluginAutoUpdate(plugin: InstalledPlugin, next: boolean) {
-    if (plugin.installScope === "local" || plugin.canEdit === false) return
+    if (plugin.canEdit === false) return
     try {
       const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
         autoUpdate: next,
@@ -577,7 +541,6 @@ export function SettingsModal({
                   (p.scope === "global"
                     ? serverSettings?.serverPluginAutoUpdate !== false
                     : userAgentPrefs?.pluginAutoUpdate !== false),
-                installScope: "server" as const,
                 canEdit: plugin.canEdit,
                 canDelete: plugin.canDelete,
               }
@@ -635,7 +598,6 @@ export function SettingsModal({
           p.id === plugin.id
             ? {
                 ...res.plugin,
-                installScope: "server" as const,
                 canEdit: plugin.canEdit,
                 canDelete: plugin.canDelete,
               }
@@ -781,14 +743,7 @@ export function SettingsModal({
   async function savePluginSettings(plugin: InstalledPlugin) {
     setSavingPluginId(plugin.id)
     try {
-      if (plugin.installScope === "local") {
-        const updated = await updateLocalPlugin(plugin.id, {
-          settingsValues: pluginDrafts[plugin.id] || {},
-        })
-        if (updated) {
-          setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? updated : p)))
-        }
-      } else if (plugin.canEdit !== false) {
+      if (plugin.canEdit !== false) {
         const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
           settingsValues: pluginDrafts[plugin.id] || {},
         })
@@ -797,7 +752,6 @@ export function SettingsModal({
             p.id === plugin.id
               ? {
                   ...res.plugin,
-                  installScope: "server" as const,
                   canEdit: plugin.canEdit,
                   canDelete: plugin.canDelete,
                 }
@@ -841,12 +795,7 @@ export function SettingsModal({
 
   async function togglePluginFromSettings(plugin: InstalledPlugin) {
     try {
-      if (plugin.installScope === "local") {
-        const updated = await updateLocalPlugin(plugin.id, { enabled: !plugin.enabled })
-        if (updated) {
-          setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? updated : p)))
-        }
-      } else if (plugin.canEdit !== false) {
+      if (plugin.canEdit !== false) {
         const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
           enabled: !plugin.enabled,
         })
@@ -855,7 +804,6 @@ export function SettingsModal({
             p.id === plugin.id
               ? {
                   ...res.plugin,
-                  installScope: "server" as const,
                   canEdit: plugin.canEdit,
                   canDelete: plugin.canDelete,
                 }
@@ -975,7 +923,7 @@ export function SettingsModal({
     const pid = section.slice("plugin:".length)
     const found = plugins.find((p) => p.id === pid)
     if (!found) return
-    if (found.installScope !== "local" && (found.runtime === "server" || found.runtime === "cross-platform")) {
+    if (found.runtime === "server" || found.runtime === "cross-platform") {
       handleRefreshPluginLogs(found.id).catch(() => {})
     }
     if (
@@ -1318,18 +1266,12 @@ export function SettingsModal({
                       <span className="flex items-center gap-1 shrink-0">
                         <span
                           className={`px-1 py-0.5 rounded text-[8.5px] font-medium ${
-                            p.installScope === "local"
-                              ? "bg-cyan-500/15 text-cyan-300"
-                              : p.scope === "user" || !p.isShared
-                                ? "bg-violet-500/15 text-violet-300"
-                                : "bg-emerald-500/15 text-emerald-300"
+                            p.scope === "user" || !p.isShared
+                              ? "bg-violet-500/15 text-violet-300"
+                              : "bg-emerald-500/15 text-emerald-300"
                           }`}
                         >
-                          {p.installScope === "local"
-                            ? "ПК"
-                            : p.scope === "user" || !p.isShared
-                              ? "Личный"
-                              : "Общий"}
+                          {p.scope === "user" || !p.isShared ? "Личный" : "Общий"}
                         </span>
                         {p.settingsSchema.length > 0 && (
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9px] font-mono text-zinc-400">
@@ -2493,13 +2435,12 @@ export function SettingsModal({
                   const runtimeKey: PluginRuntimeTarget = activePlugin.runtime || "sandbox"
                   const rtBadge = RUNTIME_BADGE_META[runtimeKey]
                   const isPersonal = activePlugin.scope === "user" || !activePlugin.isShared
-                  const canEditPlugin = activePlugin.installScope === "local" || activePlugin.canEdit !== false
+                  const canEditPlugin = activePlugin.canEdit !== false
                   const effectiveActive = activePlugin.enabled && activePlugin.userEnabledOverride !== false
                   const editableFields = canEditPlugin
                     ? activePlugin.settingsSchema
                     : activePlugin.settingsSchema.filter((f) => f.scope === "user")
                   const hasServerWorker =
-                    activePlugin.installScope !== "local" &&
                     (runtimeKey === "server" || runtimeKey === "cross-platform") &&
                     Boolean(activePlugin.manifest?.engine?.entry)
                   const rtStatus = activePlugin.runtimeStatus
@@ -2509,19 +2450,31 @@ export function SettingsModal({
                   const uiActions = (activePlugin.manifest?.ui?.actions || []).filter(
                     (a) => a.target !== "desktop" || isElectron
                   )
+                  const pluginIconUrl = activePlugin.iconUrl || activePlugin.manifest?.icon || null
 
                   return (
                   <div key={activePlugin.id} className="space-y-4">
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 flex flex-wrap items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <Puzzle className="w-4 h-4 text-violet-400" />
+                          {pluginIconUrl ? (
+                            <img
+                              src={pluginIconUrl}
+                              alt=""
+                              className="w-6 h-6 rounded-lg object-cover border border-white/[0.1] bg-white/[0.04]"
+                              onError={(e) => {
+                                ;(e.currentTarget as HTMLImageElement).style.display = "none"
+                              }}
+                            />
+                          ) : (
+                            <Puzzle className="w-4 h-4 text-violet-400" />
+                          )}
                           <span className="text-sm font-semibold text-white">{activePlugin.name}</span>
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[10px] text-zinc-300">
                             v{activePlugin.version}
                           </span>
                           <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-200 text-[10px]">
-                            {activePlugin.format === "claude-code" ? "Claude Code" : "Lessgravity"}
+                            Lessgravity
                           </span>
                           <span
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium ${
@@ -2538,7 +2491,7 @@ export function SettingsModal({
                           </span>
                         </div>
                         <p className="text-xs text-zinc-400 mt-1">
-                          {resolvePluginDisplayDescription(activePlugin) || "Без описания"}
+                          {activePlugin.description?.trim() || "Без описания"}
                         </p>
                       </div>
                       <button
@@ -2568,7 +2521,7 @@ export function SettingsModal({
                     )}
 
                     {/* Plugin Updates & Per-Plugin Auto-Update Toggle (for GitHub/remote plugins) */}
-                    {activePlugin.installScope !== "local" && activePlugin.source !== "builtin" && (
+                    {activePlugin.source !== "builtin" && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
@@ -2828,6 +2781,24 @@ export function SettingsModal({
                             >
                               <FolderOpen className="w-3.5 h-3.5" />
                             </button>
+                            {desktopAssetStatus && desktopAssetStatus.installed.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await window.lessgravityDesktop?.pluginsDesktopRemoveAssets?.(activePlugin.id)
+                                  setDesktopAssetsMap((prev) => {
+                                    const next = { ...prev }
+                                    delete next[activePlugin.id]
+                                    return next
+                                  })
+                                  toast.success("Локальные Desktop-ассеты удалены")
+                                }}
+                                className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                                title="Удалить скачанные ассеты"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                         <div className="space-y-1.5">

@@ -4,9 +4,21 @@ import type {
   AgentSession,
   ChatAttachment,
   EffortLevel,
+  HarnessId,
   SessionMessage,
   UnifiedModel,
 } from "../../types"
+import { formatTokenCount } from "../../utils/format"
+
+export { formatTokenCount }
+
+export function normalizeClientHarnessId(raw?: string | null): HarnessId {
+  const v = String(raw || "").trim().toLowerCase()
+  if (v === "claude-code" || v === "codex" || v === "opencode" || v === "gemini-cli") {
+    return v
+  }
+  return "vanilla"
+}
 
 export interface SandboxFileItem {
   path: string
@@ -17,7 +29,7 @@ export interface SandboxFileItem {
   pcPath?: string
 }
 
-export type ComposerPicker = "model" | "effort" | "perm" | "context" | null
+export type ComposerPicker = "model" | "effort" | "harness" | "perm" | "context" | null
 
 export interface ContextCompactionRecord {
   upToSeq: number
@@ -53,20 +65,6 @@ export interface SessionContextStatus {
   compaction: ContextCompactionRecord | null
   compactionsCount: number
   updatedAt: string
-}
-
-/** 1_048_576 -> "1M", 942_634 -> "943k", 950 -> "950" */
-export function formatTokenCount(tokens: number): string {
-  const value = Math.max(0, Math.round(Number(tokens) || 0))
-  if (value >= 1_000_000) {
-    const m = value / 1_000_000
-    return `${m >= 10 ? Math.round(m) : Number(m.toFixed(m >= 1 ? 1 : 2))}M`
-  }
-  if (value >= 1_000) {
-    const k = value / 1_000
-    return `${k >= 100 ? Math.round(k) : Number(k.toFixed(k >= 10 ? 0 : 1))}k`
-  }
-  return String(value)
 }
 
 export type ContextTone = "ok" | "warn" | "danger"

@@ -20,7 +20,6 @@ import {
   readExternalSessionsForImport,
   readPluginDirectoryFiles,
   scanAllInstalledAiApps,
-  scanLocalClaudePlugins,
   type ExternalAiAppId,
 } from "./session-importer"
 import { DesktopUpdater, type ClientUpdaterConfig } from "./updater"
@@ -240,18 +239,16 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     dockerManager.controlContainer(action)
   )
   ipcMain.handle("docker:logs", (_e, tail?: number) => dockerManager.getContainerLogs(tail))
-  ipcMain.handle("docker:deploy-logs", () => dockerManager.getDeployLogs())
   ipcMain.handle("docker:update-version", (_e, targetTag?: string) =>
     dockerManager.updateLocalDockerVersion(targetTag)
   )
-  ipcMain.handle("docker:cleanup-old", () => dockerManager.cleanupOldEngineArtifacts())
   ipcMain.handle("docker:get-update-progress", () => dockerManager.getUpdateProgress())
   ipcMain.handle(
     "local-api:scan",
     (_e, opts?: number[] | ScanHostLocalApisOptions) => scanHostLocalApis(opts)
   )
 
-  // PC AI App Session & Project Importer + Local Claude Plugin Scanner
+  // PC AI App Session & Project Importer
   ipcMain.handle("importer:scan", () => scanAllInstalledAiApps())
   ipcMain.handle(
     "importer:read-sessions",
@@ -350,26 +347,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       event.returnValue = false
     }
   })
-  ipcMain.handle("plugins:scan-claude-local", () => scanLocalClaudePlugins())
   ipcMain.handle("plugins:read-folder", (_e, folderPath: string) => readPluginDirectoryFiles(folderPath))
-  const localPluginsPath = join(app.getPath("userData"), "local-plugins.json")
-  ipcMain.handle("plugins:read-local-store", () => {
-    if (!existsSync(localPluginsPath)) return []
-    try {
-      const parsed = JSON.parse(readFileSync(localPluginsPath, "utf8"))
-      return Array.isArray(parsed) ? parsed : []
-    } catch {
-      return []
-    }
-  })
-  ipcMain.handle("plugins:write-local-store", (_e, plugins: unknown[]) => {
-    try {
-      writeFileSync(localPluginsPath, JSON.stringify(Array.isArray(plugins) ? plugins : [], null, 2), "utf8")
-      return true
-    } catch {
-      return false
-    }
-  })
   ipcMain.handle("plugins:desktop-assets-status", (_e, pluginId: string) =>
     desktopPluginRuntime.getAssetsStatus(pluginId)
   )
@@ -394,7 +372,6 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }
     return saved
   })
-  ipcMain.handle("updater:list-releases", () => desktopUpdater.listReleases())
   ipcMain.handle("updater:download-client", (_e, targetVersion?: string) =>
     desktopUpdater.downloadAndOpenRelease(targetVersion)
   )

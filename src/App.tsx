@@ -1978,6 +1978,7 @@ export function App() {
               serverPcOnline={effectivePcOnline}
               onTogglePcBridge={handleTogglePcBridge}
               onGoToAccounts={() => switchTab("accounts")}
+              onGoToPlugins={() => switchTab("plugins")}
             />
           </div>
         )}

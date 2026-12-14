@@ -27,6 +27,7 @@ import {
   type EngineApiClient,
 } from "../api"
 import { toast } from "../toast"
+import { downloadBlob } from "../utils/format"
 import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy } from "../types"
 import {
   AccountApiBillingView,
@@ -172,10 +173,7 @@ export function AccountsView({
     try {
       const res = await client.get<unknown>("/api/accounts/export")
       const blob = new Blob([JSON.stringify(res, null, 2)], { type: "application/json" })
-      const a = document.createElement("a")
-      a.href = URL.createObjectURL(blob)
-      a.download = `lessgravity-accounts-${Date.now()}.json`
-      a.click()
+      downloadBlob(blob, `lessgravity-accounts-${Date.now()}.json`)
       toast.success("Экспорт аккаунтов сохранён")
     } catch (err) {
       toast.error(err, "Ошибка экспорта аккаунтов")

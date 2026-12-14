@@ -175,14 +175,6 @@ export function ContextMenuHost() {
   )
 }
 
-const ICON_CLASS = "w-3.5 h-3.5"
-
-export function menuIcon(node: ReactNode): ReactNode {
-  return <span className="inline-flex">{node}</span>
-}
-
-export { ICON_CLASS }
-
 /** Copies text and shows a toast; never throws. */
 export async function copyText(text: string, label = "Скопировано"): Promise<void> {
   if (!text) {
