@@ -2,7 +2,6 @@ import { app, Notification, shell } from "electron"
 import { execFile, spawn } from "node:child_process"
 import {
   chmodSync,
-  copyFileSync,
   createWriteStream,
   existsSync,
   mkdtempSync,
@@ -154,36 +153,17 @@ function detectCurrentMacAppBundle(): string | null {
   return existsSync(bundlePath) ? bundlePath : null
 }
 
-/**
- * Pre-flight probe BEFORE downloading the `.zip` asset on macOS:
- * verifies we actually have permission (incl. macOS App Management TCC) to write into
- * both the parent directory (`/Applications`) and inside the current `.app` bundle.
- * Prevents downloading the 150 MB `.zip` only to hit `EPERM` and download the 159 MB `.dmg` twice!
- */
-function canModifyMacAppBundle(bundlePath: string): boolean {
-  const parentDir = dirname(bundlePath)
-  const probeId = `.lg-upd-probe-${process.pid}-${Date.now()}`
-  const parentProbe = join(parentDir, probeId)
-  const bundleProbe = join(bundlePath, "Contents", probeId)
-  try {
-    writeFileSync(parentProbe, "ok", "utf8")
-    rmSync(parentProbe, { force: true })
-    writeFileSync(bundleProbe, "ok", "utf8")
-    rmSync(bundleProbe, { force: true })
-    return true
-  } catch {
-    try {
-      rmSync(parentProbe, { force: true })
-    } catch {
-      // ignore
-    }
-    try {
-      rmSync(bundleProbe, { force: true })
-    } catch {
-      // ignore
-    }
-    return false
-  }
+function posixShellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+function appleScriptStringLiteral(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
+}
+
+function isMacAuthCanceledError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "")
+  return /user canceled|cancelled|\(-128\)/i.test(msg)
 }
 
 function formatMb(bytes: number): string {
@@ -655,6 +635,9 @@ export class DesktopUpdater {
 
   /**
    * Atomically replaces the currently running macOS `.app` bundle from a downloaded `.zip`.
+   * Tries a silent in-place swap first; if macOS App Management TCC / `/Applications` ownership
+   * returns EPERM/EACCES, seamlessly invokes the native macOS Touch ID / admin password dialog
+   * to complete the atomic replacement cleanly (NEVER dumps a `.zip` into `~/Downloads`!).
    */
   private async installMacZipInPlace(zipPath: string, currentAppBundle: string, version: string): Promise<void> {
     this.setProgress({
@@ -665,50 +648,103 @@ export class DesktopUpdater {
     })
     const stageDir = mkdtempSync(join(tmpdir(), "lg-update-mac-"))
     const backupPath = `${currentAppBundle}.prev-backup`
+    const targetParent = dirname(currentAppBundle)
+    const tempSibling = join(targetParent, `.Lessgravity-update-${Date.now()}.app`)
     try {
       await execFileAsync("/usr/bin/ditto", ["-xk", zipPath, stageDir], { timeout: 120_000 })
       const extractedApp = join(stageDir, "Lessgravity.app")
       if (!existsSync(join(extractedApp, "Contents", "MacOS", "Lessgravity"))) {
         throw new Error("Архив обновления не содержит Lessgravity.app")
       }
-      // Clean any stale backup first
-      if (existsSync(backupPath)) {
-        rmSync(backupPath, { recursive: true, force: true })
-      }
-      // Atomic swap on the same parent directory when possible, or ditto copy
-      const targetParent = dirname(currentAppBundle)
-      const tempSibling = join(targetParent, `.Lessgravity-update-${Date.now()}.app`)
-      await execFileAsync("/usr/bin/ditto", [extractedApp, tempSibling], { timeout: 120_000 })
+
+      // Attempt 1: fast silent atomic swap (succeeds when bundle & parent dir are directly modifiable)
+      let silentSucceeded = false
+      let silentErr: unknown = null
       try {
-        renameSync(currentAppBundle, backupPath)
-        renameSync(tempSibling, currentAppBundle)
-      } catch (swapErr) {
-        // Roll back cleanly if rename failed
-        if (existsSync(backupPath) && !existsSync(currentAppBundle)) {
+        if (existsSync(backupPath)) {
+          rmSync(backupPath, { recursive: true, force: true })
+        }
+        await execFileAsync("/usr/bin/ditto", [extractedApp, tempSibling], { timeout: 120_000 })
+        try {
+          renameSync(currentAppBundle, backupPath)
+          renameSync(tempSibling, currentAppBundle)
+        } catch (swapErr) {
+          if (existsSync(backupPath) && !existsSync(currentAppBundle)) {
+            try {
+              renameSync(backupPath, currentAppBundle)
+            } catch {
+              // ignore
+            }
+          }
           try {
-            renameSync(backupPath, currentAppBundle)
+            rmSync(tempSibling, { recursive: true, force: true })
           } catch {
             // ignore
           }
+          throw swapErr
         }
+        try {
+          rmSync(backupPath, { recursive: true, force: true })
+        } catch {
+          // non-fatal
+        }
+        try {
+          await execFileAsync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", currentAppBundle], {
+            timeout: 15_000,
+          })
+        } catch {
+          // non-fatal
+        }
+        silentSucceeded = true
+      } catch (err) {
+        silentErr = err
         try {
           rmSync(tempSibling, { recursive: true, force: true })
         } catch {
           // ignore
         }
-        throw swapErr
       }
+
+      if (silentSucceeded) return
+
+      // Attempt 2: native macOS admin authorization (Touch ID / password) to replace /Applications/Lessgravity.app
+      this.setProgress({
+        status: "installing",
+        version,
+        percent: 100,
+        message: `Подтвердите установку v${version} в системе...`,
+      })
+      const elevatedCmd = [
+        "set -e",
+        `SRC=${posixShellQuote(extractedApp)}`,
+        `DST=${posixShellQuote(currentAppBundle)}`,
+        `BAK=${posixShellQuote(backupPath)}`,
+        `TMP=${posixShellQuote(tempSibling)}`,
+        'rm -rf "$BAK" "$TMP"',
+        '/usr/bin/ditto "$SRC" "$TMP"',
+        'mv "$DST" "$BAK"',
+        'if ! mv "$TMP" "$DST"; then mv "$BAK" "$DST" || true; rm -rf "$TMP"; exit 1; fi',
+        'rm -rf "$BAK"',
+        '/usr/bin/xattr -dr com.apple.quarantine "$DST" || true',
+      ].join("; ")
+
+      const appleScript = `do shell script ${appleScriptStringLiteral(elevatedCmd)} with prompt ${appleScriptStringLiteral(
+        `Установка обновления Lessgravity v${version}`
+      )} with administrator privileges`
+
       try {
-        rmSync(backupPath, { recursive: true, force: true })
-      } catch {
-        // non-fatal
-      }
-      try {
-        await execFileAsync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", currentAppBundle], {
-          timeout: 15_000,
-        })
-      } catch {
-        // non-fatal
+        await execFileAsync("/usr/bin/osascript", ["-e", appleScript], { timeout: 180_000 })
+      } catch (elevatedErr) {
+        if (isMacAuthCanceledError(elevatedErr)) {
+          throw new Error("Установка обновления отменена пользователем")
+        }
+        const detail =
+          elevatedErr instanceof Error
+            ? elevatedErr.message
+            : silentErr instanceof Error
+              ? silentErr.message
+              : String(elevatedErr)
+        throw new Error(`Не удалось установить v${version} в ${currentAppBundle}: ${detail}`)
       }
     } finally {
       try {
@@ -806,10 +842,10 @@ export class DesktopUpdater {
         }
 
         // 1. macOS in-place auto-install directly onto the currently running `.app` via .zip asset.
-        // Only choose `.zip` when our pre-flight write probe confirms macOS allows modifying the bundle;
-        // otherwise jump straight to the `.dmg` installer so we NEVER download both `.zip` and `.dmg`!
+        // Uses silent atomic swap first, then native macOS Touch ID / password authorization if TCC blocks
+        // direct rename — NEVER dumps a `.zip` into `~/Downloads` or opens Archive Utility/Finder!
         const macBundle = detectCurrentMacAppBundle()
-        if (macBundle && chosen.macZipAsset?.downloadUrl && canModifyMacAppBundle(macBundle)) {
+        if (macBundle && chosen.macZipAsset?.downloadUrl) {
           const tmpZip = join(tmpdir(), chosen.macZipAsset.name)
           try {
             await this.downloadFileWithProgress(
@@ -820,63 +856,56 @@ export class DesktopUpdater {
               chosen.macZipAsset.size,
               controller
             )
+            await this.installMacZipInPlace(tmpZip, macBundle, chosen.version)
             try {
-              await this.installMacZipInPlace(tmpZip, macBundle, chosen.version)
-              try {
-                rmSync(tmpZip, { force: true })
-              } catch {
-                // ignore
-              }
-              this.handledVersions.add(chosen.version)
+              rmSync(tmpZip, { force: true })
+            } catch {
+              // ignore
+            }
+            this.handledVersions.add(chosen.version)
+            this.setProgress({
+              status: "ready_to_relaunch",
+              version: chosen.version,
+              percent: 100,
+              message: `Версия v${chosen.version} установлена! Перезапустите приложение.`,
+              downloadedPath: macBundle,
+              releaseUrl: chosen.url,
+            })
+            return {
+              ok: true,
+              version: chosen.version,
+              installedInPlace: true,
+              readyToRelaunch: true,
+              downloadedPath: macBundle,
+              releaseUrl: chosen.url,
+            }
+          } catch (inPlaceErr) {
+            try {
+              rmSync(tmpZip, { force: true })
+            } catch {
+              // ignore
+            }
+            if (controller.signal.aborted) throw inPlaceErr
+            const msg = inPlaceErr instanceof Error ? inPlaceErr.message : String(inPlaceErr)
+            // If the user explicitly cancelled macOS authorization or swap failed after download,
+            // report cleanly instead of re-downloading a second 159 MB .dmg or unzipping in ~/Downloads!
+            if (existsSync(macBundle) && /отменена|Не удалось установить|Архив обновления/i.test(msg)) {
               this.setProgress({
-                status: "ready_to_relaunch",
+                status: "error",
                 version: chosen.version,
-                percent: 100,
-                message: `Версия v${chosen.version} установлена! Перезапустите приложение.`,
-                downloadedPath: macBundle,
+                percent: 0,
+                message: msg,
+                error: msg,
                 releaseUrl: chosen.url,
               })
               return {
-                ok: true,
+                ok: false,
                 version: chosen.version,
-                installedInPlace: true,
-                readyToRelaunch: true,
-                downloadedPath: macBundle,
-                releaseUrl: chosen.url,
-              }
-            } catch (swapErr) {
-              if (controller.signal.aborted) throw swapErr
-              // Do NOT re-download a second 159 MB .dmg after already downloading the .zip!
-              // Move the downloaded archive into ~/Downloads and open it for one-click install.
-              const downloadsDir = app.getPath("downloads")
-              const destZip = join(downloadsDir, chosen.macZipAsset.name)
-              try {
-                copyFileSync(tmpZip, destZip)
-                rmSync(tmpZip, { force: true })
-              } catch {
-                // fallback to tmpZip directly if copy failed
-              }
-              const finalArchive = existsSync(destZip) ? destZip : tmpZip
-              await shell.openPath(finalArchive)
-              this.handledVersions.add(chosen.version)
-              this.setProgress({
-                status: "opened_installer",
-                version: chosen.version,
-                percent: 100,
-                message: `Архив v${chosen.version} скачан и открыт (${chosen.macZipAsset.name})`,
-                downloadedPath: finalArchive,
-                releaseUrl: chosen.url,
-              })
-              return {
-                ok: true,
-                version: chosen.version,
-                downloadedPath: finalArchive,
+                error: msg,
                 releaseUrl: chosen.url,
               }
             }
-          } catch (inPlaceErr) {
-            if (controller.signal.aborted) throw inPlaceErr
-            // Download of .zip itself failed before completing -> fall through to platform asset
+            // Download of .zip itself failed before completing -> fall through to .dmg platform asset
           }
         }
 

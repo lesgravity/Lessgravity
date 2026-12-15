@@ -538,8 +538,11 @@ export function WorkspaceView({
         }
       } else if (event.type === "session.status" || event.type === "session.updated") {
         const st = String(event.payload?.status || "")
+        const reason = String(event.payload?.reason || "")
         const nextTitle = typeof event.payload?.sessionTitle === "string" ? event.payload.sessionTitle : ""
         if (event.sessionId && (st || nextTitle)) {
+          const shouldClearInterrupted =
+            st === "running" || (st === "idle" && reason === "completed")
           setSessions((prev) =>
             prev.map((s) =>
               s.id === event.sessionId
@@ -547,6 +550,9 @@ export function WorkspaceView({
                     ...s,
                     ...(st ? { status: st as AgentSession["status"] } : {}),
                     ...(nextTitle ? { title: nextTitle } : {}),
+                    ...(shouldClearInterrupted && s.metadata?.interrupted
+                      ? { metadata: { ...s.metadata, interrupted: null } }
+                      : {}),
                   }
                 : s
             )
@@ -1372,11 +1378,34 @@ export function WorkspaceView({
       setSelectedEffort(nextEff)
       localStorage.setItem("lg:reasoningEffort", nextEff)
     }
-    if (activeSessionId) {
-      client
-        .patch(`/api/sessions/${activeSessionId}`, {
+    // Immediately update the context window meter for the newly chosen model (no lag waiting for next turn!)
+    if (m.contextWindow && m.contextWindow > 0) {
+      setContextStatus((prev) => {
+        if (!prev) return prev
+        const nextLimit = m.contextWindow
+        const nextPct = Math.min(100, Math.round((prev.usedTokens / Math.max(1, nextLimit)) * 1000) / 10)
+        return {
+          ...prev,
           model: m.id,
-          ...(nextEff ? { reasoningEffort: nextEff } : {}),
+          limitTokens: nextLimit,
+          percent: nextPct,
+        }
+      })
+    }
+    if (activeSessionId) {
+      const targetSid = activeSessionId
+      client
+        .patch<{ session?: AgentSession; context?: SessionContextStatus }>(
+          `/api/sessions/${targetSid}`,
+          {
+            model: m.id,
+            ...(nextEff ? { reasoningEffort: nextEff } : {}),
+          }
+        )
+        .then((res) => {
+          if (res?.context) {
+            setContextStatus((prev) => (!prev || prev.sessionId === targetSid ? res.context! : prev))
+          }
         })
         .catch(() => {})
     }
@@ -1417,18 +1446,32 @@ export function WorkspaceView({
   const effectivePcOnline = pcBridgeState ? pcBridgeState.connected : serverPcOnline
   const sandboxFileCount = sandboxFiles.filter((f) => f.type === "file").length
 
+  const activeToolCount = Object.keys(activeTools).length
+
   const continueInfo = useMemo(() => {
     if (!activeSession || messages.length === 0) return null
-    if (activeSession.status === "running" || activeSession.status === "awaiting_pc_approval") {
+    if (
+      sending ||
+      liveStage !== null ||
+      streamingText.length > 0 ||
+      activeToolCount > 0 ||
+      pendingQuestion !== null ||
+      activeSession.status === "running" ||
+      activeSession.status === "awaiting_pc_approval" ||
+      activeSession.status === "awaiting_user_input"
+    ) {
       return null
     }
     const metaInt = activeSession.metadata?.interrupted
     const lastMsg = messages[messages.length - 1]
     const lastIsError =
       lastMsg.role === "assistant" && lastMsg.content.startsWith("Error during agent execution:")
+    const lastMsgAgeMs = lastMsg.createdAt ? Date.now() - Date.parse(lastMsg.createdAt) : Infinity
+    const staleUnansweredUser =
+      lastMsg.role === "user" && (!Number.isFinite(lastMsgAgeMs) || lastMsgAgeMs > 8_000)
     const lastIsIncomplete =
       lastMsg.role === "tool" ||
-      lastMsg.role === "user" ||
+      staleUnansweredUser ||
       (lastMsg.role === "assistant" && Boolean(lastMsg.toolCalls && lastMsg.toolCalls.length > 0))
 
     if (activeSession.status === "error" || metaInt?.reason === "error" || lastIsError) {
@@ -1453,7 +1496,24 @@ export function WorkspaceView({
       }
     }
     return null
-  }, [activeSession, messages])
+  }, [activeSession, messages, sending, liveStage, streamingText, activeToolCount, pendingQuestion])
+
+  const effectiveContextStatus = useMemo<SessionContextStatus | null>(() => {
+    if (!contextStatus) return null
+    const chosen = models.find((m) => m.id === selectedModel)
+    if (!chosen?.contextWindow || chosen.contextWindow <= 0) return contextStatus
+    if (contextStatus.model === chosen.id && contextStatus.limitTokens === chosen.contextWindow) {
+      return contextStatus
+    }
+    const nextLimit = chosen.contextWindow
+    const nextPct = Math.min(100, Math.round((contextStatus.usedTokens / Math.max(1, nextLimit)) * 1000) / 10)
+    return {
+      ...contextStatus,
+      model: chosen.id,
+      limitTokens: nextLimit,
+      percent: nextPct,
+    }
+  }, [contextStatus, models, selectedModel])
 
   return (
     <div className="h-full flex overflow-hidden relative">
@@ -1561,7 +1621,7 @@ export function WorkspaceView({
         )}
 
         {/* Compact Top Session Bar */}
-        <div className="h-11 px-3.5 border-b border-white/[0.06] bg-[#0b0c12]/80 backdrop-blur-md flex items-center justify-between gap-2 shrink-0">
+        <div className="h-11 px-3.5 border-b border-white/[0.14] bg-[#0c0d16] shadow-[0_4px_16px_rgba(0,0,0,0.55)] relative z-30 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             {!showSessionsPane && (
               <button
@@ -1703,17 +1763,16 @@ export function WorkspaceView({
           </div>
         )}
 
-        {/* Messages Feed + Floating Top-Right Plan Tracker */}
-        <div className="flex-1 min-h-0 relative z-0 isolate flex flex-col">
-          {activePlan && (
-            <div className="pointer-events-none absolute top-3 right-4 z-30 flex flex-col items-end">
-              <PlanTrackerWidget
-                plan={activePlan}
-                isRunning={activeSession?.status === "running"}
-              />
-            </div>
-          )}
+        {/* Docked Plan Tracker Bar (flush beneath the Top Session Bar with crisp bottom contrast border) */}
+        {activePlan && (
+          <PlanTrackerWidget
+            plan={activePlan}
+            isRunning={activeSession?.status === "running"}
+          />
+        )}
 
+        {/* Messages Feed */}
+        <div className="flex-1 min-h-0 relative z-0 isolate flex flex-col">
           <div
             ref={scrollRef}
             onScroll={() => {
@@ -1723,7 +1782,7 @@ export function WorkspaceView({
               isNearBottomRef.current = near
               setShowScrollBottom(!near && messages.length > 2)
             }}
-            className={`flex-1 overflow-y-auto px-6 pb-5 space-y-4 relative min-w-0 ${activePlan ? "pt-14" : "pt-5"}`}
+            className="flex-1 overflow-y-auto px-6 pt-3 pb-5 space-y-4 relative min-w-0"
           >
           {timelineEntries.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4 lg-fade-up">
@@ -2109,7 +2168,7 @@ export function WorkspaceView({
           onSend={() => {
             handleSend().catch(() => {})
           }}
-          context={contextStatus}
+          context={effectiveContextStatus}
           compacting={compacting}
           onCompactContext={() => {
             handleCompactContext().catch(() => {})
@@ -2188,7 +2247,7 @@ export function WorkspaceView({
           sessionTitle={activeSession.title}
           fallbackTokens={sessionTotals.tokens}
           fallbackCostUsd={sessionTotals.costUsd}
-          context={contextStatus}
+          context={effectiveContextStatus}
           onClose={() => setResourcesOpen(false)}
         />
       )}

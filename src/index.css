@@ -161,8 +161,10 @@
   transform-origin: bottom center;
 }
 
+/* Do NOT retain transform via fill-mode: both on chat message wrappers — a lingering transform
+   creates a containing block that breaks/offsets `position: sticky` timeline headers inside! */
 .lg-msg-in {
-  animation: lgMsgIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: lgFadeIn 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .lg-modal-backdrop {

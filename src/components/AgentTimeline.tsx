@@ -15,6 +15,7 @@ import {
   FileText,
   FolderOpen,
   Globe,
+  Layers,
   ListTodo,
   Loader2,
   RefreshCw,
@@ -1025,11 +1026,17 @@ function StageIcon({ phase }: { phase?: string }) {
     case "writing":
       return <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-pulse shrink-0" />
     case "waiting_api":
+      return <Globe className="w-3.5 h-3.5 text-indigo-400 animate-pulse shrink-0" />
     case "retrying":
     case "api_retry":
-      return <Globe className="w-3.5 h-3.5 text-indigo-400 animate-pulse shrink-0" />
+      return <RefreshCw className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+    case "compacting":
+      return <Layers className="w-3.5 h-3.5 text-cyan-300 animate-pulse shrink-0" />
+    case "tool":
     case "tool_running":
       return <Terminal className="w-3.5 h-3.5 text-cyan-400 animate-pulse shrink-0" />
+    case "init":
+      return <Cpu className="w-3.5 h-3.5 text-violet-300 shrink-0" />
     default:
       return null
   }
@@ -1237,15 +1244,21 @@ export function AgentTurnCard({
                 return next
               })
             }}
-            className={`sticky top-0 z-20 w-full px-3 py-2 flex items-center justify-between gap-2 text-xs backdrop-blur-md transition ${
-              isExpanded ? "rounded-t-xl border-b border-white/[0.06] shadow-sm shadow-black/40" : "rounded-xl"
+            className={`sticky top-0 z-20 w-full px-3 py-2 flex items-center justify-between gap-2 text-xs transition ${
+              isExpanded
+                ? turn.isLive
+                  ? turn.liveStage?.phase === "awaiting_approval"
+                    ? "rounded-t-xl border-b border-amber-400/45 shadow-[0_6px_18px_rgba(0,0,0,0.75)]"
+                    : "rounded-t-xl border-b border-violet-400/40 shadow-[0_6px_18px_rgba(0,0,0,0.75)]"
+                  : "rounded-t-xl border-b border-white/[0.18] shadow-[0_6px_18px_rgba(0,0,0,0.7)]"
+                : "rounded-xl"
             } ${
               turn.isLive
                 ? turn.liveStage?.phase === "awaiting_approval"
-                  ? "bg-[#1e1810]/95"
-                  : "bg-[#131426]/95"
-                : "bg-[#11121f]/95"
-            } ${canToggleBody ? "hover:bg-[#191b2e]/95 cursor-pointer" : "cursor-default"}`}
+                  ? "bg-[#241b11]"
+                  : "bg-[#16182c]"
+                : "bg-[#141524]"
+            } ${canToggleBody ? "hover:bg-[#1c1f35] cursor-pointer" : "cursor-default"}`}
           >
             <div className="flex items-center gap-2 min-w-0">
               {turn.isLive ? (
