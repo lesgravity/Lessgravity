@@ -830,7 +830,32 @@ export function applyFlexiblePcTextEdit(
     const isAfter = Boolean(opts.insertAfter)
     const anchor = String(isAfter ? opts.insertAfter : opts.insertBefore).replace(/\r\n/g, "\n")
     if (!anchor) throw new Error(`Anchor must be non-empty for ${targetPath}`)
-    if (!normSource.includes(anchor)) throw new Error(`Anchor snippet not found in ${targetPath}.`)
+    if (!normSource.includes(anchor)) {
+      const srcLines = normSource.split("\n")
+      const anchorLines = anchor.split("\n")
+      const trimmedAnchor = anchorLines.map((l) => l.trim())
+      if (trimmedAnchor.some((l) => l.length > 0)) {
+        const matches: number[] = []
+        for (let i = 0; i <= srcLines.length - anchorLines.length; i++) {
+          let ok = true
+          for (let j = 0; j < anchorLines.length; j++) {
+            if (srcLines[i + j].trim() !== trimmedAnchor[j]) {
+              ok = false
+              break
+            }
+          }
+          if (ok) matches.push(i)
+        }
+        if (matches.length === 1) {
+          const idx = matches[0]
+          const nextLines = isAfter
+            ? [...srcLines.slice(0, idx + anchorLines.length), ...normNew.replace(/^\n/, "").split("\n"), ...srcLines.slice(idx + anchorLines.length)]
+            : [...srcLines.slice(0, idx), ...normNew.replace(/\n$/, "").split("\n"), ...srcLines.slice(idx)]
+          return { updated: nextLines.join(eol), replaced: 1 }
+        }
+      }
+      throw new Error(`Anchor snippet not found in ${targetPath}.`)
+    }
     const lineNos = findPcLines(normSource, anchor)
     if (lineNos.length > 1 && !opts.replaceAll) {
       throw new Error(`Ambiguous anchor in ${targetPath}: found ${lineNos.length} occurrences (lines ${lineNos.slice(0, 8).join(", ")}).`)

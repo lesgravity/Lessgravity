@@ -349,7 +349,11 @@ function collectHarnessSearchDirs(): string[] {
       "/opt/homebrew/bin",
       "/opt/homebrew/sbin",
       "/usr/local/bin",
+      "/usr/local/sbin",
+      "/Library/Frameworks/Python.framework/Versions/Current/bin",
       join(home, ".local", "bin"),
+      join(home, ".cargo", "bin"),
+      join(home, "go", "bin"),
       join(home, ".npm-global", "bin"),
       join(home, ".opencode", "bin"),
       join(home, ".bun", "bin"),
@@ -386,6 +390,23 @@ function collectHarnessSearchDirs(): string[] {
     dirs.push(dir)
   }
   return dirs
+}
+
+function buildPcShellEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PATH: collectHarnessSearchDirs().join(delimiter),
+    ...(extra || {}),
+  }
+}
+
+function expandPcPath(raw: unknown, fallback?: string): string {
+  const str = typeof raw === "string" ? raw.trim() : ""
+  if (!str) {
+    if (fallback !== undefined && fallback !== "") return resolve(fallback)
+    throw new Error("Path is required")
+  }
+  return resolve(str.replace(/^~(?=$|[\\/])/, os.homedir()))
 }
 
 function resolveHarnessBinary(command: string, searchDirs: string[]): string | null {
@@ -1661,7 +1682,7 @@ export class PcBridgeClient {
         cwd,
         detached: !isWin,
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, TERM: "dumb" },
+        env: buildPcShellEnv({ TERM: "dumb" }),
       })
 
       const killTree = (sig: NodeJS.Signals) => {
@@ -1754,7 +1775,7 @@ export class PcBridgeClient {
   ): Promise<unknown> {
     switch (toolName) {
       case "pc_list_dir": {
-        const target = resolve(String(args.path || os.homedir()))
+        const target = expandPcPath(args.path, os.homedir())
         const entries = readdirSync(target, { withFileTypes: true }).slice(0, 200)
         return {
           path: target,
@@ -1766,7 +1787,7 @@ export class PcBridgeClient {
       }
 
       case "pc_copy_to_sandbox": {
-        const target = resolve(String(args.path || ""))
+        const target = expandPcPath(args.path, "")
         const st = statSync(target)
         if (st.size > 512 * 1024) {
           throw new Error(`File too large (${st.size} bytes, limit 512KB)`)
@@ -1776,7 +1797,7 @@ export class PcBridgeClient {
       }
 
       case "pc_read_file": {
-        const target = resolve(String(args.path || ""))
+        const target = expandPcPath(args.path, "")
         const rawRanges = Array.isArray(args.ranges)
           ? (args.ranges as Array<Record<string, unknown>>)
               .filter((r) => r && typeof r === "object")
@@ -1825,7 +1846,7 @@ export class PcBridgeClient {
           const leftCount = Math.max(1, rawFiles.length - i)
           const perFileCap = Math.min(remaining, Math.max(2_500, Math.floor((remaining / leftCount) * 1.35)))
           try {
-            const target = resolve(rawPath)
+            const target = expandPcPath(rawPath, "")
             const r = smartReadPcFile(target, {
               startLine: typeof spec.start_line === "number" ? spec.start_line : undefined,
               endLine: typeof spec.end_line === "number" ? spec.end_line : undefined,
@@ -1847,7 +1868,7 @@ export class PcBridgeClient {
       }
 
       case "pc_file_outline": {
-        const target = resolve(String(args.path || ""))
+        const target = expandPcPath(args.path, "")
         return extractPcFileOutline(target, {
           query: typeof args.query === "string" ? args.query : undefined,
           maxSymbols: typeof args.max_symbols === "number" ? args.max_symbols : undefined,
@@ -1855,7 +1876,7 @@ export class PcBridgeClient {
       }
 
       case "pc_glob": {
-        const startDir = resolve(String(args.path || os.homedir()))
+        const startDir = expandPcPath(args.path, os.homedir())
         if (!existsSync(startDir)) return { files: [], truncated: false, totalMatched: 0 }
         const maxResults = Math.max(1, Math.min(500, Number(args.max_results || 150)))
         const re = pcGlobToRegex(String(args.pattern || "**/*"))
@@ -1903,7 +1924,7 @@ export class PcBridgeClient {
 
       case "pc_grep": {
         const pattern = String(args.pattern || "")
-        const targetPath = resolve(String(args.path || os.homedir()))
+        const targetPath = expandPcPath(args.path, os.homedir())
         const outputMode = args.output_mode === "files" || args.output_mode === "count" ? args.output_mode : "content"
         const maxResults = Math.max(1, Math.min(300, Number(args.max_results || 120)))
         const ctxLines = Math.max(0, Math.min(5, Number(args.context_lines || 0)))
@@ -1951,6 +1972,7 @@ export class PcBridgeClient {
           encoding: "utf8",
           timeout: 12_000,
           maxBuffer: 4 * 1024 * 1024,
+          env: buildPcShellEnv(),
         })
         if (!rg.error && (rg.status === 0 || rg.status === 1)) {
           const rawLines = (rg.stdout || "").split(/\r?\n/).filter(Boolean)
@@ -2059,7 +2081,7 @@ export class PcBridgeClient {
 
       case "pc_run_command": {
         const command = String(args.command || "")
-        const cwd = args.cwd ? resolve(String(args.cwd)) : os.homedir()
+        const cwd = expandPcPath(args.cwd, os.homedir())
         const rawTimeoutMs =
           typeof args.timeout_sec === "number"
             ? Math.round(args.timeout_sec * 1000)
@@ -2088,7 +2110,7 @@ export class PcBridgeClient {
       }
 
       case "pc_write_file": {
-        const target = resolve(String(args.path || ""))
+        const target = expandPcPath(args.path, "")
         const content = String(args.content ?? "")
         const existed = existsSync(target)
         let before: string | null = null
@@ -2106,7 +2128,7 @@ export class PcBridgeClient {
       }
 
       case "pc_edit_file": {
-        const target = resolve(String(args.path || ""))
+        const target = expandPcPath(args.path, "")
         const original = readFileSync(target, "utf8")
         const { updated, replaced } = applyFlexiblePcTextEdit(original, target, {
           oldText: args.old_text !== undefined ? String(args.old_text) : undefined,
@@ -2127,7 +2149,7 @@ export class PcBridgeClient {
       }
 
       case "pc_apply_patch": {
-        const target = resolve(String(args.path || ""))
+        const target = expandPcPath(args.path, "")
         const rawEdits = Array.isArray(args.edits) ? args.edits : []
         if (rawEdits.length === 0) throw new Error("edits array must contain at least one item")
         const original = readFileSync(target, "utf8")
@@ -2161,7 +2183,7 @@ export class PcBridgeClient {
       }
 
       case "pc_delete_file": {
-        const target = resolve(String(args.path || ""))
+        const target = expandPcPath(args.path, "")
         if (!existsSync(target)) {
           return { deleted: false, path: target, removedLines: 0 }
         }
@@ -2510,7 +2532,7 @@ export class PcBridgeClient {
           cwd: resolvedCwd,
           detached: !isWin,
           stdio: ["pipe", "pipe", "pipe"],
-          env: { ...process.env, TERM: "dumb", NO_COLOR: "1" },
+          env: buildPcShellEnv({ TERM: "dumb", NO_COLOR: "1" }),
         })
         const entry = {
           id: terminalId,
