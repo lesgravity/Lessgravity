@@ -130,6 +130,7 @@ export function WorkspaceView({
   const sessionsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const sandboxRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const stopWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const sessionLoadSeqRef = useRef(0)
   const [models, setModels] = useState<UnifiedModel[]>([])
   const [selectedModel, setSelectedModel] = useState("auto")
   const [harnesses, setHarnesses] = useState<HarnessRecord[]>([])
@@ -319,6 +320,7 @@ export function WorkspaceView({
   }
 
   async function loadSessionDetails(sessionId: string) {
+    const loadSeq = ++sessionLoadSeqRef.current
     const [detail, filesRes] = await Promise.all([
       client.get<{
         session: AgentSession
@@ -332,6 +334,8 @@ export function WorkspaceView({
       }>(`/api/sessions/${sessionId}`),
       client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`),
     ])
+    // Guard against stale responses when the user switches sessions rapidly
+    if (sessionLoadSeqRef.current !== loadSeq) return
     setMessages(detail.messages || [])
     setTerminals(Array.isArray(detail.terminals) ? detail.terminals : [])
     setContextStatus(detail.context || null)
@@ -744,9 +748,16 @@ export function WorkspaceView({
       await client.del(`/api/sessions/${id}`)
       setSessions((prev) => prev.filter((s) => s.id !== id))
       if (activeSessionId === id) {
+        sessionLoadSeqRef.current += 1
         setActiveSessionId(null)
         setMessages([])
         setActiveTempDir(null)
+        setContextStatus(null)
+        setActivePlan(null)
+        setTerminals([])
+        setPendingQuestion(null)
+        setQueuedMessages([])
+        setSandboxFiles([])
       }
       toast.success("Сессия удалена")
     } catch (err) {
@@ -1502,6 +1513,10 @@ export function WorkspaceView({
     if (!contextStatus) return null
     const chosen = models.find((m) => m.id === selectedModel)
     if (!chosen?.contextWindow || chosen.contextWindow <= 0) return contextStatus
+    // For "auto" / orchestrator profiles, trust the server's unwrapped worker context limit when already synced
+    if ((chosen.id === "auto" || chosen.isOrchestrator || chosen.isProfile) && contextStatus.model === chosen.id) {
+      return contextStatus
+    }
     if (contextStatus.model === chosen.id && contextStatus.limitTokens === chosen.contextWindow) {
       return contextStatus
     }

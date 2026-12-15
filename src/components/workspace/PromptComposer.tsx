@@ -586,6 +586,14 @@ export function PromptComposer({
                                     </span>
                                   )
                                 )}
+                                {m.contextWindow > 0 && (
+                                  <span
+                                    className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 font-mono"
+                                    title={`Максимальный контекст: ${m.contextWindow.toLocaleString("ru-RU")} токенов`}
+                                  >
+                                    {formatTokenCount(m.contextWindow)} ctx
+                                  </span>
+                                )}
                               </div>
                               <div className="w-16">
                                 <QuotaBar pct={m.avgQuotaPct} compact />

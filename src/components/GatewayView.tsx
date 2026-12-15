@@ -1632,8 +1632,8 @@ export function GatewayView({
         ) : (
           <div className="overflow-auto max-h-[420px] pr-1">
             <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-[#11121b] z-10">
-                <tr className="border-b border-white/[0.08] text-zinc-400 select-none">
+              <thead className="sticky top-0 bg-[#131422] z-10 shadow-[0_4px_12px_rgba(0,0,0,0.55)]">
+                <tr className="border-b border-white/[0.15] text-zinc-300 select-none">
                   <th className="py-2 pr-3">
                     <button
                       type="button"
