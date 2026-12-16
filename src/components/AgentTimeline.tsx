@@ -114,28 +114,81 @@ export interface TurnExecutionMetrics {
   orchestratorRoles: string[]
 }
 
+export type AgentTurnEntry = {
+  kind: "agent_turn"
+  id: string
+  firstMessage: SessionMessage | null
+  finalMessage: SessionMessage | null
+  steps: TimelineStep[]
+  workSummary: TurnWorkSummary | null
+  finalText: string
+  isErrorFinal: boolean
+  isLive: boolean
+  liveText: string
+  liveThinkingLength: number
+  liveStatusLabel: string
+  liveStage: LiveStageEvent | null
+  liveStartedAt: number | null
+  model: string
+  effort?: string
+  harness?: string
+  createdAt?: string
+  metrics: TurnExecutionMetrics
+}
+
 export type ChatTimelineEntry =
   | {
       kind: "user"
       id: string
       message: SessionMessage
     }
-  | {
-      kind: "agent_turn"
-      id: string
-      firstMessage: SessionMessage | null
-      finalMessage: SessionMessage | null
-      steps: TimelineStep[]
-      workSummary: TurnWorkSummary | null
-      finalText: string
-      isErrorFinal: boolean
-      isLive: boolean
-      liveText: string
-      liveStatusLabel: string
-      liveStage: LiveStageEvent | null
-      model: string
-      metrics: TurnExecutionMetrics
-    }
+  | AgentTurnEntry
+
+export function formatMessageTimestamp(iso?: string | null): { short: string; full: string } | null {
+  if (!iso) return null
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return null
+  const d = new Date(ts)
+  const now = new Date()
+  const isToday =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  const hh = String(d.getHours()).padStart(2, "0")
+  const mm = String(d.getMinutes()).padStart(2, "0")
+  const full = d.toLocaleString("ru-RU", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  })
+  if (isToday) {
+    return { short: `${hh}:${mm}`, full }
+  }
+  const monthShort = d
+    .toLocaleDateString("ru-RU", { day: "numeric", month: "short" })
+    .replace(/\.$/, "")
+  return { short: `${monthShort}, ${hh}:${mm}`, full }
+}
+
+export function formatHarnessBadgeLabel(harness?: string | null): string {
+  const clean = String(harness || "").trim().toLowerCase()
+  if (!clean || clean === "vanilla" || clean === "native") return ""
+  switch (clean) {
+    case "claude-code":
+      return "Claude Code"
+    case "codex":
+      return "Codex"
+    case "opencode":
+      return "OpenCode"
+    case "gemini-cli":
+      return "Gemini CLI"
+    default:
+      return String(harness || "").trim()
+  }
+}
 
 function pluralStepsRu(n: number): string {
   const mod100 = n % 100
@@ -209,6 +262,14 @@ function formatDurationMs(ms: number): string {
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}с`
   const m = Math.floor(ms / 60_000)
   const s = Math.round((ms % 60_000) / 1000)
+  return `${m}м ${s}с`
+}
+
+function formatLiveElapsedMs(ms: number): string {
+  const safe = Math.max(0, Number.isFinite(ms) ? ms : 0)
+  if (safe < 60_000) return `${(safe / 1000).toFixed(1)}с`
+  const m = Math.floor(safe / 60_000)
+  const s = Math.floor((safe % 60_000) / 1000)
   return `${m}м ${s}с`
 }
 
@@ -647,6 +708,10 @@ export function groupSessionMessages(
     activeTools?: Record<string, LiveToolEvent>
     liveStage?: LiveStageEvent | null
     sending?: boolean
+    activeModel?: string
+    activeEffort?: string
+    activeHarness?: string
+    runStartedAt?: number | null
   }
 ): ChatTimelineEntry[] {
   const entries: ChatTimelineEntry[] = []
@@ -713,6 +778,8 @@ export function groupSessionMessages(
 
     const steps: TimelineStep[] = []
     let turnModel = ""
+    let turnEffort = ""
+    let turnHarness = ""
     let inputTokens = 0
     let outputTokens = 0
     let cachedTokens = 0
@@ -739,6 +806,11 @@ export function groupSessionMessages(
         turnDurationMs = u.turnDurationMs
       }
       if (typeof u.accountLabel === "string" && u.accountLabel) accountLabel = u.accountLabel
+      if (typeof u.reasoningEffort === "string" && u.reasoningEffort) turnEffort = u.reasoningEffort
+      else if (typeof u.effort === "string" && u.effort) turnEffort = u.effort
+      if (typeof u.harness === "string" && u.harness) turnHarness = u.harness
+      else if (typeof u.harnessId === "string" && u.harnessId) turnHarness = u.harnessId
+      else if (typeof u.runtime === "string" && u.runtime) turnHarness = u.runtime
       if (
         typeof u.orchestratorRoleLabel === "string" &&
         u.orchestratorRoleLabel &&
@@ -880,6 +952,25 @@ export function groupSessionMessages(
         ? finalCreatedAt - prevUserCreatedAt
         : 0
     const resolvedDurationMs = turnDurationMs || sumLatencyMs || fallbackDurationMs
+    const firstMsgTs = firstAssistant?.createdAt ? Date.parse(firstAssistant.createdAt) : 0
+    const resolvedCreatedAt =
+      finalMessage?.createdAt ||
+      lastAssistant?.createdAt ||
+      firstAssistant?.createdAt ||
+      (prevEntry?.kind === "user" ? prevEntry.message.createdAt : undefined)
+    const resolvedModel = turnModel || (isLiveTurn ? live.activeModel || "" : "")
+    const resolvedEffort = turnEffort || (isLiveTurn ? live.activeEffort || "" : "")
+    const resolvedHarness =
+      turnHarness ||
+      (live.activeHarness && live.activeHarness !== "vanilla" && live.activeHarness !== "native"
+        ? live.activeHarness
+        : "")
+    const liveStartedAt = isLiveTurn
+      ? live.runStartedAt ||
+        (Number.isFinite(firstMsgTs) && firstMsgTs > 0 ? firstMsgTs : null) ||
+        live.liveStage?.startedAt ||
+        (prevUserCreatedAt > 0 ? prevUserCreatedAt : null)
+      : null
 
     entries.push({
       kind: "agent_turn",
@@ -892,9 +983,14 @@ export function groupSessionMessages(
       isErrorFinal,
       isLive: isLiveTurn,
       liveText: isLiveTurn ? live.streamingText : "",
+      liveThinkingLength: isLiveTurn ? live.streamingThinking.length : 0,
       liveStatusLabel,
       liveStage: isLiveTurn ? live.liveStage || null : null,
-      model: turnModel,
+      liveStartedAt,
+      model: resolvedModel,
+      effort: resolvedEffort || undefined,
+      harness: resolvedHarness || undefined,
+      createdAt: resolvedCreatedAt,
       metrics: {
         inputTokens,
         outputTokens,
@@ -951,6 +1047,17 @@ export function groupSessionMessages(
               ? "Формирование ответа..."
               : "Ожидание ответа от API...")
 
+    const lastUserTs =
+      lastEntry && lastEntry.kind === "user" ? Date.parse(lastEntry.message.createdAt) : 0
+    const pendingStartedAt =
+      live.runStartedAt ||
+      live.liveStage?.startedAt ||
+      (Number.isFinite(lastUserTs) && lastUserTs > 0 ? lastUserTs : null)
+    const pendingHarness =
+      live.activeHarness && live.activeHarness !== "vanilla" && live.activeHarness !== "native"
+        ? live.activeHarness
+        : undefined
+
     entries.push({
       kind: "agent_turn",
       id: "live_pending_turn",
@@ -962,9 +1069,14 @@ export function groupSessionMessages(
       isErrorFinal: false,
       isLive: true,
       liveText: live.streamingText,
+      liveThinkingLength: live.streamingThinking.length,
       liveStatusLabel,
       liveStage: live.liveStage || null,
-      model: "",
+      liveStartedAt: pendingStartedAt,
+      model: live.activeModel || "",
+      effort: live.activeEffort || undefined,
+      harness: pendingHarness,
+      createdAt: pendingStartedAt ? new Date(pendingStartedAt).toISOString() : undefined,
       metrics: {
         inputTokens: 0,
         outputTokens: 0,
@@ -1058,6 +1170,8 @@ export function AgentTurnCard({
   const [timelineOpen, setTimelineOpen] = useState<boolean>(() => turn.isLive)
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
   const [stageElapsedMs, setStageElapsedMs] = useState<number>(0)
+  const [liveTurnElapsedMs, setLiveTurnElapsedMs] = useState<number>(0)
+  const liveTurnMountAnchorRef = useRef<number>(Date.now())
   const timelineCardRef = useRef<HTMLDivElement>(null)
 
   const prevIsLiveRef = useRef(turn.isLive)
@@ -1066,6 +1180,7 @@ export function AgentTurnCard({
       setTimelineOpen(false)
       setExpandedSteps({})
     } else if (!prevIsLiveRef.current && turn.isLive) {
+      liveTurnMountAnchorRef.current = Date.now()
       setTimelineOpen(true)
     }
     prevIsLiveRef.current = turn.isLive
@@ -1083,6 +1198,20 @@ export function AgentTurnCard({
     const id = setInterval(tick, 200)
     return () => clearInterval(id)
   }, [turn.isLive, turn.liveStage?.startedAt])
+
+  // Smooth live elapsed timer for the overall turn footer (ticks every 200ms)
+  useEffect(() => {
+    if (!turn.isLive) {
+      setLiveTurnElapsedMs(0)
+      return
+    }
+    const anchor =
+      turn.liveStartedAt || turn.liveStage?.startedAt || liveTurnMountAnchorRef.current
+    const tick = () => setLiveTurnElapsedMs(Math.max(0, Date.now() - anchor))
+    tick()
+    const id = setInterval(tick, 200)
+    return () => clearInterval(id)
+  }, [turn.isLive, turn.liveStartedAt, turn.liveStage?.startedAt])
 
   const toolCount = turn.steps.filter((s) => s.kind === "tool").length
   const thoughtCount = turn.steps.filter((s) => s.kind === "thinking").length
@@ -1112,29 +1241,136 @@ export function AgentTurnCard({
   const actionAnchor = turn.finalMessage || turn.firstMessage
   const revertAnchor = turn.firstMessage || turn.finalMessage
   const displayModel = turn.model ? splitModelEffort(turn.model) : null
+  const resolvedEffort = displayModel?.effort || turn.effort || ""
+  const harnessLabel = formatHarnessBadgeLabel(turn.harness)
+  const timestampInfo = formatMessageTimestamp(turn.createdAt)
   const isBusy =
     (actionAnchor && busyId === actionAnchor.id) || (revertAnchor && busyId === revertAnchor.id)
 
   const displayAnswer = turn.liveText || turn.finalText
   const totalTok = turn.metrics.inputTokens + turn.metrics.outputTokens
+  const liveStreamEstTok = turn.isLive
+    ? Math.ceil((turn.liveText.length + (turn.liveThinkingLength || 0)) / 3.5)
+    : 0
+  const cacheDenom = Math.max(turn.metrics.inputTokens, turn.metrics.cachedTokens)
+  const cachedPct =
+    turn.metrics.cachedTokens > 0 && cacheDenom > 0
+      ? Math.min(100, Math.round((turn.metrics.cachedTokens / cacheDenom) * 100))
+      : 0
   const durationLabel = formatDurationMs(turn.metrics.durationMs)
   const stageElapsedLabel = stageElapsedMs >= 300 ? formatDurationMs(stageElapsedMs) : ""
 
-  const metadataItems: Array<{ key: string; node: React.ReactNode }> = []
-  if (displayModel) {
-    metadataItems.push({
-      key: "model",
+  const modelBadgeNode =
+    displayModel || harnessLabel ? (
+      <span className="inline-flex items-center gap-1 text-zinc-400">
+        {displayModel && <span>{displayModel.baseId}</span>}
+        {resolvedEffort && (
+          <span className="px-1 py-0.2 rounded bg-violet-500/15 text-violet-300">
+            {resolvedEffort}
+          </span>
+        )}
+        {harnessLabel && (
+          <span className="px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300">
+            {harnessLabel}
+          </span>
+        )}
+      </span>
+    ) : null
+
+  const liveMetadataItems: Array<{ key: string; node: React.ReactNode }> = []
+  if (turn.isLive) {
+    if (modelBadgeNode) {
+      liveMetadataItems.push({ key: "model", node: modelBadgeNode })
+    }
+    liveMetadataItems.push({
+      key: "live_elapsed",
       node: (
-        <span className="inline-flex items-center gap-1 text-zinc-400">
-          <span>{displayModel.baseId}</span>
-          {displayModel.effort && (
-            <span className="px-1 py-0.2 rounded bg-violet-500/15 text-violet-300">
-              {displayModel.effort}
-            </span>
-          )}
+        <span className="inline-flex items-center gap-0.5 text-zinc-300" title="Время выполнения">
+          <Clock className="w-2.5 h-2.5 text-violet-400" />
+          {formatLiveElapsedMs(liveTurnElapsedMs)}
         </span>
       ),
     })
+    if (totalTok > 0 && liveStreamEstTok > 0) {
+      liveMetadataItems.push({
+        key: "live_tokens",
+        node: (
+          <span
+            className="text-zinc-400"
+            title={`Завершённые шаги: ${turn.metrics.inputTokens}↓ / ${turn.metrics.outputTokens}↑ · Поток: ~${liveStreamEstTok} tok`}
+          >
+            ~{formatTokens(totalTok + liveStreamEstTok)} tok
+            <span className="text-zinc-600 ml-1">
+              ({formatTokens(turn.metrics.inputTokens)}↓/~{formatTokens(turn.metrics.outputTokens + liveStreamEstTok)}↑)
+            </span>
+          </span>
+        ),
+      })
+    } else if (totalTok > 0) {
+      liveMetadataItems.push({
+        key: "live_tokens",
+        node: (
+          <span className="text-zinc-400">
+            {formatTokens(totalTok)} tok
+            <span className="text-zinc-600 ml-1">
+              ({formatTokens(turn.metrics.inputTokens)}↓/{formatTokens(turn.metrics.outputTokens)}↑)
+            </span>
+          </span>
+        ),
+      })
+    } else if (liveStreamEstTok > 0) {
+      liveMetadataItems.push({
+        key: "live_tokens",
+        node: (
+          <span className="text-zinc-400" title="Оценка сгенерированных токенов в реальном времени">
+            ~{formatTokens(liveStreamEstTok)} tok
+          </span>
+        ),
+      })
+    }
+    if (toolCount > 0) {
+      liveMetadataItems.push({
+        key: "live_tools",
+        node: <span className="text-zinc-400">{pluralStepsRu(toolCount)}</span>,
+      })
+    }
+    if (turn.metrics.llmSteps > 0) {
+      liveMetadataItems.push({
+        key: "live_calls",
+        node: <span className="text-zinc-500">{turn.metrics.llmSteps} вызов.</span>,
+      })
+    }
+    if (turn.metrics.costUsd > 0) {
+      liveMetadataItems.push({
+        key: "live_cost",
+        node: <span className="text-emerald-400/90">{formatUsd(turn.metrics.costUsd)}</span>,
+      })
+    }
+    if (turn.metrics.accountLabel) {
+      liveMetadataItems.push({
+        key: "live_account",
+        node: (
+          <span className="text-zinc-500 truncate max-w-[160px]" title={`Аккаунт: ${turn.metrics.accountLabel}`}>
+            {turn.metrics.accountLabel}
+          </span>
+        ),
+      })
+    }
+  }
+
+  const metadataItems: Array<{ key: string; node: React.ReactNode }> = []
+  if (timestampInfo) {
+    metadataItems.push({
+      key: "timestamp",
+      node: (
+        <span className="text-zinc-500" title={timestampInfo.full}>
+          {timestampInfo.short}
+        </span>
+      ),
+    })
+  }
+  if (modelBadgeNode) {
+    metadataItems.push({ key: "model", node: modelBadgeNode })
   }
   if (turn.metrics.orchestratorRoles.length > 0) {
     metadataItems.push({
@@ -1165,7 +1401,7 @@ export function AgentTurnCard({
       key: "tokens",
       node: (
         <span
-          className="text-zinc-400"
+          className="inline-flex items-center text-zinc-400"
           title={`Вход: ${turn.metrics.inputTokens} · Выход: ${turn.metrics.outputTokens}${
             turn.metrics.cachedTokens > 0 ? ` · Кэш: ${turn.metrics.cachedTokens}` : ""
           }`}
@@ -1174,6 +1410,24 @@ export function AgentTurnCard({
           <span className="text-zinc-600 ml-1">
             ({formatTokens(turn.metrics.inputTokens)}↓/{formatTokens(turn.metrics.outputTokens)}↑)
           </span>
+          {cachedPct > 0 && (
+            <span
+              className="ml-1.5 px-1 py-0.2 rounded bg-amber-500/10 text-amber-300/90"
+              title={`Прочитано из кэша промпта: ${formatTokens(turn.metrics.cachedTokens)} tok`}
+            >
+              ⚡{cachedPct}% кэш
+            </span>
+          )}
+        </span>
+      ),
+    })
+  } else {
+    const fallbackChars = (turn.finalText || "").length
+    metadataItems.push({
+      key: "chars_fallback",
+      node: (
+        <span className="text-zinc-500" title="Размер ответа (без телеметрии токенов)">
+          {fallbackChars.toLocaleString("ru-RU")} симв.
         </span>
       ),
     })
@@ -1188,7 +1442,17 @@ export function AgentTurnCard({
       ),
     })
   }
-  if (turn.metrics.llmSteps > 1) {
+  if (toolCount > 0) {
+    metadataItems.push({
+      key: "tool_steps",
+      node: (
+        <span className="text-zinc-500" title="Количество выполненных шагов инструментов">
+          {pluralStepsRu(toolCount)}
+        </span>
+      ),
+    })
+  }
+  if (turn.metrics.llmSteps > 1 || (toolCount > 0 && turn.metrics.llmSteps > 0)) {
     metadataItems.push({
       key: "steps",
       node: (
@@ -1786,10 +2050,34 @@ export function AgentTurnCard({
         </div>
       )}
 
-      {/* ONE Single Footer: Final Execution Telemetry (dot-separated, no proxy country) + Icon-Only Action Buttons */}
-      {!turn.isLive && actionAnchor && (
+      {/* ALWAYS-ON Footer: Real-Time Live Telemetry while running, Completed Telemetry + Action Icons when finished */}
+      {turn.isLive ? (
         <div className="flex flex-wrap items-center justify-between gap-2 pl-1 pr-0.5 text-[10px] text-zinc-500">
-          {/* Execution metadata for the completed response */}
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono min-w-0">
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 animate-pulse ${
+                turn.liveStage?.phase === "writing" || turn.liveText
+                  ? "bg-emerald-400"
+                  : "bg-violet-400"
+              }`}
+            />
+            {liveMetadataItems.map((item, idx) => (
+              <span key={item.key} className="inline-flex items-center gap-1.5 min-w-0">
+                {idx > 0 && <span className="text-zinc-600 select-none">·</span>}
+                {item.node}
+              </span>
+            ))}
+          </div>
+          <span
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/10 border border-violet-500/20 text-[10px] text-violet-300/90 truncate max-w-[240px] shrink-0"
+            title={turn.liveStage?.label || turn.liveStatusLabel}
+          >
+            {turn.liveStage?.label || turn.liveStatusLabel}
+          </span>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 pl-1 pr-0.5 text-[10px] text-zinc-500">
+          {/* Execution metadata for EVERY completed response */}
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono min-w-0">
             {metadataItems.map((item, idx) => (
               <span key={item.key} className="inline-flex items-center gap-1.5 min-w-0">
@@ -1815,15 +2103,17 @@ export function AgentTurnCard({
                 )}
               </button>
             )}
-            <button
-              type="button"
-              disabled={Boolean(isBusy)}
-              onClick={() => onRegenerate(actionAnchor)}
-              className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-              title="Повторить ответ текущей моделью (с откатом изменений этого шага)"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? "animate-spin" : ""}`} />
-            </button>
+            {actionAnchor && (
+              <button
+                type="button"
+                disabled={Boolean(isBusy)}
+                onClick={() => onRegenerate(actionAnchor)}
+                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                title="Повторить ответ текущей моделью (с откатом изменений этого шага)"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? "animate-spin" : ""}`} />
+              </button>
+            )}
             {revertAnchor && (
               <button
                 type="button"

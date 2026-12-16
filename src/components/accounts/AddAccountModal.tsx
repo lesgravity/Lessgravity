@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import {
   AlertTriangle,
-  AppWindow,
   Check,
   ChevronDown,
   ChevronRight,
@@ -14,7 +13,6 @@ import {
   PlugZap,
   RefreshCw,
   ShieldCheck,
-  Trash2,
   X,
 } from "lucide-react"
 import type { EngineApiClient } from "../../api"
@@ -125,8 +123,8 @@ export function AddAccountModal({
   } | null>(null)
   const [manualCallbackInput, setManualCallbackInput] = useState("")
   const [copiedUrl, setCopiedUrl] = useState(false)
-  const [clearingCookies, setClearingCookies] = useState(false)
   const [startingProviderId, setStartingProviderId] = useState<string | null>(null)
+  const oauthHelperActiveRef = useRef(false)
   const [deviceFlow, setDeviceFlow] = useState<{
     deviceCode: string
     userCode: string
@@ -155,7 +153,6 @@ export function AddAccountModal({
     const saved = localStorage.getItem("lg:accountLoginRoute")
     return saved || "auto"
   })
-  const [localOAuthProxy, setLocalOAuthProxy] = useState("")
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [importJson, setImportJson] = useState("")
@@ -211,12 +208,12 @@ export function AddAccountModal({
 
   useEffect(() => {
     if (autoStartOAuth && initialProvider && initialProvider.authKind !== "api_key") {
-      startBrowserSignIn(initialProvider, window.lessgravityDesktop ? "embedded" : "system_browser").catch(() => {})
+      startBrowserSignIn(initialProvider).catch(() => {})
     }
     return () => {
       deviceFlowActiveRef.current = false
+      oauthHelperActiveRef.current = false
       window.lessgravityDesktop?.cancelOAuthHelper().catch(() => {})
-      window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
       if (devicePollRef.current) {
         clearTimeout(devicePollRef.current)
         devicePollRef.current = null
@@ -226,8 +223,8 @@ export function AddAccountModal({
 
   function handleClose() {
     deviceFlowActiveRef.current = false
+    oauthHelperActiveRef.current = false
     window.lessgravityDesktop?.cancelOAuthHelper().catch(() => {})
-    window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
     if (devicePollRef.current) {
       clearTimeout(devicePollRef.current)
       devicePollRef.current = null
@@ -235,43 +232,84 @@ export function AddAccountModal({
     onClose()
   }
 
-  function buildEngineProxyPayload(params: {
-    proxyMode: "auto" | "direct" | "specific"
-    proxyId?: string | null
-    proxyCountry?: string | null
-    preferGoogleClean?: boolean
+  function openUrlInExternalBrowser(url: string) {
+    if (window.lessgravityDesktop) {
+      window.lessgravityDesktop.openExternal(url).catch(() => {})
+    } else {
+      window.open(url, "_blank")
+    }
+  }
+
+  async function runDesktopOAuthListener(waiting: {
+    provider: ProviderCardDef
+    state: string
+    authUrl: string
+    callbackPort: number
+    callbackPath: string
+    authMode?: "browser_callback" | "plugin_auth_code"
+    pluginName?: string
   }) {
-    return {
-      engineUrl: client.baseUrl,
-      authToken: client.apiKey,
-      proxyMode: params.proxyId ? ("specific" as const) : params.proxyMode,
-      proxyId: params.proxyId ?? null,
-      proxyCountry: params.proxyCountry ?? null,
-      preferGoogleClean: Boolean(params.preferGoogleClean),
+    if (!window.lessgravityDesktop) {
+      window.open(waiting.authUrl, "_blank")
+      return
     }
-  }
-
-  async function handleClearOAuthCookies() {
-    if (!window.lessgravityDesktop?.clearOAuthCookies) return
-    setClearingCookies(true)
+    const isPluginAuthCode = waiting.authMode === "plugin_auth_code"
+    setOauthWaiting((prev) =>
+      prev && prev.state === waiting.state
+        ? {
+            ...prev,
+            statusText: isPluginAuthCode
+              ? `Открыли ваш системный браузер (${waiting.pluginName || waiting.provider.name}). Войдите в Google и нажмите «Copy to clipboard» — Lessgravity подхватит код автоматически.`
+              : "Открыли ваш системный браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически.",
+          }
+        : prev
+    )
+    oauthHelperActiveRef.current = true
     try {
-      await window.lessgravityDesktop.clearOAuthCookies()
-      toast.success("Куки встроенного браузера входа очищены")
+      const helperRes = await window.lessgravityDesktop.launchOAuthHelper({
+        authUrl: waiting.authUrl,
+        callbackPort: waiting.callbackPort,
+        callbackPath: waiting.callbackPath,
+        authMode: isPluginAuthCode ? "plugin_auth_code" : "browser_callback",
+        title: `Lessgravity — Вход в ${waiting.provider.name}`,
+      })
+      oauthHelperActiveRef.current = false
+
+      if (helperRes.ok && helperRes.code) {
+        setOauthWaiting((prev) =>
+          prev
+            ? { ...prev, statusText: "Завершаем авторизацию и загружаем реальные модели и квоты..." }
+            : null
+        )
+        const done = await client.post<{ discoveredModels: string[] }>(
+          "/api/accounts/oauth/complete",
+          { state: waiting.state, code: helperRes.code }
+        )
+        toast.success(
+          `${waiting.provider.name} успешно подключён! Загружено реальных моделей: ${done.discoveredModels?.length ?? 0}`
+        )
+        await onAdded()
+        handleClose()
+      } else if (helperRes.error && helperRes.error !== "Авторизация отменена") {
+        toast.error(helperRes.error, `Ошибка входа (${waiting.provider.name})`)
+        setOauthWaiting((prev) =>
+          prev && prev.state === waiting.state
+            ? {
+                ...prev,
+                statusText: `${helperRes.error}. Нажмите «Открыть в браузере снова» или вставьте итоговый URL вручную ниже.`,
+              }
+            : prev
+        )
+      }
     } catch (err) {
-      toast.error(err, "Не удалось очистить куки")
-    } finally {
-      setClearingCookies(false)
+      oauthHelperActiveRef.current = false
+      toast.error(err, `Ошибка входа (${waiting.provider.name})`)
     }
   }
 
-  async function startBrowserSignIn(
-    card: ProviderCardDef,
-    mode: "embedded" | "system_browser" | "isolated_proxy" = window.lessgravityDesktop ? "embedded" : "system_browser"
-  ) {
+  async function startBrowserSignIn(card: ProviderCardDef) {
     if (startingProviderId) return
     setStartingProviderId(card.id)
-    const useEmbedded = Boolean(window.lessgravityDesktop) && mode !== "system_browser"
-    const manualLocalProxy = localOAuthProxy.trim() || undefined
 
     if (card.authKind === "device_oauth") {
       try {
@@ -301,25 +339,7 @@ export function AddAccountModal({
           proxyMode: routeCfg.proxyMode,
         })
         navigator.clipboard.writeText(res.userCode).catch(() => {})
-        if (useEmbedded && window.lessgravityDesktop?.openInAppAuthWindow) {
-          const proxyTag = res.resolvedProxyName ? ` (${res.resolvedProxyName})` : ""
-          window.lessgravityDesktop
-            .openInAppAuthWindow({
-              authUrl: res.verificationUri,
-              title: `Lessgravity — Вход в GitHub Copilot${proxyTag}`,
-              proxyRules: manualLocalProxy,
-              engineProxy: buildEngineProxyPayload({
-                proxyMode: routeCfg.proxyMode,
-                proxyId: res.resolvedProxyId ?? routeCfg.proxyId,
-                proxyCountry: res.resolvedProxyCountry ?? routeCfg.proxyCountry,
-              }),
-            })
-            .catch(() => {})
-        } else if (window.lessgravityDesktop) {
-          window.lessgravityDesktop.openExternal(res.verificationUri).catch(() => {})
-        } else {
-          window.open(res.verificationUri, "_blank")
-        }
+        openUrlInExternalBrowser(res.verificationUri)
 
         if (devicePollRef.current) clearTimeout(devicePollRef.current)
         deviceFlowActiveRef.current = true
@@ -340,7 +360,6 @@ export function AddAccountModal({
               if (!deviceFlowActiveRef.current) return
               if (poll.status === "completed") {
                 deviceFlowActiveRef.current = false
-                window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
                 toast.success(
                   `GitHub Copilot подключён! Найдено моделей: ${poll.discoveredModels?.length ?? 0}`
                 )
@@ -350,14 +369,12 @@ export function AddAccountModal({
               }
               if (poll.status === "expired") {
                 deviceFlowActiveRef.current = false
-                window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
                 toast.error("Код GitHub истёк, попробуйте ещё раз.")
                 setDeviceFlow(null)
                 return
               }
               if (poll.status === "error") {
                 deviceFlowActiveRef.current = false
-                window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
                 toast.error(poll.error || "Ошибка авторизации GitHub Copilot")
                 setDeviceFlow(null)
                 return
@@ -405,25 +422,7 @@ export function AddAccountModal({
           resolvedProxyCountry: res.resolvedProxyCountry ?? routeCfg.proxyCountry,
           proxyMode: routeCfg.proxyMode,
         })
-        if (useEmbedded && window.lessgravityDesktop?.openInAppAuthWindow) {
-          const proxyTag = res.resolvedProxyName ? ` (${res.resolvedProxyName})` : ""
-          window.lessgravityDesktop
-            .openInAppAuthWindow({
-              authUrl: res.authorizeUrl,
-              title: `Lessgravity — Вход в ZCode (Z.ai)${proxyTag}`,
-              proxyRules: manualLocalProxy,
-              engineProxy: buildEngineProxyPayload({
-                proxyMode: routeCfg.proxyMode,
-                proxyId: res.resolvedProxyId ?? routeCfg.proxyId,
-                proxyCountry: res.resolvedProxyCountry ?? routeCfg.proxyCountry,
-              }),
-            })
-            .catch(() => {})
-        } else if (window.lessgravityDesktop) {
-          window.lessgravityDesktop.openExternal(res.authorizeUrl).catch(() => {})
-        } else {
-          window.open(res.authorizeUrl, "_blank")
-        }
+        openUrlInExternalBrowser(res.authorizeUrl)
 
         if (devicePollRef.current) clearTimeout(devicePollRef.current)
         deviceFlowActiveRef.current = true
@@ -443,7 +442,6 @@ export function AddAccountModal({
               if (!deviceFlowActiveRef.current) return
               if (poll.status === "completed") {
                 deviceFlowActiveRef.current = false
-                window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
                 toast.success(
                   `ZCode (Z.ai) подключён! Найдено моделей: ${poll.discoveredModels?.length ?? 0}`
                 )
@@ -453,14 +451,12 @@ export function AddAccountModal({
               }
               if (poll.status === "expired") {
                 deviceFlowActiveRef.current = false
-                window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
                 toast.error("Сессия входа ZCode истекла, попробуйте ещё раз.")
                 setZcodeFlow(null)
                 return
               }
               if (poll.status === "error") {
                 deviceFlowActiveRef.current = false
-                window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
                 toast.error(poll.error || "Ошибка авторизации ZCode")
                 setZcodeFlow(null)
                 return
@@ -505,13 +501,8 @@ export function AddAccountModal({
       const isPluginAuthCode = startRes.authMode === "plugin_auth_code"
       const effectiveProxyId = startRes.resolvedProxyId ?? routeCfg.proxyId
       const effectiveProxyCountry = startRes.resolvedProxyCountry ?? routeCfg.proxyCountry
-      const proxyLabel = startRes.resolvedProxyName
-        ? `через прокси «${startRes.resolvedProxyName}»`
-        : routeCfg.proxyMode === "direct"
-          ? "напрямую (без прокси)"
-          : "через прокси приложения"
 
-      setOauthWaiting({
+      const nextWaiting = {
         provider: card,
         state: startRes.state,
         authUrl: startRes.authUrl,
@@ -524,60 +515,13 @@ export function AddAccountModal({
         resolvedProxyCountry: effectiveProxyCountry,
         googleGeoWarning: startRes.googleGeoWarning ?? null,
         proxyMode: routeCfg.proxyMode,
-        statusText: useEmbedded
-          ? isPluginAuthCode
-            ? `Открыли защищённое окно браузера (${proxyLabel}, куки сохраняются в appData). Войдите в Google и нажмите «Copy to clipboard» — Lessgravity сам подхватит код и подключит аккаунт через ${startRes.pluginName || card.name}.`
-            : `Открыли защищённое окно браузера (${proxyLabel}, куки сохраняются в appData). Войдите в аккаунт и нажмите «Разрешить» — вход завершится автоматически.`
-          : isPluginAuthCode
-            ? `Вход через официальный плагин ${startRes.pluginName || card.name} (agy --hub). Войдите в Google в браузере и нажмите «Copy to clipboard» (или вставьте код ниже).`
-            : "Открыли ваш браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически.",
-      })
-
-      if (window.lessgravityDesktop) {
-        const proxyTag = startRes.resolvedProxyName ? ` (${startRes.resolvedProxyName})` : ""
-        const helperRes = await window.lessgravityDesktop.launchOAuthHelper({
-          authUrl: startRes.authUrl,
-          callbackPort: startRes.callbackPort,
-          callbackPath: startRes.callbackPath,
-          mode: useEmbedded ? "embedded" : "system_browser",
-          authMode: isPluginAuthCode ? "plugin_auth_code" : "browser_callback",
-          title: `Lessgravity — Вход в ${card.name}${proxyTag}`,
-          proxyRules: manualLocalProxy,
-          engineProxy: useEmbedded
-            ? buildEngineProxyPayload({
-                proxyMode: routeCfg.proxyMode,
-                proxyId: effectiveProxyId,
-                proxyCountry: effectiveProxyCountry,
-                preferGoogleClean: card.id === "antigravity" || card.id === "gemini",
-              })
-            : undefined,
-        })
-
-        if (helperRes.ok && helperRes.code) {
-          setOauthWaiting((prev) =>
-            prev
-              ? { ...prev, statusText: "Завершаем авторизацию и загружаем реальные модели и квоты..." }
-              : null
-          )
-          const done = await client.post<{ discoveredModels: string[] }>(
-            "/api/accounts/oauth/complete",
-            { state: startRes.state, code: helperRes.code }
-          )
-          toast.success(
-            `${card.name} успешно подключён! Загружено реальных моделей: ${done.discoveredModels?.length ?? 0}`
-          )
-          await onAdded()
-          handleClose()
-        } else if (
-          helperRes.error &&
-          helperRes.error !== "Авторизация отменена" &&
-          helperRes.error !== "Окно авторизации закрыто до завершения"
-        ) {
-          toast.error(helperRes.error, `Ошибка входа (${card.name})`)
-        }
-      } else {
-        window.open(startRes.authUrl, "_blank")
+        statusText: isPluginAuthCode
+          ? `Открыли ваш системный браузер (${startRes.pluginName || card.name}). Войдите в Google и нажмите «Copy to clipboard» — Lessgravity подхватит код автоматически.`
+          : "Открыли ваш системный браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически.",
       }
+      setOauthWaiting(nextWaiting)
+
+      await runDesktopOAuthListener(nextWaiting)
     } catch (err) {
       setStartingProviderId(null)
       toast.error(err, `Ошибка авторизации (${card.name})`)
@@ -1199,79 +1143,22 @@ export function AddAccountModal({
                 )}
                 <p className="text-xs text-zinc-300 max-w-md mx-auto">{oauthWaiting.statusText}</p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                  {window.lessgravityDesktop && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const cur = oauthWaiting
-                        window.lessgravityDesktop
-                          ?.launchOAuthHelper({
-                            authUrl: cur.authUrl,
-                            callbackPort: cur.callbackPort,
-                            callbackPath: cur.callbackPath,
-                            mode: "embedded",
-                            authMode: cur.authMode || "browser_callback",
-                            title: `Lessgravity — Вход в ${cur.provider.name}${cur.resolvedProxyName ? ` (${cur.resolvedProxyName})` : ""}`,
-                            proxyRules: localOAuthProxy.trim() || undefined,
-                            engineProxy: buildEngineProxyPayload({
-                              proxyMode: cur.proxyMode,
-                              proxyId: cur.resolvedProxyId,
-                              proxyCountry: cur.resolvedProxyCountry,
-                              preferGoogleClean:
-                                cur.provider.id === "antigravity" || cur.provider.id === "gemini",
-                            }),
-                          })
-                          .then(async (helperRes) => {
-                            if (helperRes.ok && helperRes.code) {
-                              setOauthWaiting((prev) =>
-                                prev
-                                  ? {
-                                      ...prev,
-                                      statusText:
-                                        "Завершаем авторизацию и загружаем реальные модели и квоты...",
-                                    }
-                                  : null
-                              )
-                              const done = await client.post<{ discoveredModels: string[] }>(
-                                "/api/accounts/oauth/complete",
-                                { state: cur.state, code: helperRes.code }
-                              )
-                              toast.success(
-                                `${cur.provider.name} успешно подключён! Загружено реальных моделей: ${done.discoveredModels?.length ?? 0}`
-                              )
-                              await onAdded()
-                              handleClose()
-                            } else if (
-                              helperRes.error &&
-                              helperRes.error !== "Авторизация отменена" &&
-                              helperRes.error !== "Окно авторизации закрыто до завершения"
-                            ) {
-                              toast.error(helperRes.error, `Ошибка входа (${cur.provider.name})`)
-                            }
-                          })
-                          .catch((err) => toast.error(err, `Ошибка входа (${cur.provider.name})`))
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
-                    >
-                      <AppWindow className="w-3.5 h-3.5" /> Открыть окно входа снова
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => {
                       if (window.lessgravityDesktop) {
-                        window.lessgravityDesktop.openExternal(oauthWaiting.authUrl)
+                        if (oauthHelperActiveRef.current) {
+                          window.lessgravityDesktop.openExternal(oauthWaiting.authUrl).catch(() => {})
+                        } else {
+                          void runDesktopOAuthListener(oauthWaiting)
+                        }
                       } else {
                         window.open(oauthWaiting.authUrl, "_blank")
                       }
                     }}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs cursor-pointer ${
-                      window.lessgravityDesktop
-                        ? "bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200"
-                        : "bg-violet-600 hover:bg-violet-500 font-semibold text-white"
-                    }`}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" /> Во внешнем браузере
+                    <ExternalLink className="w-3.5 h-3.5" /> Открыть в браузере снова
                   </button>
                   <button
                     type="button"
@@ -1320,6 +1207,7 @@ export function AddAccountModal({
                 <button
                   type="button"
                   onClick={() => {
+                    oauthHelperActiveRef.current = false
                     window.lessgravityDesktop?.cancelOAuthHelper().catch(() => {})
                     setOauthWaiting(null)
                   }}
@@ -1327,18 +1215,6 @@ export function AddAccountModal({
                 >
                   ← Выбрать другой сервис
                 </button>
-                {window.lessgravityDesktop?.clearOAuthCookies && (
-                  <button
-                    type="button"
-                    disabled={clearingCookies}
-                    onClick={handleClearOAuthCookies}
-                    className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-rose-300 cursor-pointer"
-                    title="Удалить сохранённые куки встроенного браузера входа (для смены аккаунта)"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    Очистить куки входа
-                  </button>
-                )}
               </div>
             </div>
           ) : zcodeFlow ? (
@@ -1352,45 +1228,15 @@ export function AddAccountModal({
                 </div>
               )}
               <p className="text-xs text-zinc-300 max-w-md mx-auto">
-                {window.lessgravityDesktop
-                  ? "Открыли встроенное окно входа Z.ai через выбранный прокси (куки сохраняются в appData). Подтвердите вход — Lessgravity автоматически получит токен, тариф и модели."
-                  : "Открыли страницу входа Z.ai в вашем браузере. Подтвердите вход — Lessgravity автоматически получит токен, активный тариф и модели ZCode."}
+                Открыли страницу входа Z.ai в вашем системном браузере. Подтвердите вход — Lessgravity автоматически получит токен, активный тариф и модели ZCode.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {window.lessgravityDesktop?.openInAppAuthWindow && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.lessgravityDesktop
-                        ?.openInAppAuthWindow?.({
-                          authUrl: zcodeFlow.authorizeUrl,
-                          title: `Lessgravity — Вход в ZCode (Z.ai)${zcodeFlow.resolvedProxyName ? ` (${zcodeFlow.resolvedProxyName})` : ""}`,
-                          proxyRules: localOAuthProxy.trim() || undefined,
-                          engineProxy: buildEngineProxyPayload({
-                            proxyMode: zcodeFlow.proxyMode,
-                            proxyId: zcodeFlow.resolvedProxyId,
-                            proxyCountry: zcodeFlow.resolvedProxyCountry,
-                          }),
-                        })
-                        .catch(() => {})
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    <AppWindow className="w-3.5 h-3.5" /> Открыть окно входа снова
-                  </button>
-                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    if (window.lessgravityDesktop) {
-                      window.lessgravityDesktop.openExternal(zcodeFlow.authorizeUrl)
-                    } else {
-                      window.open(zcodeFlow.authorizeUrl, "_blank")
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs text-zinc-200 cursor-pointer"
+                  onClick={() => openUrlInExternalBrowser(zcodeFlow.authorizeUrl)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" /> Во внешнем браузере
+                  <ExternalLink className="w-3.5 h-3.5" /> Открыть в браузере снова
                 </button>
                 <button
                   type="button"
@@ -1409,7 +1255,6 @@ export function AddAccountModal({
                 type="button"
                 onClick={() => {
                   deviceFlowActiveRef.current = false
-                  window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
                   if (devicePollRef.current) {
                     clearTimeout(devicePollRef.current)
                     devicePollRef.current = null
@@ -1431,7 +1276,7 @@ export function AddAccountModal({
                 </div>
               )}
               <p className="text-xs text-zinc-300">
-                Код уже скопирован в буфер обмена — вставьте его в открывшемся окне GitHub:
+                Код уже скопирован в буфер обмена — вставьте его на открывшейся странице GitHub в вашем браузере:
               </p>
               <div className="inline-flex items-center gap-3 px-5 py-3 rounded-2xl bg-black/50 border border-white/[0.12]">
                 <span className="text-2xl font-mono font-bold tracking-[0.2em] text-cyan-300">
@@ -1450,47 +1295,18 @@ export function AddAccountModal({
                 Ждём подтверждения...
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {window.lessgravityDesktop?.openInAppAuthWindow && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.lessgravityDesktop
-                        ?.openInAppAuthWindow?.({
-                          authUrl: deviceFlow.verificationUri,
-                          title: `Lessgravity — Вход в GitHub Copilot${deviceFlow.resolvedProxyName ? ` (${deviceFlow.resolvedProxyName})` : ""}`,
-                          proxyRules: localOAuthProxy.trim() || undefined,
-                          engineProxy: buildEngineProxyPayload({
-                            proxyMode: deviceFlow.proxyMode,
-                            proxyId: deviceFlow.resolvedProxyId,
-                            proxyCountry: deviceFlow.resolvedProxyCountry,
-                          }),
-                        })
-                        .catch(() => {})
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600/80 hover:bg-cyan-500 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    <AppWindow className="w-3.5 h-3.5" /> Открыть окно входа снова
-                  </button>
-                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    if (window.lessgravityDesktop) {
-                      window.lessgravityDesktop.openExternal(deviceFlow.verificationUri)
-                    } else {
-                      window.open(deviceFlow.verificationUri, "_blank")
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs text-zinc-200 cursor-pointer"
+                  onClick={() => openUrlInExternalBrowser(deviceFlow.verificationUri)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600/80 hover:bg-cyan-500 text-xs font-semibold text-white cursor-pointer"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" /> Во внешнем браузере
+                  <ExternalLink className="w-3.5 h-3.5" /> Открыть в браузере снова
                 </button>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   deviceFlowActiveRef.current = false
-                  window.lessgravityDesktop?.closeInAppAuthWindow?.().catch(() => {})
                   if (devicePollRef.current) {
                     clearTimeout(devicePollRef.current)
                     devicePollRef.current = null
@@ -1610,9 +1426,7 @@ export function AddAccountModal({
               <div>
                 <div className="text-xs font-semibold text-zinc-300 mb-2.5 flex items-center gap-1.5">
                   <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                  {window.lessgravityDesktop
-                    ? "Подписки — встроенный вход через прокси приложения (куки в appData)"
-                    : "Подписки — вход в 1 клик через ваш браузер"}
+                  Подписки — вход в 1 клик через ваш системный браузер
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {PROVIDER_CARDS.filter((c) => c.category === "subscription").map((card) => (
@@ -1630,22 +1444,17 @@ export function AddAccountModal({
                           disabled={startingProviderId !== null}
                           onClick={() => {
                             setSelectedProvider(card)
-                            startBrowserSignIn(card, window.lessgravityDesktop ? "embedded" : "system_browser")
+                            startBrowserSignIn(card)
                           }}
                           className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-60 text-xs font-semibold text-white transition cursor-pointer"
                         >
                           {startingProviderId === card.id ? (
                             <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" /> Запуск окна входа...
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" /> Открытие браузера...
                             </>
                           ) : (
                             <>
-                              {window.lessgravityDesktop ? (
-                                <AppWindow className="w-3.5 h-3.5" />
-                              ) : (
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              )}{" "}
-                              Авторизоваться
+                              <ExternalLink className="w-3.5 h-3.5" /> Авторизоваться
                             </>
                           )}
                         </button>
@@ -1666,44 +1475,6 @@ export function AddAccountModal({
                     </div>
                   ))}
                 </div>
-
-                {window.lessgravityDesktop && (
-                  <div className="mt-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowAdvanced((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300 cursor-pointer"
-                    >
-                      {showAdvanced ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                      Дополнительно: внешний браузер или ручной локальный прокси
-                    </button>
-                    {showAdvanced && (
-                      <div className="mt-2 p-3 rounded-xl bg-[#0b0c12] border border-white/[0.08] space-y-2">
-                        <input
-                          value={localOAuthProxy}
-                          onChange={(e) => setLocalOAuthProxy(e.target.value)}
-                          placeholder="Опционально: локальный прокси вместо серверного (например, socks5://127.0.0.1:1080)"
-                          className="w-full rounded-lg bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs font-mono text-zinc-100"
-                        />
-                        <div className="flex flex-wrap gap-1.5">
-                          {PROVIDER_CARDS.filter((c) => c.category === "subscription").map((c) => (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => {
-                                setSelectedProvider(c)
-                                startBrowserSignIn(c, "system_browser")
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-[11px] text-zinc-300 cursor-pointer"
-                            >
-                              Внешний браузер: {c.name}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
 
               <div>
@@ -1732,12 +1503,12 @@ export function AddAccountModal({
           )}
         </div>
 
-        {/* Bottom bar: Country / Direct proxy selection + cookie reset */}
+        {/* Bottom bar: Country / Direct proxy selection for account requests */}
         {modalTab === "quick" && !oauthWaiting && !deviceFlow && !zcodeFlow && (
           <div className="px-5 py-3 border-t border-white/[0.08] bg-[#0d0e17] flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs text-zinc-300">
               <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span>Прокси для окна входа и аккаунта:</span>
+              <span>Прокси для запросов аккаунта:</span>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <select
@@ -1766,18 +1537,6 @@ export function AddAccountModal({
                   </optgroup>
                 )}
               </select>
-              {window.lessgravityDesktop?.clearOAuthCookies && (
-                <button
-                  type="button"
-                  disabled={clearingCookies}
-                  onClick={handleClearOAuthCookies}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-rose-500/15 border border-white/[0.08] hover:border-rose-500/35 text-[11px] text-zinc-400 hover:text-rose-200 transition cursor-pointer"
-                  title="Очистить сохранённые куки встроенного окна входа (хранятся в appData)"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Сбросить куки
-                </button>
-              )}
             </div>
           </div>
         )}

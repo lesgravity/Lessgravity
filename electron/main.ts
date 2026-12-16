@@ -7,11 +7,7 @@ import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
 import { scanHostLocalApis, type ScanHostLocalApisOptions } from "./local-api-scanner"
 import {
   cancelActiveOAuthHelper,
-  clearOAuthCookies,
-  closeInAppAuthWindow,
-  openInAppAuthWindow,
   runLocalOAuthHelper,
-  type InAppAuthWindowOptions,
   type LocalOAuthFlowOptions,
 } from "./oauth-helper"
 import { PcBridgeClient } from "./pc-bridge-client"
@@ -399,18 +395,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     })
   )
   ipcMain.handle("oauth:cancel", async () => {
-    cancelActiveOAuthHelper()
-    await closeInAppAuthWindow()
+    await cancelActiveOAuthHelper()
     return true
   })
-  ipcMain.handle("oauth:open-window", (_e, options: InAppAuthWindowOptions) =>
-    openInAppAuthWindow(options)
-  )
-  ipcMain.handle("oauth:close-window", async () => {
-    await closeInAppAuthWindow()
-    return true
-  })
-  ipcMain.handle("oauth:clear-cookies", () => clearOAuthCookies())
   ipcMain.handle("shell:open-external", (_e, url: string) => shell.openExternal(url))
   ipcMain.handle("shell:open-path", (_e, targetPath: string) => shell.openPath(targetPath))
   ipcMain.handle("dialog:pick-folder", async (_e, defaultPath?: string, title?: string) => {
@@ -464,6 +451,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 })
 
 app.on("before-quit", () => {
+  void cancelActiveOAuthHelper()
   pcBridge?.shutdown()
 })
 

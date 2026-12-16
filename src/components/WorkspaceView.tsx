@@ -20,7 +20,7 @@ import {
   Upload,
   X,
 } from "lucide-react"
-import { formatTokens, formatUsd, useDisplayCurrency, type EngineApiClient } from "../api"
+import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency, type EngineApiClient } from "../api"
 import { toast } from "../toast"
 import { downloadBlob } from "../utils/format"
 import {
@@ -32,6 +32,8 @@ import {
 } from "./ContextMenu"
 import {
   AgentTurnCard,
+  formatHarnessBadgeLabel,
+  formatMessageTimestamp,
   groupSessionMessages,
   type LiveStageEvent,
   type LiveToolEvent,
@@ -124,6 +126,7 @@ export function WorkspaceView({
   const [streamingThinking, setStreamingThinking] = useState("")
   const [activeTools, setActiveTools] = useState<Record<string, LiveToolEvent>>({})
   const [liveStage, setLiveStage] = useState<LiveStageEvent | null>(null)
+  const [runStartedAt, setRunStartedAt] = useState<number | null>(null)
   const textDeltaBufRef = useRef("")
   const thinkingDeltaBufRef = useRef("")
   const streamRafRef = useRef<number | null>(null)
@@ -279,9 +282,17 @@ export function WorkspaceView({
       setPrompt(draftsRef.current[activeSessionId] || "")
       setUndoEnhancePrompt(null)
       setHistoryCursor(-1)
+      setRunStartedAt(null)
     }
     prevSessionIdRef.current = activeSessionId
   }, [activeSessionId])
+
+  const activeEffectiveEffort = useMemo(
+    () =>
+      resolveEffectiveEffort(models, activeSession?.model || selectedModel, selectedEffort) ||
+      activeSession?.metadata?.reasoningEffort,
+    [models, activeSession?.model, activeSession?.metadata?.reasoningEffort, selectedModel, selectedEffort]
+  )
 
   const timelineEntries = useMemo(
     () =>
@@ -293,8 +304,26 @@ export function WorkspaceView({
         activeTools,
         liveStage,
         sending,
+        activeModel: activeSession?.model || selectedModel,
+        activeEffort: activeEffectiveEffort,
+        activeHarness: normalizeClientHarnessId(activeSession?.runtime || selectedHarness),
+        runStartedAt,
       }),
-    [messages, activeSession?.status, streamingThinking, streamingText, activeTools, liveStage, sending]
+    [
+      messages,
+      activeSession?.status,
+      activeSession?.model,
+      activeSession?.runtime,
+      streamingThinking,
+      streamingText,
+      activeTools,
+      liveStage,
+      sending,
+      selectedModel,
+      selectedHarness,
+      activeEffectiveEffort,
+      runStartedAt,
+    ]
   )
 
   async function loadSessionsAndModels() {
@@ -357,6 +386,14 @@ export function WorkspaceView({
     setSessions((prev) => prev.map((s) => (s.id === detail.session.id ? detail.session : s)))
     if (detail.session.status === "idle" || detail.session.status === "error") {
       setLiveStage(null)
+      setRunStartedAt(null)
+    } else if (
+      detail.session.status === "running" ||
+      detail.session.status === "awaiting_pc_approval"
+    ) {
+      const lastUser = [...(detail.messages || [])].reverse().find((m) => m.role === "user")
+      const fallbackTs = lastUser?.createdAt ? Date.parse(lastUser.createdAt) : Date.now()
+      setRunStartedAt((prev) => prev ?? (Number.isFinite(fallbackTs) ? fallbackTs : Date.now()))
     }
     setSelectedModel(detail.session.model || "auto")
     setSelectedHarness(normalizeClientHarnessId(detail.session.runtime))
@@ -562,10 +599,15 @@ export function WorkspaceView({
             )
           )
         }
-        if (event.sessionId === activeSessionId && (st === "idle" || st === "error")) {
-          resetStreamingBuffers()
-          setActiveTools({})
-          setLiveStage(null)
+        if (event.sessionId === activeSessionId) {
+          if (st === "running") {
+            setRunStartedAt((prev) => prev ?? Date.now())
+          } else if (st === "idle" || st === "error") {
+            resetStreamingBuffers()
+            setActiveTools({})
+            setLiveStage(null)
+            setRunStartedAt(null)
+          }
         }
         const action = String(event.payload?.action || "")
         if (activeSessionId && event.sessionId === activeSessionId) {
@@ -801,7 +843,9 @@ export function WorkspaceView({
       activeSession?.status === "awaiting_user_input"
     setSending(true)
     if (!isCurrentlyBusy) {
-      setLiveStage({ phase: "sending", label: "Отправка запроса на сервер...", startedAt: Date.now() })
+      const now = Date.now()
+      setRunStartedAt(now)
+      setLiveStage({ phase: "sending", label: "Отправка запроса на сервер...", startedAt: now })
     }
     try {
       let sid = activeSessionId
@@ -841,7 +885,10 @@ export function WorkspaceView({
         await loadSessionDetails(sid)
       }
     } catch (err) {
-      if (!isCurrentlyBusy) setLiveStage(null)
+      if (!isCurrentlyBusy) {
+        setLiveStage(null)
+        setRunStartedAt(null)
+      }
       if (!overrideAttachments && attachmentsToSend.length > 0) {
         setPendingAttachments(attachmentsToSend)
       }
@@ -902,7 +949,9 @@ export function WorkspaceView({
   async function handleRunNextQueued(itemId?: string) {
     if (!activeSessionId || sending) return
     setSending(true)
-    setLiveStage({ phase: "sending", label: "Запуск следующего сообщения из очереди...", startedAt: Date.now() })
+    const now = Date.now()
+    setRunStartedAt(now)
+    setLiveStage({ phase: "sending", label: "Запуск следующего сообщения из очереди...", startedAt: now })
     try {
       const res = await client.post<{ queue: QueuedSessionMessage[] }>(
         `/api/sessions/${activeSessionId}/queue/run-next`,
@@ -912,6 +961,7 @@ export function WorkspaceView({
       await loadSessionDetails(activeSessionId)
     } catch (err) {
       setLiveStage(null)
+      setRunStartedAt(null)
       toast.error(err, "Не удалось запустить сообщение из очереди")
     } finally {
       setSending(false)
@@ -994,6 +1044,7 @@ export function WorkspaceView({
     setStreamingThinking("")
     setActiveTools({})
     setLiveStage(null)
+    setRunStartedAt(null)
     setSending(false)
     setSessions((prev) =>
       prev.map((s) =>
@@ -1050,7 +1101,9 @@ export function WorkspaceView({
     setSending(true)
     resetStreamingBuffers()
     setActiveTools({})
-    setLiveStage({ phase: "sending", label: "Возобновление задачи...", startedAt: Date.now() })
+    const now = Date.now()
+    setRunStartedAt(now)
+    setLiveStage({ phase: "sending", label: "Возобновление задачи...", startedAt: now })
     try {
       isNearBottomRef.current = true
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
@@ -1062,6 +1115,7 @@ export function WorkspaceView({
       await loadSessionDetails(activeSessionId)
     } catch (err) {
       setLiveStage(null)
+      setRunStartedAt(null)
       toast.error(err, "Не удалось продолжить выполнение")
     } finally {
       setSending(false)
@@ -1081,7 +1135,9 @@ export function WorkspaceView({
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
       setStreamingText("")
       setStreamingThinking("")
-      setLiveStage({ phase: "sending", label: "Перезапуск запроса...", startedAt: Date.now() })
+      const now = Date.now()
+      setRunStartedAt(now)
+      setLiveStage({ phase: "sending", label: "Перезапуск запроса...", startedAt: now })
       await client.post(`/api/sessions/${activeSessionId}/messages/${msgId}/edit`, {
         content: editingText.trim(),
         model: selectedModel,
@@ -1094,6 +1150,7 @@ export function WorkspaceView({
       await loadSessionDetails(activeSessionId)
     } catch (err) {
       setLiveStage(null)
+      setRunStartedAt(null)
       toast.error(err, "Не удалось перезапустить запрос")
     } finally {
       setActionBusyId(null)
@@ -1128,7 +1185,9 @@ export function WorkspaceView({
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
       setStreamingText("")
       setStreamingThinking("")
-      setLiveStage({ phase: "sending", label: "Повторная генерация ответа...", startedAt: Date.now() })
+      const now = Date.now()
+      setRunStartedAt(now)
+      setLiveStage({ phase: "sending", label: "Повторная генерация ответа...", startedAt: now })
       await client.post(`/api/sessions/${activeSessionId}/messages/${msg.id}/regenerate`, {
         model: selectedModel,
         permissionMode,
@@ -1138,6 +1197,7 @@ export function WorkspaceView({
       await loadSessionDetails(activeSessionId)
     } catch (err) {
       setLiveStage(null)
+      setRunStartedAt(null)
       toast.error(err, "Не удалось перегенерировать ответ")
     } finally {
       setActionBusyId(null)
@@ -1819,9 +1879,103 @@ export function WorkspaceView({
               </div>
             </div>
           ) : (
-            timelineEntries.map((entry) => {
+            timelineEntries.map((entry, entryIdx) => {
               if (entry.kind === "user") {
                 const m = entry.message
+                const nextEntry = timelineEntries[entryIdx + 1]
+                const pairedTurn = nextEntry && nextEntry.kind === "agent_turn" ? nextEntry : null
+                const isLastMessage = entryIdx === timelineEntries.length - 1
+                const userTs = formatMessageTimestamp(m.createdAt)
+                const charCount = (m.content || "").length
+                const estTokens = charCount > 0 ? Math.max(1, Math.ceil(charCount / 3.5)) : 0
+                const imgCount = (m.attachments || []).filter((a) => a.kind === "image").length
+                const fileCount = (m.attachments || []).filter((a) => a.kind !== "image").length
+                const pluralFilesCount = (n: number) => {
+                  const mod100 = n % 100
+                  const mod10 = n % 10
+                  if (mod100 >= 11 && mod100 <= 14) return `${n} файлов`
+                  if (mod10 === 1) return `${n} файл`
+                  if (mod10 >= 2 && mod10 <= 4) return `${n} файла`
+                  return `${n} файлов`
+                }
+                const pairedModelRaw =
+                  pairedTurn?.model ||
+                  m.model ||
+                  (pairedTurn?.isLive || isLastMessage ? activeSession?.model || selectedModel : "")
+                const pairedModelParsed = pairedModelRaw ? splitModelEffort(pairedModelRaw) : null
+                const pairedEffort =
+                  pairedModelParsed?.effort || pairedTurn?.effort || ""
+                const pairedHarnessLabel = formatHarnessBadgeLabel(
+                  pairedTurn?.harness ||
+                    (isLastMessage ? normalizeClientHarnessId(activeSession?.runtime || selectedHarness) : "")
+                )
+
+                const userMetaItems: Array<{ key: string; node: React.ReactNode }> = []
+                if (userTs) {
+                  userMetaItems.push({
+                    key: "ts",
+                    node: (
+                      <span className="text-zinc-500" title={userTs.full}>
+                        {userTs.short}
+                      </span>
+                    ),
+                  })
+                }
+                if (charCount > 0) {
+                  userMetaItems.push({
+                    key: "chars",
+                    node: (
+                      <span className="text-zinc-500">
+                        {charCount.toLocaleString("ru-RU")} симв.
+                      </span>
+                    ),
+                  })
+                  userMetaItems.push({
+                    key: "est_tok",
+                    node: (
+                      <span className="text-zinc-500" title="Примерный объём запроса в токенах">
+                        ~{formatTokens(estTokens)} tok
+                      </span>
+                    ),
+                  })
+                }
+                if (imgCount > 0) {
+                  userMetaItems.push({
+                    key: "imgs",
+                    node: <span className="text-cyan-400/80">{imgCount} фото</span>,
+                  })
+                }
+                if (fileCount > 0) {
+                  userMetaItems.push({
+                    key: "files",
+                    node: <span className="text-violet-300/80">{pluralFilesCount(fileCount)}</span>,
+                  })
+                }
+                if (pairedModelParsed || pairedHarnessLabel) {
+                  userMetaItems.push({
+                    key: "target",
+                    node: (
+                      <span className="inline-flex items-center gap-1 text-zinc-400">
+                        {pairedModelParsed && (
+                          <span className="truncate max-w-[160px]" title={`Модель ответа: ${pairedModelRaw}`}>
+                            → {pairedModelParsed.baseId}
+                          </span>
+                        )}
+                        {pairedEffort && (
+                          <span className="px-1 py-0.2 rounded bg-violet-500/15 text-violet-300">
+                            {pairedEffort}
+                          </span>
+                        )}
+                        {pairedHarnessLabel && (
+                          <span className="px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300">
+                            {pairedHarnessLabel}
+                          </span>
+                        )}
+                      </span>
+                    ),
+                  })
+                }
+
                 return (
                   <div key={entry.id} className="group flex flex-col items-end w-full min-w-0">
                     <div className="max-w-[82%] min-w-0 flex flex-col items-end gap-1">
@@ -1984,40 +2138,52 @@ export function WorkspaceView({
                               </div>
                             )}
                           </div>
-                          <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition text-zinc-400 pr-1">
-                            <button
-                              type="button"
-                              onClick={() => handleCopyText(m.id, m.content)}
-                              className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                              title={copiedMsgId === m.id ? "Скопировано" : "Копировать сообщение"}
-                            >
-                              {copiedMsgId === m.id ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={actionBusyId === m.id}
-                              onClick={() => {
-                                setEditingMsgId(m.id)
-                                setEditingText(m.content)
-                              }}
-                              className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                              title="Изменить запрос и перезапустить отсюда"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={actionBusyId === m.id}
-                              onClick={() => handleRevertMessage(m, true)}
-                              className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
-                              title="Отменить этот шаг и откатить изменения файлов в песочнице"
-                            >
-                              <Undo2 className="w-3.5 h-3.5" />
-                            </button>
+                          <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 pr-1 w-full">
+                            {userMetaItems.length > 0 && (
+                              <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[10px] font-mono text-zinc-500 min-w-0">
+                                {userMetaItems.map((item, idx) => (
+                                  <span key={item.key} className="inline-flex items-center gap-1.5 min-w-0">
+                                    {idx > 0 && <span className="text-zinc-600 select-none">·</span>}
+                                    {item.node}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition text-zinc-400 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText(m.id, m.content)}
+                                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                                title={copiedMsgId === m.id ? "Скопировано" : "Копировать сообщение"}
+                              >
+                                {copiedMsgId === m.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={actionBusyId === m.id}
+                                onClick={() => {
+                                  setEditingMsgId(m.id)
+                                  setEditingText(m.content)
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                                title="Изменить запрос и перезапустить отсюда"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={actionBusyId === m.id}
+                                onClick={() => handleRevertMessage(m, true)}
+                                className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
+                                title="Отменить этот шаг и откатить изменения файлов в песочнице"
+                              >
+                                <Undo2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         </>
                       )}

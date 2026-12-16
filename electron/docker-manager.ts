@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { promisify } from "node:util"
@@ -237,19 +237,99 @@ export class DockerDeployManager {
     return { adminApiKey, port }
   }
 
+  private hasHostBindData(): boolean {
+    if (existsSync(join(this.deployDir, "pgdata", "PG_VERSION"))) {
+      return true
+    }
+    if (existsSync(this.composePath)) {
+      try {
+        const existingYaml = readFileSync(this.composePath, "utf8")
+        if (/\.\/pgdata:\/var\/lib\/postgresql\/data/.test(existingYaml)) {
+          return true
+        }
+      } catch {
+        // ignore unreadable compose
+      }
+    }
+    const hostDataDir = join(this.deployDir, "data")
+    if (existsSync(hostDataDir)) {
+      try {
+        const entries = readdirSync(hostDataDir).filter(
+          (name) => name !== ".DS_Store" && name !== "Thumbs.db"
+        )
+        if (entries.length > 0) return true
+      } catch {
+        // ignore unreadable dir
+      }
+    }
+    return false
+  }
+
+  /**
+   * Uses host bind mounts (`./pgdata`, `./data`, `./workspaces`) for all fresh & migrated installs
+   * so user data survives Docker Desktop disk-limit resets, while preserving existing named Docker
+   * volumes when an older installation already stores data in them.
+   */
+  private async resolveStorageMode(): Promise<{
+    useBindMounts: boolean
+    reuseExternalDataVolume: boolean
+  }> {
+    if (this.hasHostBindData()) {
+      return { useBindMounts: true, reuseExternalDataVolume: false }
+    }
+    const [hasExternalDataVol, hasNamedPg, hasNamedData, hasNamedWs] = await Promise.all([
+      this.hasDockerVolume("lessgravity_data"),
+      this.hasDockerVolume("lessgravity-engine-local_lessgravity_pgdata"),
+      this.hasDockerVolume("lessgravity-engine-local_lessgravity_data"),
+      this.hasDockerVolume("lessgravity-engine-local_lessgravity_workspaces"),
+    ])
+    if (hasExternalDataVol || hasNamedPg || hasNamedData || hasNamedWs) {
+      return { useBindMounts: false, reuseExternalDataVolume: hasExternalDataVol }
+    }
+    return { useBindMounts: true, reuseExternalDataVolume: false }
+  }
+
   private writeComposeFile(options: {
     image: string
     port: number
     buildContext?: string
+    useBindMounts?: boolean
     reuseExternalDataVolume?: boolean
   }): void {
     const serviceBlock = options.buildContext
       ? `    build:\n      context: ${JSON.stringify(options.buildContext)}\n      dockerfile: Dockerfile\n    image: ${options.image}`
       : `    image: ${options.image}`
 
+    const useBindMounts = Boolean(options.useBindMounts)
+    if (useBindMounts) {
+      mkdirSync(join(this.deployDir, "pgdata"), { recursive: true })
+      mkdirSync(join(this.deployDir, "data"), { recursive: true })
+      mkdirSync(join(this.deployDir, "workspaces"), { recursive: true })
+    }
+
+    const pgVolumeLine = useBindMounts
+      ? "      - ./pgdata:/var/lib/postgresql/data"
+      : "      - lessgravity_pgdata:/var/lib/postgresql/data"
+
+    const engineVolumeLines = useBindMounts
+      ? [
+          "      - ./data:/data",
+          "      - ./workspaces:/data/workspaces",
+          "      - /var/run/docker.sock:/var/run/docker.sock",
+        ].join("\n")
+      : [
+          "      - lessgravity_data:/data",
+          "      - lessgravity_workspaces:/data/workspaces",
+          "      - /var/run/docker.sock:/var/run/docker.sock",
+        ].join("\n")
+
     const dataVolBlock = options.reuseExternalDataVolume
       ? `  lessgravity_data:\n    external: true\n    name: lessgravity_data`
       : `  lessgravity_data:`
+
+    const volumesFooter = useBindMounts
+      ? ""
+      : `\nvolumes:\n  lessgravity_pgdata:\n${dataVolBlock}\n  lessgravity_workspaces:\n`
 
     const yaml = `services:
   postgres:
@@ -261,7 +341,7 @@ export class DockerDeployManager {
       POSTGRES_USER: lessgravity
       POSTGRES_PASSWORD: lessgravity_local_pg
     volumes:
-      - lessgravity_pgdata:/var/lib/postgresql/data
+${pgVolumeLine}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U lessgravity -d lessgravity"]
       interval: 5s
@@ -286,20 +366,13 @@ ${serviceBlock}
     ports:
       - "127.0.0.1:${options.port}:${options.port}"
     volumes:
-      - lessgravity_data:/data
-      - lessgravity_workspaces:/data/workspaces
-      - /var/run/docker.sock:/var/run/docker.sock
+${engineVolumeLines}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${options.port}/health"]
       interval: 10s
       timeout: 5s
       retries: 10
-
-volumes:
-  lessgravity_pgdata:
-${dataVolBlock}
-  lessgravity_workspaces:
-`
+${volumesFooter}`
     writeFileSync(this.composePath, yaml, "utf8")
   }
 
@@ -501,6 +574,13 @@ ${dataVolBlock}
       }
     }
 
+    const storageMode = await this.resolveStorageMode()
+    this.pushLog(
+      storageMode.useBindMounts
+        ? `Using host bind mounts for persistent storage (${this.deployDir}/{pgdata,data,workspaces})`
+        : "Preserving existing named Docker volumes for local storage"
+    )
+
     const detectedLocalEngine =
       this.localRepoHint && existsSync(join(this.localRepoHint, "Dockerfile"))
         ? resolve(this.localRepoHint)
@@ -523,7 +603,7 @@ ${dataVolBlock}
           }
         }
         this.pushLog(`Starting container from local Docker image: ${chosenImage}...`)
-        this.writeComposeFile({ image: chosenImage, port })
+        this.writeComposeFile({ image: chosenImage, port, ...storageMode })
         const upRes = await this.runStreaming("docker", ["compose", "up", "-d", "--no-build"], this.deployDir)
         if (upRes.code !== 0) {
           return {
@@ -564,7 +644,7 @@ ${dataVolBlock}
           loadRes.output.match(/Loaded image ID:\s*(.+)/i)
         const targetImage = loadedMatch?.[1]?.trim() || image
         this.pushLog(`Loaded image: ${targetImage}. Starting container...`)
-        this.writeComposeFile({ image: targetImage, port })
+        this.writeComposeFile({ image: targetImage, port, ...storageMode })
         const upRes = await this.runStreaming("docker", ["compose", "up", "-d", "--no-build"], this.deployDir)
         if (upRes.code !== 0) {
           return {
@@ -593,7 +673,7 @@ ${dataVolBlock}
           }
         }
         this.pushLog(`Building lessgravity-engine locally from ${buildDir}...`)
-        this.writeComposeFile({ image, port, buildContext: buildDir })
+        this.writeComposeFile({ image, port, buildContext: buildDir, ...storageMode })
         const upRes = await this.runStreaming(
           "docker",
           ["compose", "up", "-d", "--build"],
@@ -612,13 +692,13 @@ ${dataVolBlock}
       }
     } else {
       this.pushLog(`Pulling ${image} from GitHub Container Registry...`)
-      this.writeComposeFile({ image, port })
+      this.writeComposeFile({ image, port, ...storageMode })
       const pullRes = await this.runStreaming("docker", ["pull", image], this.deployDir)
       if (pullRes.code !== 0 && detectedLocalEngine) {
         this.pushLog(
           `Image pull failed (${image}); falling back to local Dockerfile build at ${detectedLocalEngine}`
         )
-        this.writeComposeFile({ image, port, buildContext: detectedLocalEngine })
+        this.writeComposeFile({ image, port, buildContext: detectedLocalEngine, ...storageMode })
         const buildRes = await this.runStreaming(
           "docker",
           ["compose", "up", "-d", "--build"],
@@ -704,8 +784,8 @@ ${dataVolBlock}
           return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
         }
 
-        const reuseExternalDataVolume = await this.hasDockerVolume("lessgravity_data")
-        const adopted = reuseExternalDataVolume
+        const storageMode = await this.resolveStorageMode()
+        const adopted = storageMode.reuseExternalDataVolume
           ? await this.adoptLegacyContainerEnvIfNeeded(this.readLocalPort())
           : null
         const { port } = adopted || this.ensureEnvFile(this.readLocalPort())
@@ -723,7 +803,7 @@ ${dataVolBlock}
           error: undefined,
         })
         this.pushLog(`Updating local Lessgravity Engine Docker image to ${image}...`)
-        this.writeComposeFile({ image, port, reuseExternalDataVolume })
+        this.writeComposeFile({ image, port, ...storageMode })
 
         const pullRes = await this.runStreaming("docker", ["pull", image], this.deployDir)
         let builtLocally = false
@@ -745,7 +825,7 @@ ${dataVolBlock}
               image,
               port,
               buildContext: detectedLocalEngine,
-              reuseExternalDataVolume,
+              ...storageMode,
             })
             const buildRes = await this.runStreaming("docker", ["compose", "build"], this.deployDir)
             if (buildRes.code !== 0) {

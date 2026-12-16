@@ -1972,6 +1972,9 @@ export function App() {
               onOpenPluginSettings={(pluginId) =>
                 setSettingsState({ open: true, section: `plugin:${pluginId}` })
               }
+              onOpenAgentSettings={() =>
+                setSettingsState({ open: true, section: "agent" })
+              }
             />
           </div>
         )}

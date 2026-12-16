@@ -134,35 +134,10 @@ export interface DesktopBridgeApi {
     authUrl: string
     callbackPort?: number
     callbackPath?: string
-    mode?: "embedded" | "system_browser" | "isolated_proxy"
     authMode?: "browser_callback" | "plugin_auth_code"
     title?: string
-    proxyRules?: string
-    engineProxy?: {
-      engineUrl: string
-      authToken: string
-      proxyMode?: "auto" | "direct" | "specific" | "pool"
-      proxyId?: string | null
-      proxyCountry?: string | null
-      preferGoogleClean?: boolean
-    }
   }) => Promise<{ ok: boolean; code?: string; state?: string; fullCallbackUrl?: string; error?: string }>
   cancelOAuthHelper: () => Promise<boolean>
-  openInAppAuthWindow?: (options: {
-    authUrl: string
-    title?: string
-    proxyRules?: string
-    engineProxy?: {
-      engineUrl: string
-      authToken: string
-      proxyMode?: "auto" | "direct" | "specific" | "pool"
-      proxyId?: string | null
-      proxyCountry?: string | null
-      preferGoogleClean?: boolean
-    }
-  }) => Promise<{ ok: boolean; error?: string }>
-  closeInAppAuthWindow?: () => Promise<boolean>
-  clearOAuthCookies?: () => Promise<{ ok: boolean }>
   openExternal: (url: string) => Promise<void>
   openPath: (targetPath: string) => Promise<string>
   pickFolder: (defaultPath?: string, title?: string) => Promise<string | null>
@@ -624,8 +599,19 @@ export interface AgentProject {
 export type HarnessId = "vanilla" | "claude-code" | "codex" | "opencode" | "gemini-cli"
 export type ExternalHarnessId = Exclude<HarnessId, "vanilla">
 export type HarnessExecutionTarget = "sandbox" | "pc"
+export type HarnessSettingsExecutionTarget = "auto" | "pc" | "engine"
 export type HarnessProtocol = "native" | "anthropic" | "openai-responses" | "openai-chat" | "gemini"
 export type HarnessInstallStatus = "not_installed" | "installing" | "installed" | "updating" | "error"
+
+export interface HarnessSettings {
+  defaultTarget: HarnessSettingsExecutionTarget
+  autoAttachDefaultPlugin: boolean
+  defaultPluginDismissed?: boolean
+  extraArgs: string[]
+  extraEnv: Record<string, string>
+  customBinaryPath: string
+  hiddenOnPc?: boolean
+}
 
 export interface HarnessNativePluginComponentsCount {
   skills: number
@@ -693,6 +679,7 @@ export interface HarnessRecord {
   installProgress?: number | null
   pcAvailable?: boolean
   pcVersion?: string | null
+  settings?: HarnessSettings
   plugins: HarnessNativePlugin[]
 }
 

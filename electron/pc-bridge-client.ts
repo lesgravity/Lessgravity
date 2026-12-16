@@ -307,6 +307,36 @@ const HARNESS_BINARIES: Record<string, string> = {
 
 const ALLOWED_HARNESS_COMMANDS = new Set<string>(Object.values(HARNESS_BINARIES))
 
+const HARNESS_NPM_PACKAGES: Record<string, string> = {
+  "claude-code": "@anthropic-ai/claude-code",
+  codex: "@openai/codex",
+  opencode: "opencode-ai",
+  "gemini-cli": "@google/gemini-cli",
+}
+
+const ALLOWED_HARNESS_NPM_PACKAGES = new Set<string>(Object.values(HARNESS_NPM_PACKAGES))
+
+function resolveNpmBinary(searchDirs: string[]): string {
+  const isWin = process.platform === "win32"
+  const candidates = isWin ? ["npm.cmd", "npm.exe", "npm.bat", "npm"] : ["npm"]
+  for (const dir of searchDirs) {
+    for (const name of candidates) {
+      const full = join(dir, name)
+      try {
+        const st = statSync(full)
+        if (!st.isFile()) continue
+        if (!isWin) {
+          accessSync(full, fsConstants.X_OK)
+        }
+        return full
+      } catch {
+        // continue searching
+      }
+    }
+  }
+  return isWin ? "npm.cmd" : "npm"
+}
+
 const BLOCKED_HARNESS_ENV_KEYS = new Set([
   "PATH",
   "LD_PRELOAD",
@@ -1046,6 +1076,7 @@ export class PcBridgeClient {
               "pc_terminal_close",
               "scan_local_apis",
               "harness_exec",
+              "harness_uninstall",
             ],
           })
         )
@@ -1095,6 +1126,8 @@ export class PcBridgeClient {
       reqId?: string
       runId?: string
       harnessId?: string
+      npmPackage?: string
+      package?: string
       command?: string
       approvalId?: string
       toolName?: string
@@ -1162,6 +1195,31 @@ export class PcBridgeClient {
       const reqId = String(msg.requestId || msg.reqId || "")
       if (reqId) {
         this.sendResult(reqId, true, { ok: true, runId, cancelled })
+      }
+      return
+    }
+
+    if (msg.type === "harness_uninstall") {
+      const reqId = String(msg.requestId || msg.reqId || "")
+      if (!reqId) return
+      const requestedPkg =
+        typeof msg.npmPackage === "string" && msg.npmPackage.trim()
+          ? msg.npmPackage.trim()
+          : typeof msg.package === "string" && msg.package.trim()
+            ? msg.package.trim()
+            : typeof msg.harnessId === "string" && HARNESS_NPM_PACKAGES[msg.harnessId.trim()]
+              ? HARNESS_NPM_PACKAGES[msg.harnessId.trim()]
+              : ""
+      if (!requestedPkg || !ALLOWED_HARNESS_NPM_PACKAGES.has(requestedPkg)) {
+        const errMsg = `Rejected: package "${requestedPkg || "empty"}" is not in the official harness allowlist`
+        this.sendResult(reqId, false, { ok: false, error: errMsg }, errMsg)
+        return
+      }
+      const res = await this.uninstallPcHarnessPackage(requestedPkg)
+      if (res.ok) {
+        this.sendResult(reqId, true, { ok: true, output: res.output })
+      } else {
+        this.sendResult(reqId, false, { ok: false, error: res.error, output: res.output }, res.error)
       }
       return
     }
@@ -1632,6 +1690,109 @@ export class PcBridgeClient {
       const exitCode = typeof code === "number" ? code : signal ? 130 : 1
       const errMsg = signal ? `Process terminated by signal ${signal}` : undefined
       finish(exitCode, errMsg, false)
+    })
+  }
+
+  /**
+   * Uninstalls one of the 4 official harness CLI npm packages globally on this PC (`npm uninstall -g`).
+   */
+  private uninstallPcHarnessPackage(
+    npmPackage: string
+  ): Promise<{ ok: boolean; output: string; error?: string }> {
+    if (!ALLOWED_HARNESS_NPM_PACKAGES.has(npmPackage)) {
+      return Promise.resolve({
+        ok: false,
+        output: "",
+        error: `Package "${npmPackage}" is not allowlisted for PC uninstall`,
+      })
+    }
+
+    const searchDirs = collectHarnessSearchDirs()
+    const npmBin = resolveNpmBinary(searchDirs)
+    const env = buildPcShellEnv()
+
+    return new Promise((resolveUninstall) => {
+      let settled = false
+      let output = ""
+      const MAX_OUTPUT = 64 * 1024
+
+      const append = (chunk: Buffer) => {
+        if (output.length >= MAX_OUTPUT) return
+        output += chunk.toString("utf8")
+        if (output.length > MAX_OUTPUT) {
+          output = output.slice(0, MAX_OUTPUT)
+        }
+      }
+
+      const finish = (res: { ok: boolean; output: string; error?: string }) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolveUninstall(res)
+      }
+
+      let child: ChildProcess
+      try {
+        child = spawnCli(npmBin, ["uninstall", "-g", npmPackage], {
+          env,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        })
+      } catch (err) {
+        finish({
+          ok: false,
+          output: "",
+          error: err instanceof Error ? err.message : String(err),
+        })
+        return
+      }
+
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL")
+        } catch {
+          // ignore
+        }
+        finish({
+          ok: false,
+          output: output.trim(),
+          error: `npm uninstall -g ${npmPackage} timed out after 90s`,
+        })
+      }, 90_000)
+
+      child.stdout?.on("data", append)
+      child.stderr?.on("data", append)
+
+      child.on("error", (err) => {
+        finish({
+          ok: false,
+          output: output.trim(),
+          error: err.message,
+        })
+      })
+
+      child.on("close", (code, signal) => {
+        const cleanOut = output.trim()
+        if (code === 0) {
+          finish({ ok: true, output: cleanOut })
+        } else {
+          const tail = cleanOut
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .slice(-3)
+            .join(" | ")
+          finish({
+            ok: false,
+            output: cleanOut,
+            error:
+              tail ||
+              (signal
+                ? `npm uninstall terminated by signal ${signal}`
+                : `npm uninstall exited with code ${code ?? 1}`),
+          })
+        }
+      })
     })
   }
 

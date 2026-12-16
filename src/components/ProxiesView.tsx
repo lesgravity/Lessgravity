@@ -3,13 +3,18 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
+  Check,
+  Copy,
+  Fingerprint,
   Globe,
   Link2,
   Plus,
   Radio,
   RefreshCw,
+  Save,
   Search,
   ShieldCheck,
+  Shuffle,
   Trash2,
 } from "lucide-react"
 import type { EngineApiClient } from "../api"
@@ -82,6 +87,10 @@ export function ProxiesView({
   const [proxyHealthFilter, setProxyHealthFilter] = useState<"all" | "healthy" | "issues" | "unchecked">("all")
   const [proxySort, setProxySort] = useState<"latency" | "status" | "name" | "protocol" | "country" | "fails">("latency")
   const [proxySortDir, setProxySortDir] = useState<"asc" | "desc">("asc")
+  const [subscriptionHwid, setSubscriptionHwid] = useState("")
+  const [hwidDraft, setHwidDraft] = useState("")
+  const [savingHwid, setSavingHwid] = useState(false)
+  const [copiedHwid, setCopiedHwid] = useState(false)
 
   const visibleProxies = useMemo(() => {
     const q = proxySearch.trim().toLowerCase()
@@ -121,11 +130,63 @@ export function ProxiesView({
       subscriptions: SubscriptionInfo[]
       bypassRules: BypassRule[]
       singbox: SingboxInfo
+      subscriptionHwid?: string
     }>("/api/proxies")
     setProxies(res.proxies || [])
     setSubscriptions(res.subscriptions || [])
     setRules(res.bypassRules || [])
     setSingbox(res.singbox || null)
+    const nextHwid = typeof res.subscriptionHwid === "string" ? res.subscriptionHwid : ""
+    setSubscriptionHwid(nextHwid)
+    setHwidDraft(nextHwid)
+  }
+
+  async function handleSaveHwid() {
+    setSavingHwid(true)
+    try {
+      const res = await client.patch<{ subscriptionHwid?: string; hwid?: string }>("/api/proxies/hwid", {
+        hwid: hwidDraft.trim(),
+      })
+      const saved =
+        typeof res?.subscriptionHwid === "string"
+          ? res.subscriptionHwid
+          : typeof res?.hwid === "string"
+            ? res.hwid
+            : hwidDraft.trim()
+      setSubscriptionHwid(saved)
+      setHwidDraft(saved)
+      toast.success("HWID подписок сохранён")
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить HWID подписок")
+    } finally {
+      setSavingHwid(false)
+    }
+  }
+
+  async function handleRegenerateHwid() {
+    setSavingHwid(true)
+    try {
+      const res = await client.patch<{ subscriptionHwid?: string; hwid?: string }>("/api/proxies/hwid", {
+        regenerate: true,
+      })
+      const next =
+        typeof res?.subscriptionHwid === "string"
+          ? res.subscriptionHwid
+          : typeof res?.hwid === "string"
+            ? res.hwid
+            : ""
+      if (next) {
+        setSubscriptionHwid(next)
+        setHwidDraft(next)
+      } else {
+        await load()
+      }
+      toast.success("Новый HWID подписок сгенерирован")
+    } catch (err) {
+      toast.error(err, "Не удалось сгенерировать HWID")
+    } finally {
+      setSavingHwid(false)
+    }
   }
 
   useEffect(() => {
@@ -459,6 +520,66 @@ export function ProxiesView({
                   })}
                 </div>
               )}
+
+              {/* Compact Subscription HWID Row (for device-bound VPN subscriptions) */}
+              <div className="pt-2.5 border-t border-white/[0.06] space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                  <span
+                    className="inline-flex items-center gap-1.5 font-medium text-zinc-300"
+                    title="Передаётся в заголовке x-hwid при синхронизации подписок (Remnawave, Marzban, Happ и др.). Генерируется автоматически."
+                  >
+                    <Fingerprint className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    HWID подписок
+                  </span>
+                  <span className="text-[10px] text-zinc-500">автоматически для x-hwid</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={hwidDraft}
+                    onChange={(e) => setHwidDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && hwidDraft.trim() !== subscriptionHwid && !savingHwid) {
+                        handleSaveHwid().catch(() => {})
+                      }
+                    }}
+                    placeholder="Автоматический HWID..."
+                    className="flex-1 min-w-0 rounded-lg bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-cyan-500/50"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingHwid || hwidDraft.trim() === subscriptionHwid}
+                    onClick={() => handleSaveHwid()}
+                    title="Сохранить HWID"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 disabled:opacity-40 border border-cyan-500/35 text-[11px] font-medium text-cyan-200 cursor-pointer shrink-0"
+                  >
+                    <Save className="w-3 h-3" />
+                    <span>Сохранить</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!hwidDraft.trim()}
+                    onClick={() => {
+                      navigator.clipboard.writeText(hwidDraft.trim()).catch(() => {})
+                      setCopiedHwid(true)
+                      setTimeout(() => setCopiedHwid(false), 1500)
+                      toast.success("HWID скопирован")
+                    }}
+                    title="Копировать HWID"
+                    className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-40 border border-white/[0.08] text-zinc-300 cursor-pointer shrink-0"
+                  >
+                    {copiedHwid ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingHwid}
+                    onClick={() => handleRegenerateHwid()}
+                    title="Сгенерировать новый HWID"
+                    className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-40 border border-white/[0.08] text-zinc-300 hover:text-cyan-200 cursor-pointer shrink-0"
+                  >
+                    <Shuffle className={`w-3.5 h-3.5 ${savingHwid ? "animate-spin" : ""}`} />
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </PanelCard>

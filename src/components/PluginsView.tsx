@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import {
+  AlertTriangle,
   ArrowUpCircle,
   ArrowUpDown,
   Box,
@@ -10,6 +11,7 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  EyeOff,
   FileCode2,
   FolderOpen,
   GitFork,
@@ -29,6 +31,7 @@ import {
   Sparkles,
   Star,
   Tag,
+  Terminal,
   Trash2,
   User,
   X,
@@ -42,6 +45,8 @@ import type {
   HarnessPluginDetails,
   HarnessProtocol,
   HarnessRecord,
+  HarnessSettings,
+  HarnessSettingsExecutionTarget,
   InstalledPlugin,
   PluginInstallScope,
   PluginRuntimeTarget,
@@ -52,6 +57,7 @@ interface PluginsViewProps {
   client: EngineApiClient
   isAdmin: boolean
   onOpenPluginSettings?: (pluginId: string) => void
+  onOpenAgentSettings?: () => void
 }
 
 type GitHubSearchSortOption = "stars" | "updated" | "relevance" | "forks"
@@ -129,17 +135,60 @@ function RepoIcon({
   )
 }
 
-const DEFAULT_HARNESS_PLUGIN_REPO = "https://github.com/lesgravity/lessgravity-harness-plugin"
-
 function isDefaultLessgravityPlugin(hp: HarnessNativePlugin): boolean {
   if (hp.isDefaultPlugin) return true
   const slug = (hp.slug || "").toLowerCase()
   const src = (hp.sourceUrl || "").toLowerCase()
   return (
     slug === "lessgravity-harness-plugin" ||
+    slug === "lessgravity" ||
     src.includes("lesgravity/lessgravity-harness-plugin") ||
     src.includes("lessgravity/lessgravity-harness-plugin")
   )
+}
+
+function parseExtraArgsInput(raw: string): string[] {
+  const args: string[] = []
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(raw)) !== null) {
+    const token = m[1] ?? m[2] ?? m[3] ?? ""
+    if (token) args.push(token)
+  }
+  return args
+}
+
+function formatExtraArgs(args: unknown): string {
+  if (Array.isArray(args)) {
+    return args
+      .map((a) => String(a ?? "").trim())
+      .filter(Boolean)
+      .map((a) => (/\s/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))
+      .join(" ")
+  }
+  return typeof args === "string" ? args : ""
+}
+
+function parseExtraEnvInput(raw: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith("#")) continue
+    const eqIdx = trimmed.indexOf("=")
+    if (eqIdx <= 0) continue
+    const key = trimmed.slice(0, eqIdx).trim()
+    const val = trimmed.slice(eqIdx + 1)
+    if (key) out[key] = val
+  }
+  return out
+}
+
+function formatExtraEnv(env: unknown): string {
+  if (!env || typeof env !== "object" || Array.isArray(env)) return ""
+  return Object.entries(env as Record<string, unknown>)
+    .filter(([k]) => Boolean(k.trim()))
+    .map(([k, v]) => `${k}=${v ?? ""}`)
+    .join("\n")
 }
 
 function formatShortDate(iso?: string): string {
@@ -165,7 +214,12 @@ function extractVanillaPluginTags(p: InstalledPlugin): string[] {
   return Array.from(tags).slice(0, 6)
 }
 
-export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsViewProps) {
+export function PluginsView({
+  client,
+  isAdmin,
+  onOpenPluginSettings,
+  onOpenAgentSettings,
+}: PluginsViewProps) {
   const isElectron = Boolean(window.lessgravityDesktop)
 
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([])
@@ -214,6 +268,23 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     saving: boolean
     showFiles: boolean
   } | null>(null)
+
+  // Harness Settings Modal (defaultTarget, autoAttachDefaultPlugin, extraArgs, extraEnv, customBinaryPath)
+  const [harnessSettingsModal, setHarnessSettingsModal] = useState<{
+    harness: HarnessRecord
+    loading: boolean
+    saving: boolean
+    defaultTarget: HarnessSettingsExecutionTarget
+    autoAttachDefaultPlugin: boolean
+    extraArgsDraft: string
+    extraEnvDraft: string
+    customBinaryPath: string
+  } | null>(null)
+
+  // Harness Delete / Uninstall Modal (Engine / PC npm uninstall / Hide PC / All)
+  const [uninstallModalHarness, setUninstallModalHarness] = useState<HarnessRecord | null>(null)
+  const [uninstallingScope, setUninstallingScope] = useState<string | null>(null)
+  const [restoringDefaultHarnessId, setRestoringDefaultHarnessId] = useState<ExternalHarnessId | null>(null)
 
   // Busy flags
   const [checkingUpdates, setCheckingUpdates] = useState(false)
@@ -546,18 +617,110 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
     }
   }
 
-  async function handleUninstallHarness(h: HarnessRecord) {
-    if (!window.confirm(`Удалить харнесс «${h.name}» и его нативные плагины с сервера Engine?`)) return
+  async function handleUninstallHarnessWithScope(
+    h: HarnessRecord,
+    scope: "engine" | "pc" | "hide_pc" | "all"
+  ) {
+    setUninstallingScope(scope)
     setBusyHarnessId(h.id)
+    const labelMap: Record<typeof scope, string> = {
+      engine: `Удаление «${h.name}» с Engine...`,
+      pc: `Удаление «${h.name}» с ПК (npm uninstall -g)...`,
+      hide_pc: `Скрытие «${h.name}» (ПК) в Lessgravity...`,
+      all: `Удаление «${h.name}» с Engine и ПК...`,
+    }
+    const tid = toast.loading(labelMap[scope])
     try {
-      await client.del(`/api/harnesses/${h.id}`)
+      await client.del(`/api/harnesses/${h.id}?scope=${encodeURIComponent(scope)}`)
       if (pluginDrawerHarnessId === h.id) setPluginDrawerHarnessId(null)
+      setUninstallModalHarness(null)
       await refreshAll(true)
-      toast.success(`Харнесс «${h.name}» удалён`)
+      const doneMap: Record<typeof scope, string> = {
+        engine: `Харнесс «${h.name}» удалён с Engine`,
+        pc: `Харнесс «${h.name}» удалён с ПК`,
+        hide_pc: `Харнесс «${h.name}» скрыт с ПК в Lessgravity`,
+        all: `Харнесс «${h.name}» удалён с Engine и ПК`,
+      }
+      toast.success(doneMap[scope], { id: tid })
     } catch (err) {
-      toast.error(err, "Не удалось удалить харнесс")
+      toast.error(err, { id: tid })
     } finally {
+      setUninstallingScope(null)
       setBusyHarnessId(null)
+    }
+  }
+
+  async function handleOpenHarnessSettings(h: HarnessRecord) {
+    setHarnessSettingsModal({
+      harness: h,
+      loading: true,
+      saving: false,
+      defaultTarget: h.settings?.defaultTarget || "auto",
+      autoAttachDefaultPlugin: h.settings?.autoAttachDefaultPlugin !== false,
+      extraArgsDraft: formatExtraArgs(h.settings?.extraArgs),
+      extraEnvDraft: formatExtraEnv(h.settings?.extraEnv),
+      customBinaryPath: h.settings?.customBinaryPath || "",
+    })
+    try {
+      const res = await client.get<
+        { settings?: Partial<HarnessSettings> & { executionTarget?: string } } &
+          Partial<HarnessSettings> & { executionTarget?: string }
+      >(`/api/harnesses/${h.id}/settings`)
+      const s = res?.settings && typeof res.settings === "object" ? res.settings : res
+      const targetRaw = s?.defaultTarget ?? s?.executionTarget
+      const defaultTarget: HarnessSettingsExecutionTarget =
+        targetRaw === "pc" || targetRaw === "engine" || targetRaw === "auto" ? targetRaw : "auto"
+      setHarnessSettingsModal((prev) =>
+        prev && prev.harness.id === h.id
+          ? {
+              ...prev,
+              loading: false,
+              defaultTarget,
+              autoAttachDefaultPlugin: s?.autoAttachDefaultPlugin !== false,
+              extraArgsDraft: formatExtraArgs(s?.extraArgs),
+              extraEnvDraft: formatExtraEnv(s?.extraEnv),
+              customBinaryPath: typeof s?.customBinaryPath === "string" ? s.customBinaryPath : "",
+            }
+          : prev
+      )
+    } catch (err) {
+      toast.error(err, "Не удалось загрузить настройки харнесса")
+      setHarnessSettingsModal((prev) => (prev && prev.harness.id === h.id ? { ...prev, loading: false } : prev))
+    }
+  }
+
+  async function handleSaveHarnessSettings() {
+    if (!harnessSettingsModal) return
+    const targetId = harnessSettingsModal.harness.id
+    setHarnessSettingsModal((prev) => (prev ? { ...prev, saving: true } : null))
+    try {
+      await client.patch(`/api/harnesses/${targetId}/settings`, {
+        defaultTarget: harnessSettingsModal.defaultTarget,
+        autoAttachDefaultPlugin: harnessSettingsModal.autoAttachDefaultPlugin,
+        extraArgs: parseExtraArgsInput(harnessSettingsModal.extraArgsDraft),
+        extraEnv: parseExtraEnvInput(harnessSettingsModal.extraEnvDraft),
+        customBinaryPath: harnessSettingsModal.customBinaryPath.trim(),
+      })
+      await refreshAll(true)
+      toast.success(`Настройки «${harnessSettingsModal.harness.name}» сохранены`)
+      setHarnessSettingsModal(null)
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить настройки харнесса")
+      setHarnessSettingsModal((prev) => (prev ? { ...prev, saving: false } : null))
+    }
+  }
+
+  async function handleInstallDefaultHarnessPlugin(harnessId: ExternalHarnessId, harnessName: string) {
+    setRestoringDefaultHarnessId(harnessId)
+    const tid = toast.loading(`Установка встроенного плагина Lessgravity для ${harnessName}...`)
+    try {
+      await client.post(`/api/harnesses/${harnessId}/plugins/install-default`)
+      await refreshAll(true)
+      toast.success(`Встроенный плагин Lessgravity установлен для ${harnessName}`, { id: tid })
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setRestoringDefaultHarnessId(null)
     }
   }
 
@@ -931,25 +1094,38 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !showVanillaInstall
-                  setShowVanillaInstall(next)
-                  setVanillaExpanded(true)
-                  if (next && vanillaGhResults.length === 0) {
-                    handleSearchVanillaGitHub("", vanillaGhSort, 1, false).catch(() => {})
-                  }
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border shrink-0 ${
-                  showVanillaInstall
-                    ? "bg-indigo-600 border-indigo-400/50 text-white"
-                    : "bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-400/35 text-indigo-200"
-                }`}
-              >
-                {showVanillaInstall ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                <span>Установить плагин</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {onOpenAgentSettings && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAgentSettings()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                    title="Настройки встроенного агента Vanilla"
+                  >
+                    <Settings2 className="w-3.5 h-3.5 text-violet-300" />
+                    <span>Настройки</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !showVanillaInstall
+                    setShowVanillaInstall(next)
+                    setVanillaExpanded(true)
+                    if (next && vanillaGhResults.length === 0) {
+                      handleSearchVanillaGitHub("", vanillaGhSort, 1, false).catch(() => {})
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border shrink-0 ${
+                    showVanillaInstall
+                      ? "bg-indigo-600 border-indigo-400/50 text-white"
+                      : "bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-400/35 text-indigo-200"
+                  }`}
+                >
+                  {showVanillaInstall ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                  <span>Установить плагин</span>
+                </button>
+              </div>
             </div>
 
             {vanillaExpanded && (
@@ -1491,17 +1667,26 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                           <span>Плагин для {h.shortName}</span>
                         </button>
 
-                        {h.installed && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleUninstallHarness(h)}
-                            className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer disabled:opacity-50"
-                            title={`Удалить ${h.name} с Engine`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleOpenHarnessSettings(h)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-xs font-medium text-zinc-200 transition cursor-pointer disabled:opacity-50"
+                          title={`Настройки харнесса ${h.name}`}
+                        >
+                          <Settings2 className="w-3.5 h-3.5 text-violet-300" />
+                          <span>Настройки</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setUninstallModalHarness(h)}
+                          className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 cursor-pointer disabled:opacity-50 transition"
+                          title={`Удалить ${h.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
 
@@ -1637,41 +1822,25 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                           </div>
                         )}
 
-                        {/* Built-in Lessgravity integration plugin indicator when not yet listed in h.plugins */}
-                        {!hasDefaultPlugin && (
-                          <div className="rounded-xl border border-indigo-500/25 bg-gradient-to-r from-indigo-500/[0.08] via-violet-500/[0.04] to-transparent px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-7 h-7 rounded-lg bg-indigo-500/20 border border-indigo-400/35 flex items-center justify-center shrink-0">
-                                <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-xs font-semibold text-white">lessgravity-harness-plugin</span>
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-[9.5px] font-semibold text-indigo-200">
-                                    Встроенный · Авто
-                                  </span>
-                                </div>
-                                <p className="text-[10.5px] text-zinc-400 mt-0.5 leading-snug">
-                                  Нативный плагин интеграции Lessgravity автоматически подключается к {h.shortName} при запуске
-                                </p>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => openExternalUrl(DEFAULT_HARNESS_PLUGIN_REPO)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-indigo-500/20 border border-white/[0.08] hover:border-indigo-400/35 text-[10.5px] text-indigo-200 transition cursor-pointer shrink-0"
-                            >
-                              <Github className="w-3 h-3" />
-                              <span>GitHub</span>
-                              <ExternalLink className="w-2.5 h-2.5" />
-                            </button>
-                          </div>
-                        )}
-
                         {/* Nested Native Plugin Plaques inside this Harness Container */}
                         {sortedPlugins.length === 0 ? (
-                          <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-4 text-center text-xs text-zinc-500">
-                            Дополнительные плагины не установлены
+                          <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-4 flex flex-col items-center justify-center gap-2.5 text-center">
+                            <span className="text-xs text-zinc-500">Плагины не установлены</span>
+                            {!hasDefaultPlugin && (
+                              <button
+                                type="button"
+                                disabled={restoringDefaultHarnessId === extId}
+                                onClick={() => handleInstallDefaultHarnessPlugin(extId, h.name)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/30 text-[11px] font-medium text-indigo-200 transition cursor-pointer disabled:opacity-50"
+                              >
+                                {restoringDefaultHarnessId === extId ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Sparkles className="w-3 h-3 text-indigo-300" />
+                                )}
+                                <span>Восстановить встроенный плагин Lessgravity</span>
+                              </button>
+                            )}
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -1819,17 +1988,15 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                                           )}
                                         </button>
                                       )}
-                                      {!hp.isDefaultPlugin && (
-                                        <button
-                                          type="button"
-                                          disabled={hpBusy}
-                                          onClick={() => handleDeleteHarnessPlugin(extId, hp)}
-                                          className="p-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
-                                          title="Удалить плагин"
-                                        >
-                                          <Trash2 className="w-3 h-3" />
-                                        </button>
-                                      )}
+                                      <button
+                                        type="button"
+                                        disabled={hpBusy}
+                                        onClick={() => handleDeleteHarnessPlugin(extId, hp)}
+                                        className="p-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                                        title="Удалить плагин"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
                                     </div>
                                   </div>
                                 </div>
@@ -2177,6 +2344,382 @@ export function PluginsView({ client, isAdmin, onOpenPluginSettings }: PluginsVi
                   )}
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================
+          HARNESS SETTINGS MODAL (GET/PATCH /api/harnesses/:id/settings)
+         ================================================================= */}
+      {harnessSettingsModal && (() => {
+        const liveHarness =
+          harnesses.find((x) => x.id === harnessSettingsModal.harness.id) || harnessSettingsModal.harness
+        const extId = liveHarness.id as ExternalHarnessId
+        const hasDefault = liveHarness.plugins.some(isDefaultLessgravityPlugin)
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => !harnessSettingsModal.saving && setHarnessSettingsModal(null)}
+          >
+            <div
+              className="w-full max-w-xl max-h-[85vh] rounded-2xl border border-white/[0.12] bg-[#10121e] shadow-2xl flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 bg-[#141728]">
+                <div className="flex items-center gap-3 min-w-0">
+                  <RepoIcon iconUrl={liveHarness.iconUrl} name={liveHarness.name} size="md" fallbackKind="harness" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm font-bold text-white truncate">
+                        Настройки · {liveHarness.name}
+                      </h3>
+                      {liveHarness.installed && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                          <Box className="w-2.5 h-2.5" /> Engine
+                        </span>
+                      )}
+                      {liveHarness.pcAvailable && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px]">
+                          <Monitor className="w-2.5 h-2.5" /> На ПК
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 font-mono truncate">{liveHarness.npmPackage}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={harnessSettingsModal.saving}
+                  onClick={() => setHarnessSettingsModal(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4 text-xs">
+                {harnessSettingsModal.loading ? (
+                  <div className="py-10 flex items-center justify-center gap-2 text-zinc-400">
+                    <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
+                    <span>Загрузка настроек харнесса...</span>
+                  </div>
+                ) : (
+                  <>
+                    {/* Execution target selector */}
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-semibold text-zinc-300">
+                        Среда выполнения по умолчанию
+                      </label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            { id: "auto", label: "Авто (ПК → Engine)", hint: "ПК если онлайн, иначе Engine" },
+                            { id: "pc", label: "Только на ПК", hint: "Запуск через PC Bridge" },
+                            { id: "engine", label: "Только на Engine", hint: "Песочница на сервере" },
+                          ] as const
+                        ).map((opt) => {
+                          const active = harnessSettingsModal.defaultTarget === opt.id
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                setHarnessSettingsModal((prev) =>
+                                  prev ? { ...prev, defaultTarget: opt.id } : null
+                                )
+                              }
+                              className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
+                                active
+                                  ? "border-violet-500/55 bg-violet-500/15 text-white"
+                                  : "border-white/[0.08] bg-white/[0.02] text-zinc-300 hover:border-white/[0.15]"
+                              }`}
+                            >
+                              <div className="text-[11px] font-semibold">{opt.label}</div>
+                              <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug">{opt.hint}</div>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Auto-attach default Lessgravity plugin */}
+                    <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 space-y-2.5">
+                      <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={harnessSettingsModal.autoAttachDefaultPlugin}
+                          onChange={(e) =>
+                            setHarnessSettingsModal((prev) =>
+                              prev ? { ...prev, autoAttachDefaultPlugin: e.target.checked } : null
+                            )
+                          }
+                          className="mt-0.5 rounded accent-violet-500 cursor-pointer"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-100">
+                            Автоматически подключать встроенный плагин Lessgravity
+                          </div>
+                          <div className="text-[11px] text-zinc-400 mt-0.5">
+                            Подключает официальный плагин интеграции Lessgravity при каждом запуске {liveHarness.shortName}
+                          </div>
+                        </div>
+                      </label>
+
+                      {!hasDefault && (
+                        <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] text-amber-300/90">
+                            Встроенный плагин сейчас не установлен
+                          </span>
+                          <button
+                            type="button"
+                            disabled={restoringDefaultHarnessId === extId}
+                            onClick={() => handleInstallDefaultHarnessPlugin(extId, liveHarness.name)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/85 hover:bg-indigo-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                          >
+                            {restoringDefaultHarnessId === extId ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Sparkles className="w-3 h-3" />
+                            )}
+                            <span>Установить встроенный плагин Lessgravity</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Extra CLI flags */}
+                    <div className="space-y-1.5">
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-300">
+                        <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                        Дополнительные CLI-флаги (через пробел)
+                      </label>
+                      <input
+                        value={harnessSettingsModal.extraArgsDraft}
+                        onChange={(e) =>
+                          setHarnessSettingsModal((prev) =>
+                            prev ? { ...prev, extraArgsDraft: e.target.value } : null
+                          )
+                        }
+                        placeholder="Например: --verbose --max-turns 25"
+                        spellCheck={false}
+                        className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
+                      />
+                    </div>
+
+                    {/* Extra ENV vars */}
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-semibold text-zinc-300">
+                        Дополнительные переменные окружения (KEY=VALUE, по одной на строку)
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={harnessSettingsModal.extraEnvDraft}
+                        onChange={(e) =>
+                          setHarnessSettingsModal((prev) =>
+                            prev ? { ...prev, extraEnvDraft: e.target.value } : null
+                          )
+                        }
+                        placeholder={"CUSTOM_FLAG=1\nLOG_LEVEL=debug"}
+                        spellCheck={false}
+                        className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
+                      />
+                    </div>
+
+                    {/* Custom binary path */}
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-semibold text-zinc-300">
+                        Свой путь к бинарнику (опционально)
+                      </label>
+                      <input
+                        value={harnessSettingsModal.customBinaryPath}
+                        onChange={(e) =>
+                          setHarnessSettingsModal((prev) =>
+                            prev ? { ...prev, customBinaryPath: e.target.value } : null
+                          )
+                        }
+                        placeholder="Оставьте пустым для автоопределения"
+                        spellCheck={false}
+                        className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="px-5 py-3 border-t border-white/[0.08] bg-[#121422] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={harnessSettingsModal.saving}
+                  onClick={() => setHarnessSettingsModal(null)}
+                  className="px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-medium text-zinc-300 cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  disabled={harnessSettingsModal.loading || harnessSettingsModal.saving}
+                  onClick={() => handleSaveHarnessSettings()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                >
+                  {harnessSettingsModal.saving ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>Сохранить</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
+      {/* =================================================================
+          HARNESS UNINSTALL CONFIRMATION MODAL (Engine / PC / Hide / All)
+         ================================================================= */}
+      {uninstallModalHarness && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !uninstallingScope && setUninstallModalHarness(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-rose-500/25 bg-[#10121e] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 bg-[#171320]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4 text-rose-400" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-white truncate">
+                    Удалить {uninstallModalHarness.name}
+                  </h3>
+                  <div className="text-[11px] font-mono text-zinc-400 truncate">
+                    {uninstallModalHarness.npmPackage}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(uninstallingScope)}
+                onClick={() => setUninstallModalHarness(null)}
+                className="p-1.5 rounded-lg hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs">
+              <p className="text-zinc-300 leading-relaxed">
+                Выберите, откуда удалить харнесс «{uninstallModalHarness.name}»:
+              </p>
+
+              <div className="space-y-2">
+                {uninstallModalHarness.installed && (
+                  <button
+                    type="button"
+                    disabled={Boolean(uninstallingScope)}
+                    onClick={() => handleUninstallHarnessWithScope(uninstallModalHarness, "engine")}
+                    className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-left transition cursor-pointer disabled:opacity-50"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-rose-200 flex items-center gap-1.5">
+                        <Box className="w-3.5 h-3.5 shrink-0" />
+                        <span>Удалить с Engine</span>
+                      </div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">
+                        Удалит CLI и плагины из песочницы сервера Lessgravity
+                      </div>
+                    </div>
+                    {uninstallingScope === "engine" ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-rose-300 shrink-0" />
+                    ) : (
+                      <Trash2 className="w-4 h-4 text-rose-300 shrink-0" />
+                    )}
+                  </button>
+                )}
+
+                {uninstallModalHarness.pcAvailable && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={Boolean(uninstallingScope)}
+                      onClick={() => handleUninstallHarnessWithScope(uninstallModalHarness, "pc")}
+                      className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-left transition cursor-pointer disabled:opacity-50"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-rose-200 flex items-center gap-1.5">
+                          <Monitor className="w-3.5 h-3.5 shrink-0" />
+                          <span>Удалить с ПК (npm uninstall -g)</span>
+                        </div>
+                        <div className="text-[11px] text-zinc-400 mt-0.5">
+                          Выполнит <code className="text-zinc-300">npm uninstall -g {uninstallModalHarness.npmPackage}</code> на вашем ПК
+                        </div>
+                      </div>
+                      {uninstallingScope === "pc" ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-rose-300 shrink-0" />
+                      ) : (
+                        <Trash2 className="w-4 h-4 text-rose-300 shrink-0" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={Boolean(uninstallingScope)}
+                      onClick={() => handleUninstallHarnessWithScope(uninstallModalHarness, "hide_pc")}
+                      className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] text-left transition cursor-pointer disabled:opacity-50"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                          <EyeOff className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                          <span>Скрыть с ПК в Lessgravity</span>
+                        </div>
+                        <div className="text-[11px] text-zinc-400 mt-0.5">
+                          Не удаляет бинарник с компьютера, только скрывает его из списка
+                        </div>
+                      </div>
+                      {uninstallingScope === "hide_pc" && (
+                        <Loader2 className="w-4 h-4 animate-spin text-zinc-300 shrink-0" />
+                      )}
+                    </button>
+                  </>
+                )}
+
+                {uninstallModalHarness.installed && uninstallModalHarness.pcAvailable && (
+                  <button
+                    type="button"
+                    disabled={Boolean(uninstallingScope)}
+                    onClick={() => handleUninstallHarnessWithScope(uninstallModalHarness, "all")}
+                    className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-rose-500/45 bg-rose-600/20 hover:bg-rose-600/30 text-left transition cursor-pointer disabled:opacity-50"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-rose-100 flex items-center gap-1.5">
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Удалить везде (Engine + ПК)</span>
+                      </div>
+                      <div className="text-[11px] text-rose-200/75 mt-0.5">
+                        Полностью удалит харнесс с сервера Engine и через npm на ПК
+                      </div>
+                    </div>
+                    {uninstallingScope === "all" && (
+                      <Loader2 className="w-4 h-4 animate-spin text-rose-200 shrink-0" />
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-white/[0.08] bg-[#121422] flex justify-end">
+              <button
+                type="button"
+                disabled={Boolean(uninstallingScope)}
+                onClick={() => setUninstallModalHarness(null)}
+                className="px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-medium text-zinc-300 cursor-pointer"
+              >
+                Отмена
+              </button>
             </div>
           </div>
         </div>
