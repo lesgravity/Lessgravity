@@ -84,10 +84,7 @@ export function AgentQuestionCard({ prompt, onSubmit }: AgentQuestionCardProps) 
           </span>
           <div className="min-w-0">
             <div className="text-xs font-semibold text-cyan-100 truncate">
-              {prompt.title || "Агент уточняет детали перед продолжением"}
-            </div>
-            <div className="text-[10px] text-zinc-400">
-              Выберите варианты — агент сразу продолжит выполнение с учётом вашего ответа
+              {prompt.title || "Уточнение агента"}
             </div>
           </div>
         </div>

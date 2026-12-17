@@ -408,7 +408,6 @@ export function AccountsView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-white tracking-tight">Аккаунты и подписки</h1>
-          <p className="text-xs text-zinc-400 mt-0.5">Подписки, API-ключи, квоты и балансы</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-xl border border-white/[0.08] bg-[#11121b] p-0.5">
@@ -434,7 +433,7 @@ export function AccountsView({
             disabled={refreshingAll || accounts.length === 0}
             onClick={handleRefreshAll}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 disabled:opacity-45 border border-violet-500/35 text-xs font-medium text-violet-200 cursor-pointer transition"
-            title="Обновить квоты, подписки и доступные модели для всех аккаунтов"
+            title="Обновить все аккаунты"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? "animate-spin" : ""}`} />
             {refreshingAll ? "Обновление..." : "Обновить все"}
@@ -557,10 +556,7 @@ export function AccountsView({
 
       {/* Accounts Grid/List or Empty State */}
       {accounts.length === 0 ? (
-        <PanelCard
-          title="Быстрый вход в подписки (в 1 клик через ваш браузер)"
-          subtitle="Выберите сервис — откроется ваш браузер, после подтверждения аккаунт, реальные модели и квоты добавятся сами"
-        >
+        <PanelCard title="Подписки">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-5">
             {PROVIDER_CARDS.filter((c) => c.category === "subscription").map((card) => (
               <button
@@ -582,9 +578,7 @@ export function AccountsView({
           </div>
 
           <div className="pt-4 border-t border-white/[0.07]">
-            <div className="text-xs font-medium text-zinc-400 mb-2.5">
-              Или подключить API-ключ (GLM, OpenAI, Anthropic, DeepSeek, OpenRouter, Grok, Kimi, CLIProxyAPI):
-            </div>
+            <div className="text-xs font-medium text-zinc-400 mb-2.5">API-ключи и релеи</div>
             <div className="flex flex-wrap gap-2">
               {PROVIDER_CARDS.filter((c) => c.category !== "subscription").map((card) => (
                 <button

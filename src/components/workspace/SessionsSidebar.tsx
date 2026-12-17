@@ -1,5 +1,4 @@
 import {
-  ChevronDown,
   ChevronRight,
   Cloud,
   Copy as CopyIcon,
@@ -170,7 +169,7 @@ export function SessionsSidebar({
   return (
     <div
       style={{ width }}
-      className="shrink-0 border-r border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0"
+      className="shrink-0 border-r border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0 lg-panel-left"
     >
       <div className="px-3 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -192,7 +191,7 @@ export function SessionsSidebar({
             type="button"
             onClick={() => onOpenProjectModal(null)}
             className="p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 transition cursor-pointer"
-            title="Создать проект с папкой по умолчанию"
+            title="Новый проект"
           >
             <FolderPlus className="w-3.5 h-3.5" />
           </button>
@@ -242,7 +241,7 @@ export function SessionsSidebar({
       <div className="flex-1 overflow-y-auto p-2 space-y-2">
         {projects.length === 0 && sessions.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-zinc-500 space-y-3">
-            <div>Нажмите «+» для новой сессии или создайте проект с рабочей папкой</div>
+            <div>Нет сессий</div>
             {onOpenImport && (
               <button
                 type="button"
@@ -278,11 +277,11 @@ export function SessionsSidebar({
                     title={proj.rootPath || proj.name}
                   >
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                      {collapsed ? (
-                        <ChevronRight className="w-3 h-3 text-zinc-500 shrink-0" />
-                      ) : (
-                        <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
-                      )}
+                      <ChevronRight
+                        className={`w-3 h-3 text-zinc-500 shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                          collapsed ? "" : "rotate-90 text-zinc-300"
+                        }`}
+                      />
                       {collapsed ? (
                         <Folder className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                       ) : (
@@ -323,7 +322,7 @@ export function SessionsSidebar({
                   </div>
 
                   {!collapsed && (
-                    <div className="pl-2.5 space-y-1 border-l border-white/[0.06] ml-3">
+                    <div className="pl-2.5 space-y-1 border-l border-white/[0.06] ml-3 lg-accordion-reveal">
                       {projSessions.length === 0 ? (
                         <button
                           type="button"

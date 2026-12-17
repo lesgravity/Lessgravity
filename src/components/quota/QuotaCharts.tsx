@@ -77,10 +77,10 @@ export function QuotaRadialGauge({
   const gradId = `lg-quota-gauge-${size}-${clamped >= 60 ? "ok" : clamped >= 25 ? "warn" : "crit"}`
   const stops =
     clamped >= 60
-      ? ["#8b5cf6", "#22d3ee", "#34d399"]
+      ? ["#5c5c68", "#b8b8c4", "#f5f5f8"]
       : clamped >= 25
-        ? ["#f59e0b", "#fbbf24", "#fde047"]
-        : ["#e11d48", "#fb7185", "#f97316"]
+        ? ["#9c732e", "#cca050", "#e6c786"]
+        : ["#8a2630", "#c44550", "#e27882"]
 
   return (
     <div className="relative inline-flex items-center justify-center shrink-0" style={{ width: size, height: size }}>
@@ -191,12 +191,12 @@ export function UsageTimelineChart({
 
   const palette =
     metric === "cost"
-      ? { stroke: "#34d399", barFrom: "#10b981", barTo: "#6ee7b7", area: "rgba(52,211,153,0.16)" }
+      ? { stroke: "#e2e2ea", barFrom: "#3c3c46", barTo: "#dcdce6", area: "rgba(255,255,255,0.09)" }
       : metric === "requests"
-        ? { stroke: "#22d3ee", barFrom: "#06b6d4", barTo: "#67e8f9", area: "rgba(34,211,238,0.16)" }
+        ? { stroke: "#d4d4de", barFrom: "#35353f", barTo: "#cfcfd9", area: "rgba(255,255,255,0.08)" }
         : metric === "latency"
-          ? { stroke: "#fbbf24", barFrom: "#f59e0b", barTo: "#fde68a", area: "rgba(251,191,36,0.15)" }
-          : { stroke: "#a78bfa", barFrom: "#7c3aed", barTo: "#38bdf8", area: "rgba(139,92,246,0.18)" }
+          ? { stroke: "#c8c8d4", barFrom: "#32323c", barTo: "#c2c2ce", area: "rgba(255,255,255,0.07)" }
+          : { stroke: "#e8e8f0", barFrom: "#3a3a44", barTo: "#e8e8f0", area: "rgba(255,255,255,0.1)" }
 
   const activePoint = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx] : null
   const labelEvery = buckets.length > 16 ? 4 : buckets.length > 9 ? 2 : 1
@@ -243,13 +243,13 @@ export function UsageTimelineChart({
               </>
             )}
             <span>Расход:</span>
-            <span className="text-right text-emerald-300">
+            <span className="text-right text-zinc-100">
               {formatConvertedUsd(activePoint.b.costUsd, currency, fxRates)}
             </span>
             {activePoint.b.avgLatencyMs > 0 && (
               <>
                 <span>Задержка:</span>
-                <span className="text-right text-amber-300">{activePoint.b.avgLatencyMs} мс</span>
+                <span className="text-right text-zinc-200">{activePoint.b.avgLatencyMs} мс</span>
               </>
             )}
             {activePoint.b.errors > 0 && (
@@ -341,13 +341,13 @@ export function UsageTimelineChart({
                   width={barW}
                   height={p.cacheH}
                   rx={Math.min(3, barW / 2)}
-                  fill="#22d3ee"
-                  opacity={isHovered ? 0.65 : 0.4}
+                  fill="#ffffff"
+                  opacity={isHovered ? 0.45 : 0.28}
                 />
               )}
               {/* Error indicator dot */}
               {p.b.errors > 0 && (
-                <circle cx={p.cx} cy={Math.max(padT + 4, p.y - 5)} r={2.5} fill="#fb7185" />
+                <circle cx={p.cx} cy={Math.max(padT + 4, p.y - 5)} r={2.5} fill="#df5964" />
               )}
               {/* X-axis tick labels */}
               {(i % labelEvery === 0 || i === points.length - 1) && (
@@ -371,14 +371,14 @@ export function UsageTimelineChart({
 }
 
 const PROVIDER_PALETTE = [
-  "#8b5cf6",
-  "#22d3ee",
-  "#34d399",
-  "#f59e0b",
-  "#ec4899",
-  "#60a5fa",
-  "#f97316",
-  "#a3e635",
+  "#f2f2f6",
+  "#c4c4cf",
+  "#9898a6",
+  "#747482",
+  "#565662",
+  "#40404a",
+  "#2e2e36",
+  "#212128",
 ]
 
 /** Interactive SVG Donut breakdown by provider. */
@@ -563,7 +563,7 @@ export function RankedModelBars({
               </div>
               <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono tabular-nums">
                 <span className="text-zinc-200">{formatTokenCount(m.tokens)} tok</span>
-                <span className="text-emerald-300">
+                <span className="text-zinc-300">
                   {m.costUsd > 0 ? formatConvertedUsd(m.costUsd, currency, fxRates) : formatMoney(0, currency)}
                 </span>
               </div>

@@ -93,11 +93,9 @@ export function MessageQueueBar({
           <span className="px-1.5 py-0.5 rounded-md bg-violet-500/25 border border-violet-500/35 text-[10px] font-mono font-semibold text-violet-200 tabular-nums">
             {queue.length}
           </span>
-          <span className="text-[10px] text-zinc-400 truncate hidden sm:inline">
-            {isRunning
-              ? "Выполнятся по очереди после завершения текущего шага · можно перетаскивать"
-              : "Сессия на паузе — нажмите «Запустить», чтобы продолжить по очереди"}
-          </span>
+          {!isRunning && (
+            <span className="text-[10px] text-zinc-500 hidden sm:inline">Пауза</span>
+          )}
           {collapsed ? (
             <ChevronUp className="w-3.5 h-3.5 text-zinc-400 group-hover:text-zinc-200 shrink-0" />
           ) : (

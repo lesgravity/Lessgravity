@@ -53,7 +53,7 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "antigravity",
     name: "Google Antigravity",
-    subtitle: "Вход через Google в браузере",
+    subtitle: "Google OAuth",
     category: "subscription",
     authKind: "browser_oauth",
     accent: "from-sky-500/20 to-blue-600/10 border-sky-500/35 hover:border-sky-400/70",
@@ -61,7 +61,7 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "claude",
     name: "Claude (Pro / Max)",
-    subtitle: "Вход через claude.ai в браузере",
+    subtitle: "claude.ai OAuth",
     category: "subscription",
     authKind: "browser_oauth",
     accent: "from-amber-500/20 to-orange-600/10 border-amber-500/35 hover:border-amber-400/70",
@@ -69,7 +69,7 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "codex",
     name: "ChatGPT / Codex",
-    subtitle: "Вход через OpenAI в браузере",
+    subtitle: "OpenAI OAuth",
     category: "subscription",
     authKind: "browser_oauth",
     accent: "from-emerald-500/20 to-teal-600/10 border-emerald-500/35 hover:border-emerald-400/70",
@@ -77,7 +77,7 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "gemini",
     name: "Google Gemini",
-    subtitle: "Вход через Google или ключ AI Studio",
+    subtitle: "Google OAuth / AI Studio",
     category: "subscription",
     authKind: "browser_oauth",
     keyPortalUrl: "https://aistudio.google.com/apikey",
@@ -86,7 +86,7 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "copilot",
     name: "GitHub Copilot",
-    subtitle: "Вход через GitHub в браузере",
+    subtitle: "GitHub OAuth",
     category: "subscription",
     authKind: "device_oauth",
     accent: "from-slate-400/20 to-zinc-600/10 border-slate-400/35 hover:border-slate-300/70",
@@ -94,7 +94,7 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "zcode",
     name: "ZCode (Z.ai)",
-    subtitle: "Вход через Z.ai / ZCode в браузере (GLM-5.3)",
+    subtitle: "Z.ai OAuth · GLM-5.3",
     category: "subscription",
     authKind: "zcode_oauth",
     accent: "from-indigo-500/20 to-violet-600/10 border-indigo-400/35 hover:border-indigo-300/70",

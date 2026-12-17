@@ -58,19 +58,19 @@ const MODE_OPTIONS: Array<{
     id: "smart_stages",
     title: "Умный пайплайн",
     short: "Умный",
-    desc: "Простой чат → Быстрый чат; сложная задача → Планировщик → Исполнитель → Проверяющий",
+    desc: "Чат → Быстрый; задача → Пайплайн",
   },
   {
     id: "always_pipeline",
     title: "Полный пайплайн",
     short: "Полный",
-    desc: "Каждая задача проходит Планировщик → Исполнитель → Проверяющий",
+    desc: "Планировщик → Исполнитель → Проверяющий",
   },
   {
     id: "single_chain",
     title: "Единая цепочка",
     short: "Цепочка",
-    desc: "Только Исполнитель с приоритетным пулом резервных моделей",
+    desc: "Исполнитель + пул резервных моделей",
   },
 ]
 
@@ -89,7 +89,7 @@ const ROLE_META: Record<
 > = {
   planner: {
     label: "Планировщик",
-    subtitle: "Анализирует задачу и формирует план (шаг 1)",
+    subtitle: "План (шаг 1)",
     accentBorder: "border-violet-500/35",
     accentBg: "bg-violet-500/[0.07]",
     accentText: "text-violet-300",
@@ -99,7 +99,7 @@ const ROLE_META: Record<
   },
   worker: {
     label: "Исполнитель",
-    subtitle: "Основная модель: пишет код, вызывает инструменты, ведёт план",
+    subtitle: "Код и инструменты",
     required: true,
     accentBorder: "border-emerald-500/35",
     accentBg: "bg-emerald-500/[0.07]",
@@ -110,7 +110,7 @@ const ROLE_META: Record<
   },
   reviewer: {
     label: "Проверяющий",
-    subtitle: "Финальный аудит: ищет баги, пропуски и исправляет перед ответом",
+    subtitle: "Финальный аудит",
     accentBorder: "border-cyan-500/35",
     accentBg: "bg-cyan-500/[0.07]",
     accentText: "text-cyan-300",
@@ -120,7 +120,7 @@ const ROLE_META: Record<
   },
   fast: {
     label: "Быстрый чат",
-    subtitle: "Быстрая экономичная модель для простых вопросов без кода",
+    subtitle: "Простые вопросы",
     accentBorder: "border-amber-500/35",
     accentBg: "bg-amber-500/[0.07]",
     accentText: "text-amber-300",
@@ -787,9 +787,6 @@ export function GatewayView({
     <div className="h-full overflow-y-auto p-6 space-y-6">
       <div>
         <h1 className="text-xl font-bold text-white tracking-tight">API Шлюз и оркестраторы</h1>
-        <p className="text-xs text-zinc-400 mt-0.5">
-          Собирайте многоролевые схемы оркестраторов (Планировщик → Исполнитель → Проверяющий + Быстрый чат) из реальных моделей ваших аккаунтов
-        </p>
       </div>
 
       {/* Integration Snippets */}
@@ -820,10 +817,7 @@ export function GatewayView({
       </div>
 
       {/* Orchestrator Schema Builder */}
-      <PanelCard
-        title="Схемы оркестраторов"
-        subtitle="Exact-схемы автоматически появляются в выборе моделей в чате и исполняются по ролям на сервере"
-      >
+      <PanelCard title="Схемы оркестраторов">
         {/* Existing Orchestrator Schemas List */}
         {routes.length > 0 && (
           <div className="space-y-2.5 mb-5 max-h-[420px] overflow-y-auto pr-1">
@@ -1009,12 +1003,7 @@ export function GatewayView({
         {realModels.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0b0c12] p-8 text-center space-y-3">
             <KeyRound className="w-7 h-7 text-zinc-500 mx-auto" />
-            <div className="text-sm font-medium text-zinc-200">
-              Сначала войдите хотя бы в один аккаунт или добавьте API-ключ
-            </div>
-            <p className="text-xs text-zinc-500 max-w-md mx-auto">
-              После входа в подписку или добавления API-ключа реальные модели появятся здесь автоматически.
-            </p>
+            <div className="text-sm font-medium text-zinc-200">Нет подключённых моделей</div>
             {onGoToAccounts && (
               <button
                 type="button"
@@ -1180,9 +1169,9 @@ export function GatewayView({
                   onChange={(e) => setMatchType(e.target.value as "exact" | "prefix" | "regex")}
                   className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
                 >
-                  <option value="exact">exact (оркестратор в чате + API)</option>
-                  <option value="prefix">prefix (редирект по префиксу)</option>
-                  <option value="regex">regex (регулярное выражение)</option>
+                  <option value="exact">exact (чат + API)</option>
+                  <option value="prefix">prefix</option>
+                  <option value="regex">regex</option>
                 </select>
               </div>
 
@@ -1193,10 +1182,10 @@ export function GatewayView({
                   onChange={(e) => setStrategy(e.target.value as ModelRouteRule["strategy"])}
                   className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
                 >
-                  <option value="highest_quota">Максимум квоты (лучшая из пула)</option>
-                  <option value="tiered_priority">По порядку (основная → резерв)</option>
-                  <option value="round_robin">Round Robin (по очереди)</option>
-                  <option value="lowest_latency">Минимальная задержка</option>
+                  <option value="highest_quota">Макс. квота</option>
+                  <option value="tiered_priority">По порядку</option>
+                  <option value="round_robin">Round Robin</option>
+                  <option value="lowest_latency">Мин. задержка</option>
                 </select>
               </div>
             </div>
@@ -1252,11 +1241,8 @@ export function GatewayView({
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-[11px] text-zinc-400">
-                  4. Роли оркестратора (из ваших подключённых моделей: {realModels.length})
+                  4. Роли оркестратора ({realModels.length} мод.)
                 </label>
-                <span className="text-[10px] text-zinc-500">
-                  У каждой роли своя модель, Effort, резервы и инструкция
-                </span>
               </div>
 
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">

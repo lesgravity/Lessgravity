@@ -303,9 +303,6 @@ export function ProxiesView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-white tracking-tight">Прокси, sing-box и обход блокировок</h1>
-          <p className="text-xs text-zinc-400 mt-0.5">
-            HTTP/SOCKS5 + VLESS/Reality/VMess/SS/Trojan/Hysteria2, Canary-маршрутизация по реальному ответу API (как в confeden/Antigravity) и DoH/IPv4
-          </p>
         </div>
         <div className="flex items-center gap-2">
           {isAdmin && (
@@ -334,8 +331,8 @@ export function ProxiesView({
       <div className={`grid grid-cols-1 ${isAdmin ? "lg:grid-cols-2" : ""} gap-5`}>
         {/* Bulk add HTTP/SOCKS5/VLESS/SS/Trojan */}
         <PanelCard
-          title="Добавить прокси / туннели (URI)"
-          subtitle="Поддерживаются http://, socks5://, vless:// (Reality), vmess://, ss://, trojan://, hy2://"
+          title="Добавить прокси / туннели"
+          subtitle="http · socks5 · vless · vmess · ss · trojan · hy2"
         >
           <textarea
             rows={4}
@@ -358,7 +355,6 @@ export function ProxiesView({
         {isAdmin && (
         <PanelCard
           title="sing-box Sidecar и подписки"
-          subtitle="Каждая VLESS/SS/Trojan нода получает свой изолированный локальный порт (127.0.0.1:20100+)"
           action={
             <span
               className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
@@ -526,12 +522,11 @@ export function ProxiesView({
                 <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
                   <span
                     className="inline-flex items-center gap-1.5 font-medium text-zinc-300"
-                    title="Передаётся в заголовке x-hwid при синхронизации подписок (Remnawave, Marzban, Happ и др.). Генерируется автоматически."
+                    title="Заголовок x-hwid для подписок"
                   >
                     <Fingerprint className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                     HWID подписок
                   </span>
-                  <span className="text-[10px] text-zinc-500">автоматически для x-hwid</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -651,7 +646,7 @@ export function ProxiesView({
       >
         {proxies.length === 0 ? (
           <div className="py-8 text-center text-xs text-zinc-500">
-            Прокси пока не добавлены. Движок работает напрямую через DoH + IPv4.
+            Прокси не добавлены (работа напрямую)
           </div>
         ) : visibleProxies.length === 0 ? (
           <div className="py-6 text-center text-xs text-zinc-500">
@@ -736,7 +731,6 @@ export function ProxiesView({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <PanelCard
           title="Правила маршрутизации доменов"
-          subtitle="Точечный обход для Antigravity, Anthropic, OpenAI, Codex, GLM"
           className="lg:col-span-2"
         >
           <div className="space-y-1.5 max-h-64 overflow-y-auto">
@@ -803,7 +797,7 @@ export function ProxiesView({
           )}
         </PanelCard>
 
-        <PanelCard title="Проверка DoH / IPv4" subtitle="Тест защищённого резолва DNS без подмены">
+        <PanelCard title="Проверка DoH / IPv4">
           <div className="space-y-3">
             <input
               value={dohHost}

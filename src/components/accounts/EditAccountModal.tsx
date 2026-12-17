@@ -227,10 +227,7 @@ export function EditAccountModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0c12] px-3 py-2.5 cursor-pointer">
-              <div>
-                <div className="text-xs font-medium text-zinc-100">Аккаунт активен</div>
-                <div className="text-[10px] text-zinc-500">Участвует в роутинге запросов</div>
-              </div>
+              <div className="text-xs font-medium text-zinc-100">Аккаунт активен</div>
               <input
                 type="checkbox"
                 checked={enabled}
@@ -241,10 +238,7 @@ export function EditAccountModal({
 
             {isAdmin && (
               <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0c12] px-3 py-2.5 cursor-pointer">
-                <div>
-                  <div className="text-xs font-medium text-zinc-100">Общий пул сервера</div>
-                  <div className="text-[10px] text-zinc-500">Доступен ключам других пользователей</div>
-                </div>
+                <div className="text-xs font-medium text-zinc-100">Общий пул сервера</div>
                 <input
                   type="checkbox"
                   checked={isShared}
@@ -282,11 +276,6 @@ export function EditAccountModal({
               onChange={setProxyVal}
               className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none"
             />
-            {proxyVal.startsWith("pool:") && (
-              <p className="text-[10px] text-violet-300/80">
-                Аккаунт привязан к этому пулу; если все его ноды недоступны, автоматически выберется другой пул той же страны.
-              </p>
-            )}
           </div>
 
           <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3 space-y-3">

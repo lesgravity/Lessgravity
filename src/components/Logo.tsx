@@ -11,42 +11,43 @@ import type { AccountBillingState, QuotaGroup } from "../types"
 
 export function LessgravityLogo({ size = 28 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
+    <svg width={size} height={size} viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0 lg-brand-logo">
       <defs>
         <linearGradient id="lg-ui-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#191b31" />
-          <stop offset="52%" stopColor="#101222" />
-          <stop offset="100%" stopColor="#090a13" />
+          <stop offset="0%" stopColor="var(--lg-logo-bg-1, #26262c)" />
+          <stop offset="50%" stopColor="var(--lg-logo-bg-2, #131317)" />
+          <stop offset="100%" stopColor="var(--lg-logo-bg-3, #060608)" />
         </linearGradient>
-        <radialGradient id="lg-ui-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(342 158) rotate(135) scale(310)">
-          <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.30" />
-          <stop offset="48%" stopColor="#8b5cf6" stopOpacity="0.18" />
-          <stop offset="100%" stopColor="#090a13" stopOpacity="0" />
+        <radialGradient id="lg-ui-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(256 64) rotate(90) scale(360 400)">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.12" />
+          <stop offset="55%" stopColor="#ffffff" stopOpacity="0.02" />
+          <stop offset="100%" stopColor="#000000" stopOpacity="0" />
         </radialGradient>
-        <linearGradient id="lg-ui-border" x1="12" y1="12" x2="500" y2="500" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#a78bfa" stopOpacity="0.78" />
-          <stop offset="55%" stopColor="#6366f1" stopOpacity="0.55" />
-          <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.78" />
+        <linearGradient id="lg-ui-border" x1="64" y1="0" x2="448" y2="512" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.44" />
+          <stop offset="48%" stopColor="#8c8c98" stopOpacity="0.18" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0.26" />
         </linearGradient>
-        <linearGradient id="lg-ui-arc" x1="138" y1="354" x2="358" y2="154" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#8b5cf6" />
-          <stop offset="55%" stopColor="#6366f1" />
-          <stop offset="100%" stopColor="#22d3ee" />
+        <linearGradient id="lg-ui-metal" x1="112" y1="96" x2="396" y2="410" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="35%" stopColor="#d8d8e0" />
+          <stop offset="70%" stopColor="#9c9ca8" />
+          <stop offset="100%" stopColor="#e6e6ee" />
         </linearGradient>
-        <linearGradient id="lg-ui-base" x1="164" y1="364" x2="372" y2="364" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#f4f4f5" />
-          <stop offset="100%" stopColor="#c4b5fd" />
+        <linearGradient id="lg-ui-metal-hi" x1="112" y1="96" x2="396" y2="260" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#f8f8fc" />
+          <stop offset="50%" stopColor="#cfd0da" />
+          <stop offset="100%" stopColor="#ffffff" />
         </linearGradient>
       </defs>
       <rect x="0" y="0" width="512" height="512" rx="116" fill="url(#lg-ui-bg)" />
       <rect x="0" y="0" width="512" height="512" rx="116" fill="url(#lg-ui-glow)" />
-      <rect x="6" y="6" width="500" height="500" rx="110" stroke="url(#lg-ui-border)" strokeWidth="14" />
-      <circle cx="256" cy="256" r="168" stroke="#ffffff" strokeOpacity="0.08" strokeWidth="4" strokeDasharray="8 12" />
-      <path d="M142 344 C142 230 222 154 350 154" stroke="url(#lg-ui-arc)" strokeWidth="38" strokeLinecap="round" />
-      <path d="M164 364 H364" stroke="url(#lg-ui-base)" strokeWidth="34" strokeLinecap="round" />
-      <circle cx="350" cy="154" r="46" fill="#22d3ee" />
-      <circle cx="337" cy="141" r="14" fill="#cffafe" fillOpacity="0.78" />
-      <circle cx="172" cy="192" r="24" fill="#a78bfa" />
+      <rect x="7" y="7" width="498" height="498" rx="109" stroke="url(#lg-ui-border)" strokeWidth="12" />
+      <rect x="134" y="224" width="9" height="82" rx="4.5" fill="#d4d4de" fillOpacity="0.9" />
+      <rect x="254" y="242" width="9" height="64" rx="4.5" fill="#d4d4de" fillOpacity="0.9" />
+      <rect x="363" y="122" width="9" height="240" rx="4.5" fill="#d4d4de" fillOpacity="0.9" />
+      <path d="M112 300 H164 V356 H190 L236 226 H274 V248 H252 L214 356 H394 V408 H112 Z" fill="url(#lg-ui-metal)" />
+      <path d="M112 184 C202 184 280 144 334 94 H394 C378 118 362 138 346 154 L290 322 H244 V300 H272 L310 184 C252 216 186 232 112 232 Z" fill="url(#lg-ui-metal-hi)" />
     </svg>
   )
 }
@@ -192,7 +193,7 @@ export function QuotaRing({ pct, size = 20 }: { pct: number; size?: number }) {
   const radius = (size - stroke) / 2
   const circ = 2 * Math.PI * radius
   const dashOffset = circ * (1 - clamped / 100)
-  const color = clamped >= 50 ? "#4ade80" : clamped >= 20 ? "#fbbf24" : "#fb7185"
+  const color = clamped >= 50 ? "#e6e6ee" : clamped >= 20 ? "#c89b4b" : "#df5964"
 
   return (
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90 shrink-0">

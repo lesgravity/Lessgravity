@@ -425,11 +425,11 @@ export function SandboxInspector({
                 onClick={() => toggleDir(node.path)}
                 className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
               >
-                {isOpen ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                )}
+                <ChevronRight
+                  className={`w-3.5 h-3.5 text-zinc-500 shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                    isOpen ? "rotate-90 text-zinc-300" : ""
+                  }`}
+                />
                 {isOpen ? (
                   <FolderOpen
                     className={`w-3.5 h-3.5 shrink-0 ${isTemp ? "text-violet-400" : "text-amber-400/85"}`}
@@ -469,7 +469,7 @@ export function SandboxInspector({
               )}
             </div>
             {isOpen && (
-              <div className="relative">
+              <div className="relative lg-accordion-reveal">
                 {/* Subtle vertical tree indent guide */}
                 <div
                   style={{ left: indentPx + 6 }}
@@ -621,7 +621,7 @@ export function SandboxInspector({
   return (
     <div
       style={{ width }}
-      className="shrink-0 border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0"
+      className="shrink-0 border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0 lg-panel-right"
     >
       {/* Header with Files / Terminals switcher (balanced compact pills so labels never clip) */}
       <div className="px-2 py-2 border-b border-white/[0.06] flex items-center justify-between gap-1 min-w-0">
@@ -674,7 +674,7 @@ export function SandboxInspector({
       </div>
 
       {activeTab === "terminals" ? (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
           <TerminalPanel
             client={client}
             sessionId={activeSessionId}
@@ -684,7 +684,7 @@ export function SandboxInspector({
           />
         </div>
       ) : (
-        <div className="flex-1 flex flex-col overflow-hidden">
+        <div className="flex-1 flex flex-col overflow-hidden lg-tab-reveal">
           {/* Compact Explorer Toolbar: Filter + Expand/Collapse + .followg + Sync */}
           <div className="px-2 py-1.5 border-b border-white/[0.05] flex items-center gap-1">
             <div className="relative flex-1 min-w-0">

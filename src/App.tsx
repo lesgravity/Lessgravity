@@ -28,7 +28,6 @@ import {
 } from "lucide-react"
 import { EngineApiClient, updateGlobalFxRates } from "./api"
 import { applyAppLanguage, useI18n, type AppLanguageSetting } from "./i18n"
-import { applyAppTheme, applyCompactUi, type AppThemeId } from "./theme"
 import {
   subscribeNotificationHistory,
   toast,
@@ -118,11 +117,6 @@ export function App() {
   const alwaysServerUpdateRef = useRef<string | null>(null)
   const relaunchToastShownRef = useRef<string | null>(null)
   const [notificationHistory, setNotificationHistory] = useState<NotificationHistoryItem[]>([])
-
-  useEffect(() => {
-    const reduceMotion = localStorage.getItem("lg:reduceMotion") === "1"
-    document.documentElement.classList.toggle("lg-reduce-motion", reduceMotion)
-  }, [])
 
   useEffect(() => {
     return subscribeNotificationHistory(setNotificationHistory)
@@ -381,20 +375,14 @@ export function App() {
     client
       .get<{
         preferences?: {
-          appTheme?: AppThemeId
           appLanguage?: AppLanguageSetting
-          compactUi?: boolean
           clientAutoUpdatePolicy?: "always" | "incompatible_only" | "manual"
         }
       }>("/api/user/preferences")
       .then((res) => {
         const p = res?.preferences
         if (!p) return
-        if (p.appTheme && !localStorage.getItem("lg:appTheme")) applyAppTheme(p.appTheme)
         if (p.appLanguage && !localStorage.getItem("lg:appLanguage")) applyAppLanguage(p.appLanguage)
-        if (typeof p.compactUi === "boolean" && localStorage.getItem("lg:compactUi") === null) {
-          applyCompactUi(p.compactUi)
-        }
       })
       .catch(() => {})
   }, [client])
@@ -1405,7 +1393,7 @@ export function App() {
       {/* Left Navigation Sidebar — Collapses into a sleek 60px Icon Rail instead of disappearing! */}
       <aside
         style={{ width: navCollapsed ? 62 : mainSidebar.width }}
-        className="shrink-0 border-r border-white/[0.07] bg-[#0b0c12] flex flex-col min-w-0 transition-[width] duration-150"
+        className="shrink-0 border-r border-white/[0.07] bg-[#0b0c12] flex flex-col min-w-0 transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
       >
         <div
           className={`flex items-center border-b border-white/[0.06] electron-drag ${
@@ -1923,7 +1911,7 @@ export function App() {
         )}
         <div className="flex-1 min-h-0 relative overflow-hidden">
         {mountedTabs.workspace && (
-          <div className={tab === "workspace" ? "h-full w-full lg-fade-in" : "hidden"}>
+          <div className={tab === "workspace" ? "h-full w-full lg-view-enter" : "hidden"}>
             <WorkspaceView
               client={client}
               pcBridgeState={pcBridgeState}
@@ -1935,22 +1923,22 @@ export function App() {
           </div>
         )}
         {mountedTabs.dashboard && (
-          <div className={tab === "dashboard" ? "h-full w-full lg-fade-in" : "hidden"}>
+          <div className={tab === "dashboard" ? "h-full w-full lg-view-enter" : "hidden"}>
             <DashboardView client={client} isAdmin={isAdmin} onNavigate={(next) => switchTab(next)} />
           </div>
         )}
         {mountedTabs.accounts && (
-          <div className={tab === "accounts" ? "h-full w-full lg-fade-in" : "hidden"}>
+          <div className={tab === "accounts" ? "h-full w-full lg-view-enter" : "hidden"}>
             <AccountsView client={client} isAdmin={isAdmin} />
           </div>
         )}
         {mountedTabs.proxies && (
-          <div className={tab === "proxies" ? "h-full w-full lg-fade-in" : "hidden"}>
+          <div className={tab === "proxies" ? "h-full w-full lg-view-enter" : "hidden"}>
             <ProxiesView client={client} isAdmin={isAdmin} />
           </div>
         )}
         {mountedTabs.gateway && (
-          <div className={tab === "gateway" ? "h-full w-full lg-fade-in" : "hidden"}>
+          <div className={tab === "gateway" ? "h-full w-full lg-view-enter" : "hidden"}>
             <GatewayView
               client={client}
               isAdmin={isAdmin}
@@ -1960,12 +1948,12 @@ export function App() {
           </div>
         )}
         {mountedTabs.monitor && (
-          <div className={tab === "monitor" ? "h-full w-full lg-fade-in" : "hidden"}>
+          <div className={tab === "monitor" ? "h-full w-full lg-view-enter" : "hidden"}>
             <MonitorView client={client} isAdmin={isAdmin} />
           </div>
         )}
         {mountedTabs.plugins && (
-          <div className={tab === "plugins" ? "h-full w-full lg-fade-in" : "hidden"}>
+          <div className={tab === "plugins" ? "h-full w-full lg-view-enter" : "hidden"}>
             <PluginsView
               client={client}
               isAdmin={isAdmin}
@@ -1979,7 +1967,7 @@ export function App() {
           </div>
         )}
         {mountedTabs.admin && isAdmin && (
-          <div className={tab === "admin" ? "h-full w-full lg-fade-in" : "hidden"}>
+          <div className={tab === "admin" ? "h-full w-full lg-view-enter" : "hidden"}>
             <AdminView
               client={client}
               isLocalDeploy={activeProfile.isLocalDocker || auth.server.isLocalDeploy}

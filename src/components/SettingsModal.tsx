@@ -16,7 +16,6 @@ import {
   Languages,
   Laptop,
   Loader2,
-  Palette,
   Play,
   Puzzle,
   RefreshCw,
@@ -40,7 +39,6 @@ import {
   type EngineApiClient,
 } from "../api"
 import { detectSystemLanguage, useI18n, type AppLanguageSetting } from "../i18n"
-import { APP_THEMES, useAppTheme, type AppThemeId } from "../theme"
 import { toast } from "../toast"
 import type {
   AuthMeResponse,
@@ -113,7 +111,7 @@ const CORE_SECTIONS: Array<{
   {
     id: "app",
     labelKey: "settings.section.app",
-    keywords: "приложение app язык language тема стиль style расцветка цвет theme валюта обновления плагины автообновление bridge",
+    keywords: "приложение app язык language валюта обновления плагины автообновление bridge",
     icon: Sliders,
   },
   { id: "agent", labelKey: "settings.section.agent", keywords: "контекст сжатие ротация модели системный промпт effort", icon: Bot },
@@ -143,7 +141,6 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const { t, lang, langSetting, setLangSetting } = useI18n()
-  const { theme, setTheme, compactUi, setCompactUi } = useAppTheme()
   const [section, setSection] = useState<SettingsSectionId>(
     initialSection === "general" ? "app" : initialSection
   )
@@ -175,9 +172,6 @@ export function SettingsModal({
   const { currency, setCurrency } = useDisplayCurrency()
   const [defaultEffort, setDefaultEffort] = useState<string>(
     () => localStorage.getItem("lg:reasoningEffort") || "medium"
-  )
-  const [reduceMotion, setReduceMotion] = useState<boolean>(
-    () => localStorage.getItem("lg:reduceMotion") === "1"
   )
   const [desktopNotif, setDesktopNotif] = useState<boolean>(
     () => localStorage.getItem("lg:desktopNotifications") !== "0"
@@ -1150,12 +1144,12 @@ export function SettingsModal({
         type="button"
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className={`w-10 h-5.5 rounded-full p-0.5 transition shrink-0 ${
+        className={`lg-toggle-track w-10 h-5.5 rounded-full p-0.5 shrink-0 ${
           disabled ? "opacity-45 cursor-not-allowed" : "cursor-pointer"
-        } ${checked ? "bg-violet-600" : "bg-zinc-700"}`}
+        } ${checked ? "is-checked bg-violet-600" : "bg-zinc-700"}`}
       >
         <div
-          className={`w-4.5 h-4.5 rounded-full bg-white transition-transform ${
+          className={`lg-toggle-knob w-4.5 h-4.5 rounded-full bg-white ${
             checked ? "translate-x-4.5" : "translate-x-0"
           }`}
         />
@@ -1169,7 +1163,7 @@ export function SettingsModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-5xl h-[84vh] rounded-2xl border border-white/[0.1] bg-[#0d0f17] shadow-2xl flex overflow-hidden"
+        className="w-full max-w-5xl h-[84vh] rounded-2xl border border-white/[0.1] bg-[#0d0f17] shadow-2xl flex overflow-hidden lg-modal-panel"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left Harness Settings Navigation Sidebar */}
@@ -1340,88 +1334,10 @@ export function SettingsModal({
               </div>
             ) : (
               <>
-                {/* 1. DEDICATED APP PAGE ("Приложение") — Language, Color Styles, App Auto-Update, Plugin Auto-Update, Notifications & Desktop */}
+                {/* 1. DEDICATED APP PAGE ("Приложение") — Language, Currency, Auto-Update, Notifications & Desktop */}
                 {(section === "app" || section === "general") && (
                   <div className="space-y-4">
-                    {/* 1A. Color Themes / Styles Gallery */}
-                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Palette className="w-4 h-4 text-violet-400" />
-                          <div>
-                            <div className="text-xs font-semibold text-white">{t("app.appearance.title")}</div>
-                            <div className="text-[11px] text-zinc-500">{t("app.appearance.desc")}</div>
-                          </div>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                        {APP_THEMES.map((item) => {
-                          const selected = theme === item.id
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => {
-                                setTheme(item.id as AppThemeId)
-                                client.patch("/api/user/preferences", { appTheme: item.id }).catch(() => {})
-                                toast.success(
-                                  lang === "en"
-                                    ? `Theme applied: ${item.nameEn}`
-                                    : `Применена тема: ${item.nameRu}`
-                                )
-                              }}
-                              className={`text-left rounded-xl border p-3 transition cursor-pointer flex flex-col gap-2 ${
-                                selected
-                                  ? "border-violet-500/60 bg-violet-500/15 shadow-sm"
-                                  : "border-white/[0.08] bg-[#090a10] hover:border-white/[0.18]"
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-semibold text-white truncate">
-                                  {lang === "en" ? item.nameEn : item.nameRu}
-                                </span>
-                                {selected && <Check className="w-3.5 h-3.5 text-violet-300 shrink-0" />}
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                {item.swatches.map((hex, i) => (
-                                  <span
-                                    key={i}
-                                    className="w-5 h-5 rounded-md border border-white/15 shrink-0"
-                                    style={{ backgroundColor: hex }}
-                                  />
-                                ))}
-                              </div>
-                              <div className="text-[10.5px] text-zinc-400 leading-snug line-clamp-2">
-                                {lang === "en" ? item.descEn : item.descRu}
-                              </div>
-                            </button>
-                          )
-                        })}
-                      </div>
-                      <div className="pt-1">
-                        <ToggleRow
-                          label={t("app.compactUi.title")}
-                          desc={t("app.compactUi.desc")}
-                          checked={compactUi}
-                          onChange={(next) => {
-                            setCompactUi(next)
-                            client.patch("/api/user/preferences", { compactUi: next }).catch(() => {})
-                          }}
-                        />
-                        <ToggleRow
-                          label={t("app.reduceMotion.title")}
-                          desc={t("app.reduceMotion.desc")}
-                          checked={reduceMotion}
-                          onChange={(next) => {
-                            setReduceMotion(next)
-                            localStorage.setItem("lg:reduceMotion", next ? "1" : "0")
-                            document.documentElement.classList.toggle("lg-reduce-motion", next)
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* 1B. Language, Currency, Reasoning Effort & Notifications */}
+                    {/* 1A. Language, Currency, Reasoning Effort & Notifications */}
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                       <div className="flex items-center gap-2 text-xs font-semibold text-white mb-1">
                         <Languages className="w-4 h-4 text-cyan-400" />
@@ -1430,9 +1346,8 @@ export function SettingsModal({
 
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
                         <div>
-                          <div className="text-xs font-medium text-zinc-100">{t("app.language.title")}</div>
-                          <div className="text-[11px] text-zinc-500">
-                            {t("app.language.desc")}
+                          <div className="text-xs font-medium text-zinc-100">
+                            {t("app.language.title")}
                             {langSetting === "auto"
                               ? ` (${detectSystemLanguage() === "ru" ? "Русский" : "English"})`
                               : ""}
@@ -1461,10 +1376,7 @@ export function SettingsModal({
                       </div>
 
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div>
-                          <div className="text-xs font-medium text-zinc-100">{t("app.currency.title")}</div>
-                          <div className="text-[11px] text-zinc-500">{t("app.currency.desc")}</div>
-                        </div>
+                        <div className="text-xs font-medium text-zinc-100">{t("app.currency.title")}</div>
                         <select
                           value={currency}
                           onChange={(e) => {
@@ -1482,10 +1394,7 @@ export function SettingsModal({
                       </div>
 
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div>
-                          <div className="text-xs font-medium text-zinc-100">{t("app.effort.title")}</div>
-                          <div className="text-[11px] text-zinc-500">{t("app.effort.desc")}</div>
-                        </div>
+                        <div className="text-xs font-medium text-zinc-100">{t("app.effort.title")}</div>
                         <select
                           value={defaultEffort}
                           onChange={(e) => {
@@ -1505,7 +1414,6 @@ export function SettingsModal({
 
                       <ToggleRow
                         label={t("app.notifications.title")}
-                        desc={t("app.notifications.desc")}
                         checked={desktopNotif}
                         onChange={(next) => {
                           setDesktopNotif(next)
@@ -1551,13 +1459,6 @@ export function SettingsModal({
                           <option value="incompatible_only">{t("app.updates.policyIncompatible")}</option>
                           <option value="manual">{t("app.updates.policyManual")}</option>
                         </select>
-                        <p className="text-[11px] text-zinc-500">
-                          {clientUpdaterCfg.clientAutoUpdatePolicy === "always"
-                            ? t("app.updates.policyDescAlways")
-                            : clientUpdaterCfg.clientAutoUpdatePolicy === "manual"
-                              ? t("app.updates.policyDescManual")
-                              : t("app.updates.policyDescIncompatible")}
-                        </p>
                       </div>
 
                       {isElectron && (
@@ -1675,7 +1576,6 @@ export function SettingsModal({
 
                       <ToggleRow
                         label={t("app.pluginsAuto.userLabel")}
-                        desc={t("app.pluginsAuto.userDesc")}
                         checked={userAgentPrefs?.pluginAutoUpdate !== false}
                         onChange={handleToggleUserPluginAutoUpdate}
                       />
@@ -1684,7 +1584,6 @@ export function SettingsModal({
                         <>
                           <ToggleRow
                             label={t("app.pluginsAuto.serverLabel")}
-                            desc={t("app.pluginsAuto.serverDesc")}
                             checked={serverSettings.serverPluginAutoUpdate !== false}
                             onChange={handleToggleServerPluginAutoUpdate}
                           />
@@ -1722,8 +1621,8 @@ export function SettingsModal({
                           label={t("app.bridge.toggle")}
                           desc={
                             pcBridgeState?.connected
-                              ? `Подключён как ${pcBridgeState.hostname} (${pcBridgeState.platform}/${pcBridgeState.arch})`
-                              : "Позволяет агенту работать с файлами и терминалами на вашем ПК с вашим подтверждением"
+                              ? `${pcBridgeState.hostname} (${pcBridgeState.platform}/${pcBridgeState.arch})`
+                              : "Не подключён"
                           }
                           checked={Boolean(pcBridgeState?.enabled)}
                           onChange={(next) => onTogglePcBridge(next)}
@@ -1759,15 +1658,11 @@ export function SettingsModal({
                       <div className="text-xs font-semibold text-white mb-1">Контекстное окно и память</div>
                       <ToggleRow
                         label="Автоматическое сжатие контекста"
-                        desc="При заполнении окна модели история сворачивается в сводку без потери важных фактов"
                         checked={cfg.autoCompactEnabled !== false}
                         onChange={setAutoCompact}
                       />
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div>
-                          <div className="text-xs font-medium text-zinc-100">Порог автосжатия (%)</div>
-                          <div className="text-[11px] text-zinc-500">От 50% до 95% заполнения окна модели</div>
-                        </div>
+                        <div className="text-xs font-medium text-zinc-100">Порог автосжатия (50–95%)</div>
                         <input
                           type="number"
                           min={50}
@@ -1837,39 +1732,22 @@ export function SettingsModal({
                 {/* 3. SANDBOX & TERMINALS */}
                 {section === "sandbox" && serverSettings && (
                   <div className="space-y-4">
-                    <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.05] p-4 flex items-start gap-3">
-                      <Shield className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-                      <div className="text-xs text-zinc-300 leading-relaxed">
-                        <div className="font-semibold text-emerald-200 mb-0.5">
-                          Строгая изоляция серверной песочницы
-                        </div>
-                        Агент на сервере работает строго внутри своей песочницы и не имеет доступа к файлам
-                        хоста, переменным окружения сервера и другим сессиям. Доступ к файлам вашего ПК
-                        настраивается отдельно через PC Bridge.
-                      </div>
-                    </div>
-
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                      <div className="text-xs font-semibold text-white mb-1">Оптимизация CLI и терминалы</div>
+                      <div className="text-xs font-semibold text-white mb-1">Песочница и терминалы</div>
                       <ToggleRow
                         label="Строгая изоляция песочницы (Sandbox Jail)"
-                        desc="Запрещает любые команды и симлинки, выходящие за пределы рабочей директории сессии"
                         checked={serverSettings.sandboxStrictIsolation !== false}
                         disabled={!isAdmin}
                         onChange={(v) => patchServerField("sandboxStrictIsolation", v)}
                       />
                       <ToggleRow
-                        label="Компактный вывод терминала (экономия токенов)"
-                        desc="Удаляет ANSI-коды, сворачивает прогресс-бары и повторяющиеся строки, отдаёт инкрементальные дельты"
+                        label="Компактный вывод терминала"
                         checked={serverSettings.terminalCompactOutput !== false}
                         disabled={!isAdmin}
                         onChange={(v) => patchServerField("terminalCompactOutput", v)}
                       />
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div>
-                          <div className="text-xs font-medium text-zinc-100">Макс. активных терминалов в сессии</div>
-                          <div className="text-[11px] text-zinc-500">Агент может держать несколько параллельных терминалов (dev-сервер + тесты)</div>
-                        </div>
+                        <div className="text-xs font-medium text-zinc-100">Макс. активных терминалов в сессии</div>
                         <input
                           type="number"
                           min={1}
@@ -1912,7 +1790,6 @@ export function SettingsModal({
                       />
                       <ToggleRow
                         label="Разрешить персональные серверные плагины"
-                        desc="Позволяет пользователям запускать изолированные фоновые сервисы (например, личных ботов) в области «Для себя»"
                         checked={serverSettings.allowUserServerPlugins !== false}
                         disabled={!isAdmin}
                         onChange={(v) => patchServerField("allowUserServerPlugins", v)}
@@ -1928,12 +1805,9 @@ export function SettingsModal({
                       <div className="flex items-center gap-2.5">
                         <Download className="w-5 h-5 text-violet-400" />
                         <div>
-                          <div className="text-sm font-semibold text-white">
-                            Импорт всех сессий и проектов со всех ИИ-приложений на ПК
-                          </div>
-                          <div className="text-xs text-zinc-400">
-                            Автоматически находит переписки и проекты в Claude Code, OpenAI Codex CLI, Antigravity IDE,
-                            Gemini CLI, GitHub Copilot (VS Code) и ZCode.
+                          <div className="text-sm font-semibold text-white">Импорт сессий и проектов с ПК</div>
+                          <div className="text-[11px] text-zinc-400">
+                            Claude Code · Codex · Antigravity · Gemini CLI · Copilot · ZCode
                           </div>
                         </div>
                       </div>
@@ -1946,7 +1820,7 @@ export function SettingsModal({
                         className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
-                        <span>Открыть мастер импорта сессий и проектов</span>
+                        <span>Открыть импорт</span>
                       </button>
                     </div>
                   </div>
@@ -2046,13 +1920,12 @@ export function SettingsModal({
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-white">
                             {versionsCompatible
-                              ? "Версии клиента и сервера полностью совместимы"
+                              ? "Версии клиента и сервера совместимы"
                               : "Несовместимые версии клиента и сервера"}
                           </div>
-                          <p className="text-[11px] text-zinc-300 mt-0.5">
-                            {updateStatus?.reason ||
-                              "Минорные обновления не нарушают совместимость и не требуют обязательного обновления."}
-                          </p>
+                          {!versionsCompatible && updateStatus?.reason && (
+                            <p className="text-[11px] text-zinc-300 mt-0.5">{updateStatus.reason}</p>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -2250,9 +2123,9 @@ export function SettingsModal({
                             onChange={(e) => handleServerAutoUpdatePolicy(e.target.value as AutoUpdatePolicy)}
                             className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100"
                           >
-                            <option value="always">Всегда автоматически (все новые версии)</option>
-                            <option value="incompatible_only">Только при несовместимости (MAJOR)</option>
-                            <option value="manual">Только вручную</option>
+                            <option value="always">Всегда</option>
+                            <option value="incompatible_only">При несовместимости (MAJOR)</option>
+                            <option value="manual">Вручную</option>
                           </select>
                         </div>
                         <div className="space-y-1.5 pt-1">

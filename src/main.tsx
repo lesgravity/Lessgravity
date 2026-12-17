@@ -4,12 +4,14 @@ import { App } from "./App"
 import { ContextMenuHost, installContextMenuFallback } from "./components/ContextMenu"
 import { ToastViewport } from "./components/ToastViewport"
 import { initAppLanguage } from "./i18n"
+import { installRegalMotion } from "./motion"
 import { initAppTheme } from "./theme"
 import "./index.css"
 
 initAppTheme()
 initAppLanguage()
 installContextMenuFallback()
+installRegalMotion()
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

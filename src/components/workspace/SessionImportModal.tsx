@@ -187,9 +187,6 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
               <h2 className="text-sm font-semibold text-white truncate">
                 Импорт сессий и проектов с ПК
               </h2>
-              <p className="text-[11px] text-zinc-400 truncate">
-                Claude Code · OpenAI Codex · Antigravity IDE · Gemini CLI · GitHub Copilot (VS Code) · ZCode
-              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -219,8 +216,7 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
             <Sparkles className="w-10 h-10 text-violet-400/70" />
             <div className="text-sm font-semibold text-white">Доступно в Desktop-приложении</div>
             <p className="text-xs text-zinc-400 max-w-md">
-              Для сканирования локальных папок Claude Code, Codex CLI, Antigravity, Gemini CLI, VS Code
-              Copilot и ZCode откройте настольное приложение Lessgravity.
+              Откройте Desktop-приложение Lessgravity для импорта локальных сессий.
             </p>
           </div>
         ) : (

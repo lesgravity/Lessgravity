@@ -439,8 +439,8 @@ export function PromptComposer({
           }}
           placeholder={
             willQueue
-              ? "Агент сейчас работает — напишите следующую задачу, и она встанет в очередь (Enter — в очередь)..."
-              : "Поставьте задачу агенту (/ — команды, Enter — отправить, Shift+Enter — новая строка)..."
+              ? "Добавить в очередь..."
+              : "Задача агенту... (/ команды)"
           }
           className="w-full resize-none overflow-y-auto bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none leading-relaxed"
         />
@@ -484,7 +484,7 @@ export function PromptComposer({
                       autoFocus
                       value={modelSearch}
                       onChange={(e) => setModelSearch(e.target.value)}
-                      placeholder="Поиск среди всех подписок, API и оркестраторов..."
+                      placeholder="Поиск модели..."
                       className="flex-1 bg-transparent text-xs text-zinc-100 focus:outline-none"
                     />
                     <button
@@ -500,8 +500,8 @@ export function PromptComposer({
                       <div className="p-4 text-center space-y-2.5">
                         <div className="text-xs text-zinc-400">
                           {models.length === 0
-                            ? "Пока нет доступных моделей — войдите в подписку или добавьте API-ключ."
-                            : "Ничего не найдено по вашему запросу."}
+                            ? "Нет доступных моделей"
+                            : "Ничего не найдено"}
                         </div>
                         {models.length === 0 && onGoToAccounts && (
                           <button
@@ -922,19 +922,19 @@ export function PromptComposer({
                       [
                         "ask_always",
                         "Спрашивать всегда",
-                        "Ручное подтверждение на каждый вызов к ПК (файлы, команды, localhost)",
+                        "Подтверждать все действия на ПК",
                         "text-cyan-300",
                       ],
                       [
                         "ask_smart",
                         "Спрашивать",
-                        "Чтение файлов и проверка localhost автоматически, команды — с подтверждением",
+                        "Чтение авто, команды с подтверждением",
                         "text-amber-300",
                       ],
                       [
                         "full_access",
                         "Полный доступ",
-                        "Автономное выполнение действий без остановок на подтверждение",
+                        "Без подтверждений",
                         "text-rose-300",
                       ],
                     ] as const
@@ -1043,10 +1043,10 @@ export function PromptComposer({
                     className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 disabled:opacity-40 border border-violet-500/35 text-xs font-semibold text-violet-100 cursor-pointer transition"
                     title={
                       activeSessionStatus === "running"
-                        ? "Агент выполняется — сжатие доступно после завершения шага"
+                        ? "Доступно после завершения"
                         : context.canCompact
-                          ? "Заменить старую часть диалога сводкой (сохраняется в temp/context)"
-                          : "История слишком короткая — сжимать пока нечего"
+                          ? "Сжать историю в сводку"
+                          : "Недостаточно сообщений"
                     }
                   >
                     {compacting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
@@ -1055,9 +1055,8 @@ export function PromptComposer({
 
                   <div className="text-[10px] leading-snug text-zinc-500">
                     {context.autoCompactEnabled
-                      ? `Авто-сжатие включено: при ${Math.round(context.autoCompactAtPct * 100)}% история сжимается сама.`
-                      : "Авто-сжатие выключено — сжимайте вручную."}{" "}
-                    Сводки и полные транскрипты хранятся в temp/context.
+                      ? `Авто-сжатие: ${Math.round(context.autoCompactAtPct * 100)}% · temp/context`
+                      : "Авто-сжатие: выкл"}
                   </div>
                 </div>
               )}
@@ -1095,7 +1094,7 @@ export function PromptComposer({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-[#1a1c2c] hover:bg-[#242740] border border-white/[0.1] text-zinc-300 hover:text-white cursor-pointer transition shrink-0"
-              title="Прикрепить файлы или изображения (также работает Ctrl/Cmd+V и Drag & Drop)"
+              title="Прикрепить файлы"
               aria-label="Прикрепить файлы"
             >
               <Paperclip className="w-3.5 h-3.5" />
@@ -1105,7 +1104,7 @@ export function PromptComposer({
                 type="button"
                 onClick={onStop}
                 className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-200 cursor-pointer transition shrink-0"
-                title="Остановить выполнение (прерывает и выполняемую команду)"
+                title="Остановить"
                 aria-label="Остановить"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
@@ -1125,7 +1124,7 @@ export function PromptComposer({
                 disabled={sending}
                 onClick={onContinue}
                 className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 disabled:opacity-40 border border-emerald-500/40 text-emerald-200 cursor-pointer transition shrink-0"
-                title="Продолжить прерванную задачу с того места, где остановился агент"
+                title="Продолжить"
                 aria-label="Продолжить"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
@@ -1140,11 +1139,7 @@ export function PromptComposer({
                   ? "bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500"
                   : "bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500"
               }`}
-              title={
-                willQueue
-                  ? "Добавить сообщение в очередь (выполнится автоматически после текущей задачи)"
-                  : "Отправить задачу агенту"
-              }
+              title={willQueue ? "Добавить в очередь" : "Отправить"}
               aria-label={willQueue ? "Добавить в очередь" : "Отправить"}
             >
               {willQueue ? (

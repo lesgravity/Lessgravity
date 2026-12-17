@@ -1555,15 +1555,15 @@ export function WorkspaceView({
     if (metaInt?.reason === "stopped") {
       return {
         reason: "stopped" as const,
-        label: "Задача остановлена пользователем",
-        detail: "Весь прогресс и результаты шагов сохранены — можно продолжить с места остановки",
+        label: "Задача остановлена",
+        detail: "",
       }
     }
     if (lastIsIncomplete) {
       return {
         reason: "stopped" as const,
-        label: "Задача не была завершена",
-        detail: "Нажмите «Продолжить», чтобы модель продолжила работу",
+        label: "Задача не завершена",
+        detail: "",
       }
     }
     return null
@@ -1688,9 +1688,7 @@ export function WorkspaceView({
               <div className="text-sm font-semibold text-white">
                 Перетащите файлы или изображения сюда
               </div>
-              <div className="text-xs text-zinc-400 mt-1">
-                Изображения, PDF, код, JSON, CSV, Markdown и текстовые файлы (до 15 МБ)
-              </div>
+              <div className="text-xs text-zinc-400 mt-1">Файлы и изображения до 15 МБ</div>
             </div>
           </div>
         )}

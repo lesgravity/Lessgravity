@@ -238,13 +238,10 @@ export function AdminView({
             <h1 className="text-xl font-bold text-white tracking-tight">Админка сервера</h1>
             {isLocalDeploy && (
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                Auto-Unlocked (Локальный Docker)
+                Local Docker
               </span>
             )}
           </div>
-          <p className="text-xs text-zinc-400 mt-0.5">
-            Полное управление конфигурацией движка, пользователями, квотами и безопасностью без входа на сервер
-          </p>
         </div>
 
         <div className="flex rounded-xl border border-white/[0.08] bg-[#11121b] p-1 gap-1">
@@ -330,10 +327,10 @@ export function AdminView({
                 <div className="space-y-2 pt-1">
                   {(
                     [
-                      ["autoRotateOn429", "Мгновенная авто-ротация при 429 Too Many Requests"],
-                      ["autoRefreshOn401", "Автообновление OAuth токена при 401 Unauthorized"],
-                      ["autoSkipOn403", "Автопропуск и пометка аккаунтов при 403 Forbidden"],
-                      ["backgroundDowngradeEnabled", "Тихий даунгрейд фоновых задач (заголовки/саммари)"],
+                      ["autoRotateOn429", "Авто-ротация при 429"],
+                      ["autoRefreshOn401", "Обновлять OAuth при 401"],
+                      ["autoSkipOn403", "Пропускать аккаунт при 403"],
+                      ["backgroundDowngradeEnabled", "Даунгрейд фоновых задач"],
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key} className="flex items-center gap-2 text-zinc-300 cursor-pointer">
@@ -391,14 +388,14 @@ export function AdminView({
                 <div className="space-y-2">
                   {(
                     [
-                      ["autoProxyEnabled", "Автопрокси (Canary-подбор живого маршрута)"],
-                      ["dohEnabled", "Включить DNS-over-HTTPS (DoH)"],
-                      ["forceIpv4", "Приоритет IPv4 над IPv6 (как в AI Unlocker)"],
-                      ["allowPcBridge", "Разрешить Local PC Bridge (туннель к ПК)"],
-                      ["requireManualPcApproval", "Строгое ручное подтверждение каждого вызова на ПК"],
-                      ["sandboxStrictIsolation", "Строгая изоляция песочницы сервера (jail)"],
-                      ["terminalCompactOutput", "Сжатие вывода терминалов (экономия выходных токенов)"],
-                      ["serverAutoUpdateEnabled", "Автообновление сервера при несовместимой версии"],
+                      ["autoProxyEnabled", "Автопрокси (Canary)"],
+                      ["dohEnabled", "DNS-over-HTTPS (DoH)"],
+                      ["forceIpv4", "Приоритет IPv4"],
+                      ["allowPcBridge", "Разрешить PC Bridge"],
+                      ["requireManualPcApproval", "Подтверждение вызовов на ПК"],
+                      ["sandboxStrictIsolation", "Изоляция песочницы (jail)"],
+                      ["terminalCompactOutput", "Сжатие вывода терминалов"],
+                      ["serverAutoUpdateEnabled", "Автообновление сервера (MAJOR)"],
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key} className="flex items-center gap-2 text-zinc-300 cursor-pointer">
@@ -541,10 +538,7 @@ export function AdminView({
 
       {subTab === "users" && !inspectedUser && (
         <div className="space-y-5">
-          <PanelCard
-            title="Создать пользователя и выдать User API Key"
-            subtitle="Настройте права доступа к ресурсам сервера; нажмите на любого пользователя ниже, чтобы открыть его обзор квот"
-          >
+          <PanelCard title="Новый пользователь">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end text-xs">
               <div className="md:col-span-4">
                 <label className="block text-[11px] text-zinc-400 mb-1">Логин (username)</label>
@@ -735,7 +729,7 @@ export function AdminView({
 
                     {u.id === "admin" ? (
                       <p className="text-xs text-zinc-400">
-                        Мастер-ключ администратора задаётся <strong>исключительно через .env</strong> на сервере (<code>LESSGRAVITY_ADMIN_KEY</code>) и не может быть выгружен через API.
+                        Мастер-ключ задаётся через <code>LESSGRAVITY_ADMIN_KEY</code> в <code>.env</code>.
                       </p>
                     ) : u.apiKeys.length === 0 ? (
                       <p className="text-xs text-zinc-500">Нет активных ключей</p>

@@ -77,7 +77,7 @@ export function NotificationCenter({
       <div
         style={{ left: Math.max(12, anchorLeftPx + 10) }}
         onClick={(e) => e.stopPropagation()}
-        className="fixed bottom-4 top-4 w-[390px] max-w-[calc(100vw-24px)] rounded-2xl border border-white/[0.12] bg-[#10111c]/96 backdrop-blur-2xl shadow-2xl shadow-black/80 flex flex-col overflow-hidden animate-[fadeInSlide_150ms_ease-out]"
+        className="fixed bottom-4 top-4 w-[390px] max-w-[calc(100vw-24px)] rounded-2xl border border-white/[0.12] bg-[#10111c]/96 backdrop-blur-2xl shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-drawer-left"
       >
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-[#0d0e17]">
@@ -93,9 +93,6 @@ export function NotificationCenter({
                     {items.length}
                   </span>
                 )}
-              </div>
-              <div className="text-[10px] text-zinc-500 truncate">
-                Хранятся в памяти текущего запуска
               </div>
             </div>
           </div>
@@ -129,10 +126,7 @@ export function NotificationCenter({
               <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.07] flex items-center justify-center">
                 <Bell className="w-5 h-5 text-zinc-600" />
               </div>
-              <div className="text-xs font-medium text-zinc-300">Список уведомлений пуст</div>
-              <div className="text-[11px] text-zinc-500 max-w-[240px]">
-                Все уведомления за текущий запуск приложения будут сохраняться здесь.
-              </div>
+              <div className="text-xs font-medium text-zinc-400">Нет уведомлений</div>
             </div>
           ) : (
             items.map((item) => (

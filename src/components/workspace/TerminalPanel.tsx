@@ -552,13 +552,10 @@ export function TerminalPanel({
                 className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2 font-mono text-[11px] leading-relaxed bg-[#06070c]"
               >
                 {commands.length === 0 && !rawBuffer ? (
-                  <div className="py-6 px-2 text-center space-y-1.5 select-none">
-                    <div className="text-zinc-400 text-[11px] font-sans">
-                      Терминал <span className="font-mono text-violet-300">«{selected.name}»</span> готов к работе
+                  <div className="py-6 px-2 text-center select-none">
+                    <div className="text-zinc-500 text-[11px] font-sans">
+                      Терминал <span className="font-mono text-zinc-300">«{selected.name}»</span> готов
                     </div>
-                    <p className="text-[10px] text-zinc-600 font-sans leading-relaxed">
-                      Команды агента и пользователя отображаются блоками с кодом выхода, временем и подсветкой ANSI.
-                    </p>
                   </div>
                 ) : commands.length > 0 ? (
                   commands.map((entry) => {
@@ -733,12 +730,7 @@ export function TerminalPanel({
       ) : (
         <div className="flex-1 flex flex-col items-center justify-center p-5 text-center gap-2 text-zinc-500">
           <Terminal className="w-7 h-7 text-zinc-600" />
-          <div className="text-xs font-medium text-zinc-300">Нет активных терминалов</div>
-          <p className="text-[11px] text-zinc-500 leading-relaxed max-w-[240px]">
-            {showPcTerminalBtn
-              ? "Агент и пользователь могут открывать постоянные терминалы в песочнице или на ПК с историей команд и подсветкой вывода."
-              : "Агент и пользователь могут открывать постоянные изолированные терминалы в песочнице с историей команд и подсветкой вывода."}
-          </p>
+          <div className="text-xs font-medium text-zinc-400">Нет активных терминалов</div>
         </div>
       )}
     </div>

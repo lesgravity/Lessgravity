@@ -80,7 +80,7 @@ export function ToastViewport() {
             key={`${item.id}-${item.createdAt}`}
             onMouseEnter={() => pauseToastTimer(item.id)}
             onMouseLeave={() => resumeToastTimer(item.id)}
-            className={`pointer-events-auto relative overflow-hidden flex items-start gap-2.5 rounded-2xl border backdrop-blur-xl px-3.5 py-3 shadow-2xl transition-all duration-200 animate-[fadeInSlide_160ms_ease-out] ${st.border}`}
+            className={`pointer-events-auto relative overflow-hidden flex items-start gap-2.5 rounded-2xl border backdrop-blur-xl px-3.5 py-3 shadow-2xl transition-all duration-200 lg-toast-in ${st.border}`}
           >
             <div className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${st.iconBg}`}>
               <ToastIcon kind={item.kind} className={`w-4 h-4 ${st.iconColor}`} />

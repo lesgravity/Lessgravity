@@ -861,10 +861,7 @@ export function AddAccountModal({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-semibold text-white">Автопоиск локальных AI-серверов</div>
-                  <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Автоматически находит запущенные на любых портах Ollama, LM Studio, llama.cpp, vLLM, Jan, MLX-LM, KoboldCPP, LiteLLM и подключает напрямую (без прокси, $0).
-                  </p>
+                  <div className="text-xs font-semibold text-white">Локальные AI-серверы</div>
                 </div>
                 <div className="flex items-center gap-2">
                   {localServers.filter((s) => !s.alreadyConnected && s.reachableFromEngine !== false).length >= 2 && (
@@ -909,7 +906,7 @@ export function AddAccountModal({
                       runLocalApiDiscovery(localCustomInput)
                     }
                   }}
-                  placeholder="Свой порт или адрес в локальной сети (напр. 8044 или http://192.168.1.50:11434)"
+                  placeholder="Порт или URL (8044, http://192.168.1.50:11434)"
                   className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500"
                 />
                 <button
@@ -942,9 +939,7 @@ export function AddAccountModal({
               {(scanningLocal || !localScannedOnce) && localServers.length === 0 ? (
                 <div className="rounded-2xl border border-white/[0.08] bg-[#0b0c12] p-8 text-center space-y-2.5">
                   <Loader2 className="w-7 h-7 text-emerald-400 animate-spin mx-auto" />
-                  <div className="text-xs font-medium text-zinc-200">
-                    Сканируем открытые локальные порты (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM...)
-                  </div>
+                  <div className="text-xs font-medium text-zinc-200">Поиск локальных серверов...</div>
                 </div>
               ) : localServers.length === 0 ? (
                 <div className="rounded-2xl border border-white/[0.08] bg-[#0b0c12] p-6 text-center space-y-3">
@@ -953,14 +948,11 @@ export function AddAccountModal({
                     Запущенных локальных AI-серверов не найдено
                   </div>
                   <p className="text-[11px] text-zinc-400 max-w-md mx-auto">
-                    Запустите <strong>Ollama</strong>, <strong>LM Studio</strong> (Local Server),{" "}
-                    <strong>llama-server</strong> (на любом порту), <strong>vLLM</strong>, <strong>Jan</strong> или{" "}
-                    <strong>MLX-LM</strong> и нажмите «Найти снова» — приложение само обнаружит и подключит модели.
+                    Запустите локальный сервер (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM) и нажмите «Найти снова».
                   </p>
                   {localRunningInDocker && (
-                    <div className="text-[10px] text-amber-300/80 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2 max-w-md mx-auto">
-                      Движок работает в Docker — убедитесь, что локальный сервер слушает на <code>0.0.0.0</code> или доступен через{" "}
-                      <code>host.docker.internal</code> (для Ollama: <code>OLLAMA_HOST=0.0.0.0</code>).
+                    <div className="text-[10px] text-zinc-400 bg-white/[0.04] border border-white/[0.08] rounded-xl px-3 py-2 max-w-md mx-auto">
+                      Docker: сервер должен слушать <code>0.0.0.0</code> (Ollama: <code>OLLAMA_HOST=0.0.0.0</code>).
                     </div>
                   )}
                 </div>
@@ -1426,7 +1418,7 @@ export function AddAccountModal({
               <div>
                 <div className="text-xs font-semibold text-zinc-300 mb-2.5 flex items-center gap-1.5">
                   <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                  Подписки — вход в 1 клик через ваш системный браузер
+                  Подписки
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {PROVIDER_CARDS.filter((c) => c.category === "subscription").map((card) => (
@@ -1480,7 +1472,7 @@ export function AddAccountModal({
               <div>
                 <div className="text-xs font-semibold text-zinc-300 mb-2.5 flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-violet-400" />
-                  API-ключи и релеи (GLM, OpenAI, Anthropic, DeepSeek, OpenRouter, Grok, Kimi…)
+                  API-ключи и релеи
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {PROVIDER_CARDS.filter((c) => c.category !== "subscription").map((card) => (

@@ -665,16 +665,12 @@ export function ConnectScreen({
               ← Вернуться к входу на {hostedEngine.host}
             </button>
           )}
-          <div className="flex items-center gap-3 mb-4">
+          <div className="flex items-center gap-3 mb-2">
             <LessgravityLogo size={42} />
             <span className="text-3xl font-bold tracking-tight bg-gradient-to-r from-white via-violet-200 to-cyan-200 bg-clip-text text-transparent">
               Lessgravity
             </span>
           </div>
-          <p className="text-sm text-zinc-400 max-w-2xl leading-relaxed">
-            Кросс-ИИ агентная оболочка и центр управления подписками (Antigravity, Claude, Codex, GLM, Gemini, OpenAI, DeepSeek, CLIProxyAPI).
-            Агенты и сессии живут на <span className="text-zinc-200 font-medium">Lessgravity Engine</span> — поставь задачу и выключай ПК без потери работы.
-          </p>
         </div>
 
         {/* Saved Server Profiles */}
@@ -751,9 +747,6 @@ export function ConnectScreen({
               </div>
               <div>
                 <h2 className="text-base font-semibold text-white">Подключиться к серверу</h2>
-                <p className="text-xs text-zinc-400">
-                  Удалённый VPS / Docker Compose или уже запущенный движок
-                </p>
               </div>
             </div>
 
@@ -805,9 +798,6 @@ export function ConnectScreen({
                     {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="text-[11px] text-zinc-500 mt-1.5">
-                  Введите ваш персональный API-ключ доступа к серверу Lessgravity.
-                </p>
               </div>
 
               <button
@@ -832,9 +822,6 @@ export function ConnectScreen({
                 </div>
                 <div>
                   <h2 className="text-base font-semibold text-white">Запустить локально в Docker</h2>
-                  <p className="text-xs text-zinc-400">
-                    Автоматическая установка и запуск локального сервера на этом ПК
-                  </p>
                 </div>
               </div>
 

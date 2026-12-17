@@ -474,9 +474,8 @@ export function SessionResourcesModal({
             </div>
           </div>
 
-          <div className="text-[10px] text-zinc-500 leading-snug">
-            Стоимость — оценка по тарифам моделей; для подписочных провайдеров (Copilot, Antigravity, ZCode,
-            OAuth-подписки) она не начисляется. Начало сессии: {formatDateTime(usage?.createdAt ?? null)}.
+          <div className="text-[10px] text-zinc-500">
+            Создана: {formatDateTime(usage?.createdAt ?? null)}
           </div>
         </div>
       </div>

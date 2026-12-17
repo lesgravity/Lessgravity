@@ -141,17 +141,9 @@ function StatCard({
   tone?: "neutral" | "violet" | "emerald" | "cyan" | "amber" | "rose"
 }) {
   const toneClass =
-    tone === "violet"
-      ? "text-violet-300"
-      : tone === "emerald"
-        ? "text-emerald-300"
-        : tone === "cyan"
-          ? "text-cyan-300"
-          : tone === "amber"
-            ? "text-amber-300"
-            : tone === "rose"
-              ? "text-rose-300"
-              : "text-zinc-100"
+    tone === "rose"
+      ? "text-rose-300"
+      : "text-zinc-100"
   return (
     <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.045] px-3.5 py-3 space-y-1 transition-colors">
       <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
@@ -425,11 +417,8 @@ export function DashboardView({
                   }`
                 : "Квоты, балансы и телеметрия"}
             </h1>
-            <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
-              {targetUser
-                ? "Персональная статистика запросов, расходов, моделей и доступных аккаунтов пользователя"
-                : "Живые лимиты подписок, точные расходы API и аналитика трафика"}{" "}
-              · обновлено {formatRelativeTime(stats?.freshness.lastQuotaCheckAt || stats?.generatedAt)}
+            <p className="text-[11px] text-zinc-500 mt-0.5 truncate">
+              Обновлено {formatRelativeTime(stats?.freshness.lastQuotaCheckAt || stats?.generatedAt)}
             </p>
           </div>
         </div>
@@ -571,7 +560,7 @@ export function DashboardView({
                   <Coins className="w-3 h-3 text-emerald-300" />
                   Расход API ({currency})
                 </div>
-                <div className="mt-1 text-3xl font-bold text-emerald-300 tabular-nums leading-none">
+                <div className="mt-1 text-3xl font-bold text-white tabular-nums leading-none">
                   {formatConvertedUsd(periodTotals.costUsd, currency, fxRates)}
                 </div>
                 <div className="mt-1 text-[10.5px] text-zinc-400 flex flex-wrap items-center sm:justify-end gap-1.5">
@@ -618,7 +607,7 @@ export function DashboardView({
                   <Wallet className="w-2.5 h-2.5 text-emerald-300" /> Балансы API
                 </div>
                 <div
-                  className="text-xs font-mono font-semibold text-emerald-300 tabular-nums mt-1 truncate"
+                  className="text-xs font-mono font-semibold text-zinc-100 tabular-nums mt-1 truncate"
                   title={
                     liveBalancesByCurrency.length > 0
                       ? liveBalancesByCurrency.map((b) => formatCurrencyBalance(b.amount, b.cur)).join(" · ")
@@ -714,9 +703,6 @@ export function DashboardView({
               <BarChart3 className="w-4 h-4 text-violet-400" />
               <div>
                 <h2 className="text-sm font-semibold text-white">Динамика потребления</h2>
-                <p className="text-[11px] text-zinc-500">
-                  Наведите на столбец для детализации · голубой слой — экономия кэша
-                </p>
               </div>
             </div>
 
@@ -784,8 +770,7 @@ export function DashboardView({
             <div className="flex items-center gap-2">
               <PieChart className="w-4 h-4 text-cyan-400" />
               <div>
-                <h2 className="text-sm font-semibold text-white">Доли провайдеров</h2>
-                <p className="text-[11px] text-zinc-500">Распределение за 7 дней</p>
+                <h2 className="text-sm font-semibold text-white">Доли провайдеров (7д)</h2>
               </div>
             </div>
             <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0a0b13] p-0.5 text-[10.5px]">
@@ -802,7 +787,7 @@ export function DashboardView({
                   onClick={() => setDonutMetric(m)}
                   className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
                     donutMetric === m
-                      ? "bg-cyan-500/25 text-cyan-100 font-medium"
+                      ? "bg-white/[0.12] text-white font-medium"
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
@@ -821,11 +806,11 @@ export function DashboardView({
 
           {/* Compact Recommended Best Account Strip */}
           {overview.bestRecommendedAccount && (
-            <div className="rounded-xl border border-amber-500/20 bg-amber-500/[0.05] px-3 py-2.5 flex items-center justify-between gap-2">
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Award className="w-4 h-4 text-amber-400 shrink-0" />
+                <Award className="w-4 h-4 text-zinc-300 shrink-0" />
                 <div className="min-w-0">
-                  <div className="text-[10px] uppercase tracking-wider text-amber-300/80">
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-400">
                     Лучший аккаунт сейчас
                   </div>
                   <div className="text-xs font-semibold text-white truncate">
@@ -852,7 +837,6 @@ export function DashboardView({
               <Activity className="w-4 h-4 text-violet-400" />
               <div>
                 <h2 className="text-sm font-semibold text-white">Топ моделей (14 дней)</h2>
-                <p className="text-[11px] text-zinc-500">Токены, доля кэша, задержка и реальная стоимость</p>
               </div>
             </div>
             <button
@@ -869,10 +853,9 @@ export function DashboardView({
         <div className="rounded-2xl border border-white/[0.08] bg-[#11121c]/92 p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-emerald-400" />
+              <Layers className="w-4 h-4 text-zinc-300" />
               <div>
                 <h2 className="text-sm font-semibold text-white">Матрица провайдеров</h2>
-                <p className="text-[11px] text-zinc-500">Подписочные квоты и живые балансы API-ключей</p>
               </div>
             </div>
             <button
@@ -919,9 +902,9 @@ export function DashboardView({
                       </span>
                     </div>
                     {isProviderAllLocal ? (
-                      <div className="flex items-center justify-between rounded-lg bg-emerald-500/[0.06] border border-emerald-500/20 px-2.5 py-1.5 text-[11px]">
-                        <span className="text-zinc-300">Локальный API</span>
-                        <span className="font-mono font-semibold text-emerald-300">Бесплатно · ∞</span>
+                      <div className="flex items-center justify-between rounded-lg bg-white/[0.03] border border-white/[0.06] px-2.5 py-1.5 text-[11px]">
+                        <span className="text-zinc-400">Локальный API</span>
+                        <span className="font-mono font-semibold text-zinc-200">Бесплатно · ∞</span>
                       </div>
                     ) : st.isApiOnly ? (
                       <div className="flex items-center justify-between rounded-lg bg-white/[0.03] border border-white/[0.05] px-2.5 py-1.5 text-[11px]">
@@ -929,7 +912,7 @@ export function DashboardView({
                           {typeof st.balanceAmount === "number" ? "Баланс" : "API PAYG"}
                         </span>
                         <span
-                          className="font-mono font-semibold text-emerald-300"
+                          className="font-mono font-semibold text-zinc-100"
                           title={
                             typeof st.balanceAmount === "number"
                               ? `Оригинал: ${formatCurrencyBalance(st.balanceAmount, cur)}`
@@ -968,9 +951,6 @@ export function DashboardView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-white">Детализация по аккаунтам</h2>
-            <p className="text-[11px] text-zinc-500">
-              Лимиты окон, кредиты Copilot, реальные балансы API и 7-дневный профиль нагрузки
-            </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0a0b13] p-0.5 text-[11px]">
@@ -1165,7 +1145,7 @@ export function DashboardView({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
             <span>
               sing-box:{" "}
-              <strong className={overview.singbox.running ? "text-emerald-300" : "text-zinc-300"}>
+              <strong className={overview.singbox.running ? "text-zinc-100" : "text-zinc-400"}>
                 {overview.singbox.running ? `${overview.singbox.activeNodes.length} активных нод` : "ожидание"}
               </strong>
             </span>

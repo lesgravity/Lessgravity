@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://github.com/lesgravity/Lessgravity">
-    <img src="assets/logo.svg" alt="Lessgravity" width="112">
+    <img src="assets/icon.png" alt="Lessgravity" width="124">
   </a>
 </p>
 
@@ -12,13 +12,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lesgravity/Lessgravity/actions/workflows/release-desktop.yml"><img alt="Desktop release" src="https://img.shields.io/github/actions/workflow/status/lesgravity/Lessgravity/release-desktop.yml?style=flat-square&branch=main&label=desktop%20build" /></a>
-  <a href="https://github.com/lesgravity/Lessgravity/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/lesgravity/Lessgravity?style=flat-square&color=7c3aed" /></a>
-  <img alt="Electron" src="https://img.shields.io/badge/electron-35-47848f?style=flat-square&logo=electron&logoColor=white" />
-  <img alt="React" src="https://img.shields.io/badge/react-19-61dafb?style=flat-square&logo=react&logoColor=black" />
-  <img alt="TypeScript" src="https://img.shields.io/badge/typescript-5.8-3178c6?style=flat-square&logo=typescript&logoColor=white" />
-  <a href="https://github.com/lesgravity/lessgravity-engine"><img alt="Engine" src="https://img.shields.io/badge/engine-lessgravity--engine-2496ed?style=flat-square&logo=docker&logoColor=white" /></a>
-  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-0b7285?style=flat-square" /></a>
+  <a href="https://github.com/lesgravity/Lessgravity/actions/workflows/release-desktop.yml"><img alt="Desktop release" src="https://img.shields.io/github/actions/workflow/status/lesgravity/Lessgravity/release-desktop.yml?style=flat-square&branch=main&label=desktop%20build&labelColor=0e0e12&color=27272e" /></a>
+  <a href="https://github.com/lesgravity/Lessgravity/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/lesgravity/Lessgravity?style=flat-square&labelColor=0e0e12&color=27272e" /></a>
+  <img alt="Electron" src="https://img.shields.io/badge/electron-35-27272e?style=flat-square&labelColor=0e0e12&logo=electron&logoColor=white" />
+  <img alt="React" src="https://img.shields.io/badge/react-19-27272e?style=flat-square&labelColor=0e0e12&logo=react&logoColor=white" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/typescript-5.8-27272e?style=flat-square&labelColor=0e0e12&logo=typescript&logoColor=white" />
+  <a href="https://github.com/lesgravity/lessgravity-engine"><img alt="Engine" src="https://img.shields.io/badge/engine-lessgravity--engine-27272e?style=flat-square&labelColor=0e0e12&logo=docker&logoColor=white" /></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-27272e?style=flat-square&labelColor=0e0e12" /></a>
 </p>
 
 <p align="center">
@@ -37,7 +37,8 @@
 
 ## Возможности
 
-- **Платформа харнессов в чате:** выбор агентной оболочки прямо возле селектора моделей — встроенный **Vanilla** (по умолчанию) или устанавливаемые по желанию **Claude Code**, **OpenAI Codex**, **OpenCode**, **Gemini CLI** (в изолированной песочнице Engine или локально на ПК через PC Bridge). Все харнессы работают через единый шлюз и роутинг моделей движка.
+- **Монолитный интерфейс (RAL 9017 Traffic Black):** единая строгая тёмная палитра с объёмными поверхностями, кинетической физикой нажатий/переходов (`src/motion.ts`), монохромной телеметрией, живыми футерами сообщений и новым фирменным знаком Tensegrity-L — без лишнего визуального и текстового шума.
+- **Платформа харнессов в чате:** выбор агентной оболочки прямо возле селектора моделей — встроенный **Vanilla** (по умолчанию) или устанавливаемые по желанию **Claude Code**, **OpenAI Codex**, **OpenCode**, **Gemini CLI** (в изолированной песочнице Engine или локально на ПК через PC Bridge) с автоподключением официального [lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin). Все харнессы работают через единый шлюз и роутинг моделей движка.
 - **Рабочее пространство агента и субагенты:** проекты и сессии, живой таймлайн шагов и размышлений, трекер плана, интерактивные опросники (`session_ask_user`), субагенты с выбором модели и совместной работой (обмен сообщениями и чтение чатов коллег), очередь *Pull Message* с Drag-and-Drop сортировкой.
 - **Песочница, предпросмотр и терминалы:** нативный предпросмотр изображений/медиа/кода прямо в песочнице, системный Drag-and-Drop файлов из песочницы в чат, Finder/Explorer и любые приложения, постоянные мульти-терминалы с индексацией команд и отображением в стиле нативного терминала.
 - **Плагины и харнессы:** единый раздел для нативных плагинов Lessgravity (`lessgravity-plugin.json`) и контейнеров установленных харнессов со своими нативными плагинами. Автоматическая подгрузка иконок из GitHub, теги/возможности, сортировка поиска (`звёзды / обновление / релевантность / форки`), пагинация и встроенный редактор конфигурации плагинов.
@@ -45,8 +46,8 @@
 - **Импорт сессий и проектов с ПК:** перенос диалогов и файлов (с копированием рабочих папок в изолированное хранилище) из Claude Code, ZCode, GitHub Copilot, Antigravity IDE, OpenAI Codex CLI и Gemini CLI с дедупликацией.
 - **Дашборд квот и мультивалютная аналитика:** живые квоты (5ч + неделя), балансы, расходы 24ч / 7д / 14д, переключение валют (`$ USD`, `₽ RUB`, `¥ CNY`, `€ EUR`) по живому FX-курсу, учёт кэша промптов и точных кредитов GitHub Copilot.
 - **Граф-оркестраторы и единый каталог моделей:** объединение всех подписок, API и локальных моделей (Antigravity, Claude, Codex, Copilot, Gemini, GLM, Kimi, ZCode, DeepSeek, OpenRouter, xAI, Ollama/Local) с визуальным графом оркестрации (Planner → Worker → Reviewer → Fast).
-- **Консоль аккаунтов и прокси (`sing-box` / `xray`):** OAuth 2.0 + изолированный Local OAuth Helper, строгая изоляция «1 выходной IP на сервис», закрепление по стране, Canary-проверка, DoH и правила обхода.
-- **Обновления и управление сервером без SSH:** 2-значные версии (`2.27`…), однократная загрузка и in-place обновление клиента, запуск локального Docker-стека и самообновление сервера с автооткатом прямо из настроек (`⌘,`).
+- **Консоль аккаунтов и прокси (`sing-box` / `xray`):** внешний OAuth 2.0, строгая изоляция «1 выходной IP на сервис», управление HWID подписок (`x-hwid`), закрепление по стране, Canary-проверка, DoH и правила обхода.
+- **Обновления и управление сервером без SSH:** 2-значные версии (`2.33`…), однократная загрузка и in-place обновление клиента, запуск локального Docker-стека (с хранением данных в хост-папке AppData) и самообновление сервера с автооткатом прямо из настроек (`⌘,`).
 
 ## Быстрый старт
 
@@ -82,12 +83,12 @@ npm run package:win    # .exe (portable)
 npm run package:linux  # AppImage + .deb
 ```
 
-CI (`.github/workflows/release-desktop.yml`) проверяет типы, собирает артефакты Windows / Linux / macOS с 2-значной версией (`v2.27`…), публикует GitHub Release и запускает пересборку встроенного Web UI в Docker-образе `lesgravity/lessgravity-engine`.
+CI (`.github/workflows/release-desktop.yml`) проверяет типы, собирает артефакты Windows / Linux / macOS с 2-значной версией (`v2.33`…), публикует GitHub Release и запускает пересборку встроенного Web UI в Docker-образе `lesgravity/lessgravity-engine`.
 
 ## Структура проекта
 
 ```text
-├── assets/                   # векторная иконка бренда
+├── assets/                   # фирменная иконка Tensegrity-L (icon.png / logo.svg)
 ├── build/                    # иконки пакетов (.icns / .ico / .png)
 ├── electron/
 │   ├── main.ts               # окно, IPC, меню, нативный Drag-and-Drop, автообновление
@@ -97,17 +98,18 @@ CI (`.github/workflows/release-desktop.yml`) проверяет типы, соб
 │   ├── local-api-scanner.ts  # автообнаружение локальных LLM API на ПК пользователя
 │   ├── session-importer.ts   # сканер и импортёр сессий/проектов сторонних ИИ-клиентов
 │   ├── updater.ts            # проверка и безопасное обновление Desktop-клиента
-│   ├── oauth-helper.ts       # изолированный OAuth-браузер и локальный callback
+│   ├── oauth-helper.ts       # локальный OAuth callback-сервер для системного браузера
 │   ├── plugin-runtime.ts     # загрузка и хранение desktop-ассетов плагинов
 │   └── preload.ts            # безопасный contextBridge
 ├── src/
 │   ├── api.ts                # HTTP/WS-клиент движка и форматирование валют
+│   ├── motion.ts             # движок тактильных анимаций и откликов интерфейса
 │   ├── version.ts            # 2-значная версия клиента и проверка MAJOR-совместимости
 │   ├── App.tsx               # навигация, автообновления, палитра команд
 │   └── components/
-│       ├── PluginsView.tsx               # Vanilla + контейнеры харнессов, поиск/сортировка, настройки плагинов
+│       ├── PluginsView.tsx               # Vanilla + контейнеры харнессов, поиск/сортировка, настройки/удаление
 │       ├── SettingsModal.tsx             # единое окно настроек и динамические формы плагинов
-│       ├── DashboardView.tsx + quota/    # дашборд квот и интерактивные графики
+│       ├── DashboardView.tsx + quota/    # дашборд квот и монохромные графики
 │       ├── AccountsView.tsx + accounts/  # аккаунты, локальные API, OAuth, квоты
 │       ├── GatewayView.tsx + orchestrator/ # AI-шлюз, сниппеты и визуальный граф-оркестратор
 │       ├── ConnectScreen / ProxiesView / MonitorView / AdminView
@@ -118,6 +120,7 @@ CI (`.github/workflows/release-desktop.yml`) проверяет типы, соб
 ## Ссылки и сообщество
 
 - **Серверное ядро:** [lesgravity/lessgravity-engine](https://github.com/lesgravity/lessgravity-engine) · образ [`ghcr.io/lesgravity/lessgravity-engine`](https://github.com/lesgravity/lessgravity-engine/pkgs/container/lessgravity-engine)
+- **Плагин интеграции для харнессов:** [lesgravity/lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin)
 - **Официальный плагин Antigravity:** [lesgravity/lessgravity-antigravity-fix](https://github.com/lesgravity/lessgravity-antigravity-fix)
 - **Релизы клиента:** [GitHub Releases](https://github.com/lesgravity/Lessgravity/releases)
 - **Участие и правила:** [CONTRIBUTING.md](./CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) · [Security Policy](https://github.com/lesgravity/.github/blob/main/SECURITY.md)
