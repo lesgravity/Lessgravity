@@ -129,38 +129,62 @@ jobs:
   build-macos:
     name: Build macOS (arm64 + x64)
     needs: verify
-    # Build both arm64 and x64 on a single macos-latest (Apple Silicon) runner
-    # (no native C++ addons in Desktop) so we only request 1 macOS runner instead of 2.
+    # Build both arm64 and x64 on a single Apple Silicon runner (no native C++ addons
+    # in Desktop). Uses macos-15 first to avoid congested macos-latest (macos-26) queues,
+    # with automatic cascading fallbacks to macos-latest and macos-26-intel if GitHub
+    # cancels the job due to hosted macOS capacity constraints.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/build-macos
+        with:
+          artifact-name: macos-artifacts
+
+  build-macos-fallback:
+    name: Build macOS Fallback (macos-latest)
+    needs: [verify, build-macos]
+    if: >-
+      always() &&
+      needs.verify.result == 'success' &&
+      (needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'failure')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/build-macos
         with:
-          node-version: 22
-          cache: npm
-      - uses: ./.github/actions/prepare-version
-      - run: npm ci
-      - run: npm run build
-      - run: node scripts/run-builder.mjs --mac dmg zip --arm64 --x64 --publish never
-      - uses: actions/upload-artifact@v4
+          artifact-name: macos-artifacts-latest
+
+  build-macos-fallback-intel:
+    name: Build macOS Fallback (macos-26-intel)
+    needs: [verify, build-macos, build-macos-fallback]
+    if: >-
+      always() &&
+      needs.verify.result == 'success' &&
+      (needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'failure') &&
+      (needs.build-macos-fallback.result == 'cancelled' || needs.build-macos-fallback.result == 'failure')
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: macos-artifacts
-          path: |
-            release/*.dmg
-            release/*.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
+          fetch-depth: 0
+      - uses: ./.github/actions/build-macos
+        with:
+          artifact-name: macos-artifacts-intel
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-linux, build-macos]
+    needs: [build-windows, build-linux, build-macos, build-macos-fallback, build-macos-fallback-intel]
     runs-on: ubuntu-latest
     if: >-
-      github.event_name == 'push' ||
-      (github.event_name == 'workflow_dispatch' && inputs.release)
+      always() &&
+      needs.build-windows.result == 'success' &&
+      needs.build-linux.result == 'success' &&
+      (needs.build-macos.result == 'success' || needs.build-macos-fallback.result == 'success' || needs.build-macos-fallback-intel.result == 'success') &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release))
     steps:
       - uses: actions/checkout@v4
         with:

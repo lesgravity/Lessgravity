@@ -1,0 +1,37 @@
+name: Build macOS Desktop Artifacts
+description: >-
+  Installs dependencies, computes the 2-digit version, builds Electron + Web,
+  packages macOS dmg & zip for both arm64 and x64, and uploads release artifacts.
+
+inputs:
+  artifact-name:
+    description: Artifact upload name
+    required: false
+    default: macos-artifacts
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+    - uses: ./.github/actions/prepare-version
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+    - name: Build Web & Electron
+      shell: bash
+      run: npm run build
+    - name: Package macOS (arm64 + x64)
+      shell: bash
+      run: node scripts/run-builder.mjs --mac dmg zip --arm64 --x64 --publish never
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          release/*.dmg
+          release/*.zip
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 14
