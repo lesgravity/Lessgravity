@@ -290,6 +290,21 @@ function makeTitleFromText(raw: string, fallback: string): string {
   return first.length <= 72 ? first : `${first.slice(0, 71)}…`
 }
 
+function isGenericSessionTitle(t: string): boolean {
+  return /^(?:untitled(?:\s+session)?|new\s+(?:session|chat)|session|chat|zcode\s+session|antigravity\s+session)$/i.test(
+    String(t || "").trim()
+  )
+}
+
+function isSystemPreambleText(text: string): boolean {
+  const trimmed = String(text || "").trim()
+  return (
+    !trimmed ||
+    /^Available agent types for the Agent tool:/i.test(trimmed) ||
+    /^<(?:system|environment_context|prior_session_context)\b/i.test(trimmed)
+  )
+}
+
 // ============================================================================
 // 1. Claude Code (~/.claude/projects/<encoded>/*.jsonl)
 // ============================================================================
@@ -337,6 +352,9 @@ function parseClaudeCodeFile(filePath: string): {
     if (isValidModelName(msg.model)) model = msg.model.trim()
     const { text, thinking } = extractTextFromContent(msg.content)
     if (!text && !thinking) continue
+    if (messages.length === 0 && roleRaw === "user" && text.trim().startsWith("<prior_session_context>")) {
+      return null
+    }
     if (roleRaw === "user" && !title) title = makeTitleFromText(text, "")
     messages.push({
       role: roleRaw,
@@ -363,18 +381,22 @@ function scanClaudeCode(): DiscoveredExternalSession[] {
   const root = join(os.homedir(), ".claude", "projects")
   if (!existsSync(root)) return []
   const out: DiscoveredExternalSession[] = []
+  const seenIds = new Set<string>()
   try {
     for (const dirEntry of readdirSync(root, { withFileTypes: true })) {
       if (!dirEntry.isDirectory()) continue
       const projDir = join(root, dirEntry.name)
       for (const f of readdirSync(projDir, { withFileTypes: true })) {
         if (!f.isFile() || !f.name.endsWith(".jsonl") || f.name.startsWith("agent-")) continue
+        const sid = basename(f.name, ".jsonl")
+        if (!sid || seenIds.has(sid)) continue
         const full = join(projDir, f.name)
         const parsed = parseClaudeCodeFile(full)
         if (!parsed) continue
+        seenIds.add(sid)
         const projPath = parsed.projectRootPath || ""
         out.push({
-          externalKey: `claude_code:${basename(f.name, ".jsonl")}`,
+          externalKey: `claude_code:${sid}`,
           sourceApp: "claude_code",
           sourceAppLabel: APP_LABELS.claude_code,
           title: parsed.title,
@@ -519,6 +541,77 @@ function scanCodex(): DiscoveredExternalSession[] {
 // ============================================================================
 // 3. Antigravity IDE (~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl)
 // ============================================================================
+interface AntigravitySummaryMeta {
+  title: string
+  workspacePath: string
+  parentConversationId: string
+  nestingDepth: number
+  agentName: string
+  inParentsTable: boolean
+}
+
+function parseAntigravityWorkspaceUri(rawUris: unknown): string {
+  if (typeof rawUris !== "string" || !rawUris.trim()) return ""
+  try {
+    const arr = JSON.parse(rawUris) as unknown
+    if (!Array.isArray(arr)) return ""
+    for (const item of arr) {
+      if (typeof item !== "string" || !item.startsWith("file://")) continue
+      try {
+        return decodeURIComponent(new URL(item).pathname).replace(/\/+$/, "")
+      } catch {
+        // ignore invalid URI
+      }
+    }
+  } catch {
+    // ignore malformed workspace_uris JSON
+  }
+  return ""
+}
+
+function loadAntigravitySummaryMap(): Map<string, AntigravitySummaryMeta> {
+  const map = new Map<string, AntigravitySummaryMeta>()
+  const dbPath = join(os.homedir(), ".gemini", "antigravity", "conversation_summaries.db")
+  const db = openReadOnlySqlite(dbPath)
+  if (!db) return map
+  try {
+    const parentChildIds = new Set<string>()
+    try {
+      const parentRows = db.prepare("SELECT conversation_id FROM conversation_parents").all()
+      for (const r of parentRows) {
+        const cid = typeof r.conversation_id === "string" ? r.conversation_id.trim() : ""
+        if (cid) parentChildIds.add(cid)
+      }
+    } catch {
+      // conversation_parents table may be absent on older Antigravity versions
+    }
+
+    const rows = db
+      .prepare(
+        "SELECT conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth, agent_name FROM conversation_summaries"
+      )
+      .all()
+    for (const r of rows) {
+      const cid = typeof r.conversation_id === "string" ? r.conversation_id.trim() : ""
+      if (!cid) continue
+      map.set(cid, {
+        title: typeof r.title === "string" ? r.title.trim() : "",
+        workspacePath: parseAntigravityWorkspaceUri(r.workspace_uris),
+        parentConversationId:
+          typeof r.parent_conversation_id === "string" ? r.parent_conversation_id.trim() : "",
+        nestingDepth: typeof r.nesting_depth === "number" ? r.nesting_depth : Number(r.nesting_depth || 0),
+        agentName: typeof r.agent_name === "string" ? r.agent_name.trim() : "",
+        inParentsTable: parentChildIds.has(cid),
+      })
+    }
+  } catch {
+    // ignore schema mismatch cleanly
+  } finally {
+    db.close()
+  }
+  return map
+}
+
 function parseAntigravityFile(filePath: string): {
   title: string
   projectRootPath: string
@@ -536,6 +629,7 @@ function parseAntigravityFile(filePath: string): {
   let model = ""
   let firstTs = ""
   let lastTs = ""
+  let hasExplicitUserInput = false
 
   for (const line of lines) {
     let rec: Record<string, unknown>
@@ -556,10 +650,15 @@ function parseAntigravityFile(filePath: string): {
     }
 
     const typeRaw = String(rec.type || "").toUpperCase()
+    const sourceRaw = String(rec.source || "").toUpperCase()
     const roleRaw = String(rec.role || "").toLowerCase()
     const isUser = typeRaw === "USER_INPUT" || roleRaw === "user" || roleRaw === "human"
     const isAsst =
       typeRaw === "PLANNER_RESPONSE" || roleRaw === "assistant" || roleRaw === "model"
+
+    if (typeRaw === "USER_INPUT" || sourceRaw === "USER_EXPLICIT") {
+      hasExplicitUserInput = true
+    }
 
     // Even in system/context entries, harvest Active Workspaces if not found yet
     if (!projectRootPath && typeof rec.content === "string") {
@@ -598,7 +697,7 @@ function parseAntigravityFile(filePath: string): {
       ...(ts ? { createdAt: ts } : {}),
     })
   }
-  if (messages.length === 0) return null
+  if (messages.length === 0 || !hasExplicitUserInput) return null
   const st = statSync(filePath)
   const fallbackIso = st.mtime.toISOString()
   return {
@@ -614,21 +713,34 @@ function parseAntigravityFile(filePath: string): {
 function scanAntigravity(): DiscoveredExternalSession[] {
   const root = join(os.homedir(), ".gemini", "antigravity", "brain")
   if (!existsSync(root)) return []
+  const summaryMap = loadAntigravitySummaryMap()
   const out: DiscoveredExternalSession[] = []
   try {
     for (const convDir of readdirSync(root, { withFileTypes: true })) {
       if (!convDir.isDirectory()) continue
+      const summary = summaryMap.get(convDir.name)
+      if (
+        summary &&
+        (summary.parentConversationId ||
+          summary.nestingDepth > 0 ||
+          summary.agentName ||
+          summary.inParentsTable)
+      ) {
+        continue
+      }
       const transcript = join(root, convDir.name, ".system_generated", "logs", "transcript.jsonl")
       if (!existsSync(transcript)) continue
       const parsed = parseAntigravityFile(transcript)
       if (!parsed) continue
+      const resolvedTitle = summary?.title || parsed.title
+      const resolvedRoot = parsed.projectRootPath || summary?.workspacePath || ""
       out.push({
         externalKey: `antigravity:${convDir.name}`,
         sourceApp: "antigravity",
         sourceAppLabel: APP_LABELS.antigravity,
-        title: parsed.title,
-        projectName: parsed.projectRootPath ? basename(parsed.projectRootPath) : "",
-        projectRootPath: parsed.projectRootPath,
+        title: resolvedTitle,
+        projectName: resolvedRoot ? basename(resolvedRoot) : "",
+        projectRootPath: resolvedRoot,
         model: parsed.model,
         messageCount: parsed.messages.length,
         createdAt: parsed.createdAt,
@@ -1328,7 +1440,9 @@ function readZCodeDbSession(
       const thinking = thinkChunks.join("\n\n").trim()
       if (!content && !thinking) continue
 
-      if (roleRaw === "user" && !firstUserText && content) firstUserText = content
+      if (roleRaw === "user" && !firstUserText && content && !isSystemPreambleText(content)) {
+        firstUserText = content
+      }
       const createdAt = toIsoTimestamp(row.time_created, fallbackIso)
       messages.push({
         role: roleRaw,
@@ -1341,6 +1455,7 @@ function readZCodeDbSession(
 
     if (messages.length === 0) return null
     const rawTitle = typeof sess.title === "string" ? sess.title.trim() : ""
+    const effectiveTitle = rawTitle && !isGenericSessionTitle(rawTitle) ? rawTitle : ""
     const cwd =
       typeof sess.directory === "string" && sess.directory.trim()
         ? sess.directory.trim()
@@ -1348,7 +1463,7 @@ function readZCodeDbSession(
           ? sess.path.trim()
           : ""
     return {
-      title: rawTitle || makeTitleFromText(firstUserText, "ZCode Session"),
+      title: effectiveTitle || makeTitleFromText(firstUserText, rawTitle || "ZCode Session"),
       projectRootPath: cwd,
       model,
       createdAt: toIsoTimestamp(sess.time_created, fallbackIso),
@@ -1412,14 +1527,21 @@ function scanZCode(): DiscoveredExternalSession[] {
         }
 
         let title = typeof s.title === "string" ? s.title.trim() : ""
-        if (!title) {
+        if (!title || isGenericSessionTitle(title)) {
+          const origTitle = title
+          title = ""
           try {
             const firstPart = db
-              .prepare("SELECT data FROM part WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC LIMIT 10")
+              .prepare("SELECT data FROM part WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC LIMIT 12")
               .all(sid)
             for (const fp of firstPart) {
               const pObj = JSON.parse(String(fp.data || "{}")) as Record<string, unknown>
-              if (pObj.type === "text" && typeof pObj.text === "string" && pObj.text.trim()) {
+              if (
+                pObj.type === "text" &&
+                typeof pObj.text === "string" &&
+                pObj.text.trim() &&
+                !isSystemPreambleText(pObj.text)
+              ) {
                 title = makeTitleFromText(pObj.text, "")
                 if (title) break
               }
@@ -1427,6 +1549,7 @@ function scanZCode(): DiscoveredExternalSession[] {
           } catch {
             // ignore
           }
+          if (!title) title = origTitle
         }
 
         const cwd =
@@ -1483,18 +1606,29 @@ function scanZCode(): DiscoveredExternalSession[] {
               (m) => m && (m.role === "user" || m.role === "assistant")
             )
             if (msgs.length === 0) continue
+            const jsonSid =
+              typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : basename(full, ".json")
+            if (!jsonSid || seenIds.has(jsonSid)) continue
+            seenIds.add(jsonSid)
             const st = statSync(full)
-            const firstUser = msgs.find((m) => m.role === "user")
+            const firstUser = msgs.find(
+              (m) => m.role === "user" && !isSystemPreambleText(extractTextFromContent(m.content).text)
+            )
+            const fallbackUser = firstUser || msgs.find((m) => m.role === "user")
+            const rawJsonTitle = typeof obj.title === "string" ? obj.title.trim() : ""
             const cwd =
               typeof obj.cwd === "string" ? obj.cwd : typeof obj.projectPath === "string" ? obj.projectPath : ""
             out.push({
-              externalKey: `zcode:${relative(root, full).replace(/\\/g, "/")}`,
+              externalKey: `zcode:${jsonSid}`,
               sourceApp: "zcode",
               sourceAppLabel: APP_LABELS.zcode,
               title:
-                typeof obj.title === "string" && obj.title.trim()
-                  ? obj.title.trim()
-                  : makeTitleFromText(extractTextFromContent(firstUser?.content).text, "ZCode Session"),
+                rawJsonTitle && !isGenericSessionTitle(rawJsonTitle)
+                  ? rawJsonTitle
+                  : makeTitleFromText(
+                      extractTextFromContent(fallbackUser?.content).text,
+                      rawJsonTitle || "ZCode Session"
+                    ),
               projectName: cwd ? basename(cwd) : "",
               projectRootPath: cwd,
               model: isValidModelName(obj.model) ? obj.model.trim() : "",
@@ -1549,9 +1683,40 @@ export function scanAllInstalledAiApps(): {
       }
       return s
     })
-    normalized.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    const projects = new Set<string>()
+    normalized.sort((a, b) => {
+      const tsCmp = b.updatedAt.localeCompare(a.updatedAt)
+      if (tsCmp !== 0) return tsCmp
+      return b.messageCount - a.messageCount
+    })
+
+    // Universal deduplication: drop duplicate externalKey entries and near-simultaneous identical retries (within 30 min)
+    const seenKeys = new Set<string>()
+    const seenNearDups = new Map<string, number>()
+    const deduped: DiscoveredExternalSession[] = []
     for (const s of normalized) {
+      if (seenKeys.has(s.externalKey)) continue
+      seenKeys.add(s.externalKey)
+      const normTitle = s.title.toLowerCase().replace(/\s+/g, " ").trim()
+      const normProj = (s.projectRootPath || "").trim().toLowerCase()
+      const dupGroupKey = `${normTitle}\0${normProj}\0${s.messageCount}`
+      const curMs = Date.parse(s.updatedAt)
+      const prevMs = seenNearDups.get(dupGroupKey)
+      if (
+        prevMs !== undefined &&
+        Number.isFinite(prevMs) &&
+        Number.isFinite(curMs) &&
+        Math.abs(prevMs - curMs) <= 30 * 60 * 1000
+      ) {
+        continue
+      }
+      if (Number.isFinite(curMs)) {
+        seenNearDups.set(dupGroupKey, curMs)
+      }
+      deduped.push(s)
+    }
+
+    const projects = new Set<string>()
+    for (const s of deduped) {
       if (s.projectRootPath) {
         projects.add(s.projectRootPath.toLowerCase())
         allProjects.add(s.projectRootPath.toLowerCase())
@@ -1560,10 +1725,10 @@ export function scanAllInstalledAiApps(): {
     return {
       id,
       label: APP_LABELS[id],
-      detected: normalized.length > 0,
-      sessionCount: normalized.length,
+      detected: deduped.length > 0,
+      sessionCount: deduped.length,
       projectCount: projects.size,
-      sessions: normalized,
+      sessions: deduped,
     }
   })
 
@@ -1584,6 +1749,8 @@ export function readExternalSessionsForImport(
   }>,
   userDataDir?: string
 ): ExternalSessionImportItem[] {
+  const hasAntigravity = targets.some((t) => t.sourceApp === "antigravity")
+  const agSummaryMap = hasAntigravity ? loadAntigravitySummaryMap() : null
   const out: ExternalSessionImportItem[] = []
   for (const t of targets) {
     if (!t.filePath) continue
@@ -1610,7 +1777,17 @@ export function readExternalSessionsForImport(
       if (!existsSync(t.filePath)) continue
       if (t.sourceApp === "claude_code") parsed = parseClaudeCodeFile(t.filePath)
       else if (t.sourceApp === "codex") parsed = parseCodexFile(t.filePath)
-      else if (t.sourceApp === "antigravity") parsed = parseAntigravityFile(t.filePath)
+      else if (t.sourceApp === "antigravity") {
+        parsed = parseAntigravityFile(t.filePath)
+        if (parsed && agSummaryMap) {
+          const convId = t.externalKey.replace(/^antigravity:/, "")
+          const summary = agSummaryMap.get(convId)
+          if (summary?.title) parsed.title = summary.title
+          if (!parsed.projectRootPath && summary?.workspacePath) {
+            parsed.projectRootPath = summary.workspacePath
+          }
+        }
+      }
       else if (t.sourceApp === "gemini_cli") parsed = parseGeminiCliFile(t.filePath)
       else if (t.sourceApp === "copilot_vscode") {
         parsed = t.filePath.endsWith("events.jsonl")

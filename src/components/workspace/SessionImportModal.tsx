@@ -27,6 +27,8 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
   const [scanning, setScanning] = useState(false)
   const [importing, setImporting] = useState(false)
   const [apps, setApps] = useState<DiscoveredAiAppSummary[]>([])
+  const [importedKeys, setImportedKeys] = useState<Set<string>>(new Set())
+  const [hideImported, setHideImported] = useState(true)
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
   const [activeAppFilter, setActiveAppFilter] = useState<string>("all")
   const [search, setSearch] = useState("")
@@ -44,13 +46,27 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
     setScanning(true)
     setLastResult(null)
     try {
-      const res = await window.lessgravityDesktop.importerScanAiApps()
-      setApps(res.apps || [])
-      const all = new Set<string>()
-      for (const a of res.apps || []) {
-        for (const s of a.sessions) all.add(s.externalKey)
+      const [res, existingRes] = await Promise.all([
+        window.lessgravityDesktop.importerScanAiApps(),
+        client
+          .get<{ sessions: Array<{ metadata?: { importedFrom?: { externalKey?: string } } }> }>("/api/sessions")
+          .catch(() => ({ sessions: [] })),
+      ])
+      const alreadyImported = new Set<string>()
+      for (const s of existingRes.sessions || []) {
+        const k = s.metadata?.importedFrom?.externalKey
+        if (typeof k === "string" && k.trim()) alreadyImported.add(k.trim())
       }
-      setSelectedKeys(all)
+      setImportedKeys(alreadyImported)
+      const nextApps = res.apps || []
+      setApps(nextApps)
+      const selectable = new Set<string>()
+      for (const a of nextApps) {
+        for (const s of a.sessions) {
+          if (!alreadyImported.has(s.externalKey)) selectable.add(s.externalKey)
+        }
+      }
+      setSelectedKeys(selectable)
     } catch (err) {
       toast.error(err, "Не удалось просканировать ИИ-приложения на ПК")
     } finally {
@@ -64,11 +80,32 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
     }
   }, [open])
 
+  const appVisibleCounts = useMemo(() => {
+    const map = new Map<string, number>()
+    let total = 0
+    for (const app of apps) {
+      const count = hideImported
+        ? app.sessions.filter((s) => !importedKeys.has(s.externalKey)).length
+        : app.sessions.length
+      map.set(app.id, count)
+      total += count
+    }
+    return { map, total }
+  }, [apps, hideImported, importedKeys])
+
+  const alreadyImportedCount = useMemo(
+    () => apps.reduce((sum, a) => sum + a.sessions.filter((s) => importedKeys.has(s.externalKey)).length, 0),
+    [apps, importedKeys]
+  )
+
   const flatSessions = useMemo(() => {
     const out: DiscoveredExternalSession[] = []
     for (const app of apps) {
       if (activeAppFilter !== "all" && app.id !== activeAppFilter) continue
-      for (const s of app.sessions) out.push(s)
+      for (const s of app.sessions) {
+        if (hideImported && importedKeys.has(s.externalKey)) continue
+        out.push(s)
+      }
     }
     const q = search.trim().toLowerCase()
     if (!q) return out
@@ -79,7 +116,7 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
         s.projectRootPath.toLowerCase().includes(q) ||
         s.sourceAppLabel.toLowerCase().includes(q)
     )
-  }, [apps, activeAppFilter, search])
+  }, [apps, activeAppFilter, search, hideImported, importedKeys])
 
   const allVisibleSelected =
     flatSessions.length > 0 && flatSessions.every((s) => selectedKeys.has(s.externalKey))
@@ -174,7 +211,8 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl h-[80vh] rounded-2xl border border-white/[0.1] bg-[#0e1018] shadow-2xl flex flex-col overflow-hidden"
+        data-lg-no-spotlight="1"
+        className="w-full max-w-4xl h-[80vh] rounded-2xl border border-white/[0.1] bg-[#0e1018] shadow-2xl flex flex-col overflow-hidden lg-modal-panel"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -232,25 +270,28 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
                     : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                Все ({apps.reduce((s, a) => s + a.sessionCount, 0)})
+                Все ({appVisibleCounts.total})
               </button>
-              {apps.map((app) => (
-                <button
-                  key={app.id}
-                  type="button"
-                  onClick={() => setActiveAppFilter(app.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer inline-flex items-center gap-1.5 ${
-                    activeAppFilter === app.id
-                      ? "bg-violet-500/20 border-violet-500/45 text-white"
-                      : app.detected
-                        ? "bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.07]"
-                        : "bg-white/[0.01] border-white/[0.04] text-zinc-600"
-                  }`}
-                >
-                  <span>{app.label}</span>
-                  <span className="font-mono text-[10px] opacity-80">{app.sessionCount}</span>
-                </button>
-              ))}
+              {apps.map((app) => {
+                const count = appVisibleCounts.map.get(app.id) ?? 0
+                return (
+                  <button
+                    key={app.id}
+                    type="button"
+                    onClick={() => setActiveAppFilter(app.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer inline-flex items-center gap-1.5 ${
+                      activeAppFilter === app.id
+                        ? "bg-violet-500/20 border-violet-500/45 text-white"
+                        : count > 0
+                          ? "bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.07]"
+                          : "bg-white/[0.01] border-white/[0.04] text-zinc-600"
+                    }`}
+                  >
+                    <span>{app.label}</span>
+                    <span className="font-mono text-[10px] opacity-80">{count}</span>
+                  </button>
+                )
+              })}
             </div>
 
             {/* Search + Select All */}
@@ -264,6 +305,20 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
                   className="w-full rounded-lg bg-[#090a10] border border-white/[0.08] pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
                 />
               </div>
+              {alreadyImportedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHideImported((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer shrink-0 transition ${
+                    hideImported
+                      ? "bg-white/[0.08] border-white/[0.16] text-zinc-100"
+                      : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200"
+                  }`}
+                  title="Скрывать или показывать сессии, которые уже перенесены в Lessgravity"
+                >
+                  <span>Скрывать импортированные ({alreadyImportedCount})</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={toggleAllVisible}
@@ -293,6 +348,7 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
               ) : (
                 flatSessions.map((s) => {
                   const checked = selectedKeys.has(s.externalKey)
+                  const alreadyImported = importedKeys.has(s.externalKey)
                   return (
                     <div
                       key={s.externalKey}
@@ -318,6 +374,11 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-zinc-300">
                             {s.sourceAppLabel}
                           </span>
+                          {alreadyImported && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-300">
+                              Импортировано
+                            </span>
+                          )}
                           {s.model && (
                             <span className="text-[10px] font-mono text-zinc-500 truncate max-w-[160px]">
                               {s.model}

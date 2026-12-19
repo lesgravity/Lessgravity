@@ -1595,6 +1595,11 @@ textarea:focus,
   outline-offset: 2px;
 }
 
+.lg-sticky-timeline-bar:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.28);
+  outline-offset: -1px;
+}
+
 /* =====================================================================
  * CODE SYNTAX HIGHLIGHTING (Refined Studio Monochrome-Muted Palette)
  * ===================================================================== */
@@ -1749,11 +1754,11 @@ html.lg-reduce-motion *::after {
   transition-duration: 0.01ms !important;
 }
 
-html.lg-compact [data-lg-chat-scroll="1"] {
+html.lg-compact [data-lg-chat-scroll="1"] > [data-lg-chat-feed="1"] {
   padding-top: 0.5rem !important;
   padding-bottom: 0.75rem !important;
 }
-html.lg-compact [data-lg-chat-scroll="1"] > * + * {
+html.lg-compact [data-lg-chat-scroll="1"] > [data-lg-chat-feed="1"] > * + * {
   margin-top: 0.5rem !important;
 }
 html.lg-compact .lg-chat-bubble {
