@@ -1362,21 +1362,28 @@ export function App() {
         setTimeout(() => dispatchWorkspaceAction("export_markdown"), 0)
       },
     },
-    ...(isElectron
-      ? [
-          {
-            id: "act_import_sessions",
-            group: "Быстрые действия",
-            label: "Импорт сессий и проектов из ИИ-приложений на ПК",
-            icon: <Download className="w-3.5 h-3.5" />,
-            keywords: "import claude codex antigravity gemini copilot zcode импорт сессии проекты",
-            onRun: () => {
-              switchTab("workspace")
-              setTimeout(() => dispatchWorkspaceAction("open_session_import"), 50)
-            },
-          },
-        ]
-      : []),
+    {
+      id: "act_export_json",
+      group: "Быстрые действия",
+      label: "Экспортировать полную сессию (.lg-session.json)",
+      icon: <Download className="w-3.5 h-3.5" />,
+      keywords: "export json bundle backup session экспорт сессия",
+      onRun: () => {
+        switchTab("workspace")
+        setTimeout(() => dispatchWorkspaceAction("export_session_json"), 0)
+      },
+    },
+    {
+      id: "act_import_sessions",
+      group: "Быстрые действия",
+      label: "Импорт сессий и проектов",
+      icon: <Download className="w-3.5 h-3.5" />,
+      keywords: "import claude codex antigravity gemini copilot zcode opencode импорт сессии проекты",
+      onRun: () => {
+        switchTab("workspace")
+        setTimeout(() => dispatchWorkspaceAction("open_session_import"), 50)
+      },
+    },
     {
       id: "act_plugins",
       group: "Быстрые действия",

@@ -1,80 +1,188 @@
+import { useEffect, useMemo, useState, type DragEvent, type MouseEvent } from "react"
 import {
+  CheckSquare,
   ChevronRight,
   Cloud,
   Copy as CopyIcon,
   Download,
+  FileJson,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
+  MinusSquare,
   PanelLeftClose,
   Plus,
   Search,
   Settings2,
+  Square,
   Trash2,
+  X,
 } from "lucide-react"
 import type { AgentProject, AgentSession } from "../../types"
-import { copyText, openContextMenu } from "../ContextMenu"
+import { copyText, openContextMenu, type ContextMenuItem } from "../ContextMenu"
+
+const SESSIONS_DRAG_MIME = "application/x-lessgravity-session-ids"
 
 interface SessionRowProps {
   session: AgentSession
   active: boolean
   compact?: boolean
-  onSelect: (id: string) => void
+  selectionMode: boolean
+  selected: boolean
+  selectedIds: Set<string>
+  projects: AgentProject[]
+  onRowClick: (id: string, e: MouseEvent<HTMLDivElement>) => void
+  onToggleSelect: (id: string, shiftKey?: boolean) => void
+  onEnterSelectionMode: (id: string, openMoveMenu?: boolean) => void
   onOpenSettings: (session: AgentSession) => void
+  onExportBundle?: (id: string) => void
+  onMoveSessions?: (sessionIds: string[], targetProjectId: string | null) => void
   onDelete: (id: string) => void
+  onBatchDelete?: (sessionIds: string[]) => void
 }
 
 function SessionRow({
   session,
   active,
   compact,
-  onSelect,
+  selectionMode,
+  selected,
+  selectedIds,
+  projects,
+  onRowClick,
+  onToggleSelect,
+  onEnterSelectionMode,
   onOpenSettings,
+  onExportBundle,
+  onMoveSessions,
   onDelete,
+  onBatchDelete,
 }: SessionRowProps) {
   const iconCls = compact ? "w-3 h-3" : "w-3.5 h-3.5"
+  const bulkTargets =
+    selected && selectedIds.size > 1 ? Array.from(selectedIds) : [session.id]
+
+  const buildMenuItems = (): ContextMenuItem[] => {
+    const items: ContextMenuItem[] = [
+      { label: "Открыть сессию", onSelect: () => onToggleSelect(session.id, false) },
+      {
+        label: selectionMode ? (selected ? "Снять выделение" : "Отметить сессию") : "Выбрать несколько",
+        icon: selected ? <Square className={iconCls} /> : <CheckSquare className={iconCls} />,
+        onSelect: () => onEnterSelectionMode(session.id),
+      },
+      {
+        label: "Копировать название",
+        icon: <CopyIcon className={iconCls} />,
+        onSelect: () => copyText(session.title, "Название скопировано"),
+      },
+      {
+        label: "Копировать ID",
+        hint: session.id.slice(0, 10),
+        onSelect: () => copyText(session.id, "ID скопирован"),
+      },
+    ]
+
+    if (onExportBundle) {
+      items.push({
+        label: "Экспорт (.lg-session.json)",
+        icon: <FileJson className={iconCls} />,
+        onSelect: () => onExportBundle(session.id),
+      })
+    }
+
+    if (onMoveSessions) {
+      const targetLabelSuffix = bulkTargets.length > 1 ? ` (${bulkTargets.length})` : ""
+      if (session.projectId || bulkTargets.length > 1) {
+        items.push({
+          label: `Переместить${targetLabelSuffix} → Общие сессии`,
+          separatorBefore: true,
+          icon: <FolderInput className={iconCls} />,
+          onSelect: () => onMoveSessions(bulkTargets, null),
+        })
+      }
+      const otherProjects = projects.filter((p) => bulkTargets.length > 1 || p.id !== session.projectId)
+      otherProjects.slice(0, 5).forEach((p, idx) => {
+        items.push({
+          label: `Переместить${targetLabelSuffix} → ${p.name}`,
+          separatorBefore: idx === 0 && !session.projectId && bulkTargets.length === 1,
+          icon: <Folder className={iconCls} />,
+          onSelect: () => onMoveSessions(bulkTargets, p.id),
+        })
+      })
+      if (otherProjects.length > 5) {
+        items.push({
+          label: `Выбрать проект для перемещения${targetLabelSuffix}...`,
+          icon: <FolderInput className={iconCls} />,
+          onSelect: () => onEnterSelectionMode(session.id, true),
+        })
+      }
+    }
+
+    items.push({
+      label: "Настройки сессии",
+      separatorBefore: true,
+      icon: <Settings2 className={iconCls} />,
+      onSelect: () => onOpenSettings(session),
+    })
+
+    if (bulkTargets.length > 1 && onBatchDelete) {
+      items.push({
+        label: `Удалить выбранные (${bulkTargets.length})`,
+        danger: true,
+        icon: <Trash2 className={iconCls} />,
+        onSelect: () => onBatchDelete(bulkTargets),
+      })
+    } else {
+      items.push({
+        label: "Удалить сессию",
+        danger: true,
+        icon: <Trash2 className={iconCls} />,
+        onSelect: () => onDelete(session.id),
+      })
+    }
+
+    return items
+  }
+
   return (
     <div
-      onClick={() => onSelect(session.id)}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(SESSIONS_DRAG_MIME, JSON.stringify(bulkTargets))
+        e.dataTransfer.effectAllowed = "move"
+      }}
+      onClick={(e) => onRowClick(session.id, e)}
       onContextMenu={(event) =>
-        openContextMenu(
-          event,
-          [
-            { label: "Открыть сессию", onSelect: () => onSelect(session.id) },
-            {
-              label: "Копировать название",
-              icon: <CopyIcon className={iconCls} />,
-              onSelect: () => copyText(session.title, "Название скопировано"),
-            },
-            {
-              label: "Копировать ID",
-              hint: session.id.slice(0, 10),
-              onSelect: () => copyText(session.id, "ID скопирован"),
-            },
-            {
-              label: "Настройки сессии",
-              separatorBefore: true,
-              icon: <Settings2 className={iconCls} />,
-              onSelect: () => onOpenSettings(session),
-            },
-            {
-              label: "Удалить сессию",
-              danger: true,
-              icon: <Trash2 className={iconCls} />,
-              onSelect: () => onDelete(session.id),
-            },
-          ],
-          { title: session.title, subtitle: session.model }
-        )
+        openContextMenu(event, buildMenuItems(), { title: session.title, subtitle: session.model })
       }
       className={`group flex items-center justify-between gap-1.5 ${
         compact ? "px-2.5 py-2" : "px-3 py-2.5"
       } rounded-xl cursor-pointer transition ${
-        active
-          ? "bg-violet-600/20 border border-violet-500/35 text-white"
-          : "hover:bg-white/[0.04] border border-transparent text-zinc-300"
+        selected
+          ? "bg-white/[0.1] border border-white/[0.24] text-white"
+          : active
+            ? "bg-white/[0.08] border border-white/[0.18] text-white"
+            : "hover:bg-white/[0.04] border border-transparent text-zinc-300"
       }`}
     >
+      {selectionMode && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleSelect(session.id, e.shiftKey)
+          }}
+          className="p-0.5 text-zinc-300 hover:text-white shrink-0 cursor-pointer"
+          title={selected ? "Снять выделение" : "Выбрать сессию"}
+        >
+          {selected ? (
+            <CheckSquare className="w-3.5 h-3.5 text-white" />
+          ) : (
+            <Square className="w-3.5 h-3.5 text-zinc-600" />
+          )}
+        </button>
+      )}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <span
@@ -94,30 +202,32 @@ function SessionRow({
           {session.model} · {session.status}
         </div>
       </div>
-      <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 shrink-0">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation()
-            onOpenSettings(session)
-          }}
-          className="p-1 rounded text-zinc-400 hover:text-white transition cursor-pointer"
-          title="Настройки сессии"
-        >
-          <Settings2 className={iconCls} />
-        </button>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation()
-            onDelete(session.id)
-          }}
-          className="p-1 rounded text-zinc-500 hover:text-rose-400 transition cursor-pointer"
-          title="Удалить сессию"
-        >
-          <Trash2 className={iconCls} />
-        </button>
-      </div>
+      {!selectionMode && (
+        <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onOpenSettings(session)
+            }}
+            className="p-1 rounded text-zinc-400 hover:text-white transition cursor-pointer"
+            title="Настройки сессии"
+          >
+            <Settings2 className={iconCls} />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onDelete(session.id)
+            }}
+            className="p-1 rounded text-zinc-500 hover:text-rose-400 transition cursor-pointer"
+            title="Удалить сессию"
+          >
+            <Trash2 className={iconCls} />
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -141,6 +251,9 @@ interface SessionsSidebarProps {
   onSelectSession: (sessionId: string) => void
   onOpenSessionSettings: (session: AgentSession) => void
   onDeleteSession: (sessionId: string) => void
+  onBatchDeleteSessions?: (sessionIds: string[]) => Promise<void> | void
+  onBatchMoveSessions?: (sessionIds: string[], targetProjectId: string | null) => Promise<void> | void
+  onExportSessionBundle?: (sessionId: string) => void
   onOpenImport?: () => void
   onRetry?: () => void
   onClose: () => void
@@ -165,30 +278,226 @@ export function SessionsSidebar({
   onSelectSession,
   onOpenSessionSettings,
   onDeleteSession,
+  onBatchDeleteSessions,
+  onBatchMoveSessions,
+  onExportSessionBundle,
   onOpenImport,
   onRetry,
   onClose,
 }: SessionsSidebarProps) {
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [lastClickedId, setLastClickedId] = useState<string | null>(null)
+  const [moveMenuOpen, setMoveMenuOpen] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null)
+
   const validProjIds = new Set(projects.map((p) => p.id))
   const unassigned = filteredSessions.filter((s) => !s.projectId || !validProjIds.has(s.projectId))
+
+  const visibleSessionOrder = useMemo(() => {
+    const order: string[] = []
+    for (const proj of projects) {
+      if (collapsedProjects[proj.id] !== false) continue
+      for (const s of filteredSessions) {
+        if (s.projectId === proj.id) order.push(s.id)
+      }
+    }
+    for (const s of unassigned) order.push(s.id)
+    return order
+  }, [projects, collapsedProjects, filteredSessions, unassigned])
+
+  useEffect(() => {
+    const validIds = new Set(sessions.map((s) => s.id))
+    setSelectedIds((prev) => {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [sessions])
+
+  useEffect(() => {
+    if (!selectionMode) return
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectionMode(false)
+        setSelectedIds(new Set())
+        setMoveMenuOpen(false)
+        setConfirmDelete(false)
+      }
+    }
+    window.addEventListener("keydown", onEsc)
+    return () => window.removeEventListener("keydown", onEsc)
+  }, [selectionMode])
+
+  function clearSelection() {
+    setSelectionMode(false)
+    setSelectedIds(new Set())
+    setLastClickedId(null)
+    setMoveMenuOpen(false)
+    setConfirmDelete(false)
+  }
+
+  function applyToggleId(id: string, shiftKey?: boolean) {
+    setConfirmDelete(false)
+    if (shiftKey && lastClickedId && visibleSessionOrder.includes(lastClickedId) && visibleSessionOrder.includes(id)) {
+      const a = visibleSessionOrder.indexOf(lastClickedId)
+      const b = visibleSessionOrder.indexOf(id)
+      const [lo, hi] = a <= b ? [a, b] : [b, a]
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        for (let i = lo; i <= hi; i++) next.add(visibleSessionOrder[i])
+        return next
+      })
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        return next
+      })
+    }
+    setLastClickedId(id)
+  }
+
+  function handleRowClick(id: string, e: MouseEvent<HTMLDivElement>) {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) {
+      e.preventDefault()
+      setSelectionMode(true)
+      applyToggleId(id, e.shiftKey)
+      return
+    }
+    if (selectionMode) {
+      applyToggleId(id, false)
+      return
+    }
+    setLastClickedId(id)
+    onSelectSession(id)
+  }
+
+  function handleToggleGroup(groupIds: string[]) {
+    if (groupIds.length === 0) return
+    setConfirmDelete(false)
+    const allSelected = groupIds.every((id) => selectedIds.has(id))
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (allSelected) {
+        for (const id of groupIds) next.delete(id)
+      } else {
+        for (const id of groupIds) next.add(id)
+      }
+      return next
+    })
+  }
+
+  function handleEnterSelectionMode(id: string, openMoveMenu?: boolean) {
+    setSelectionMode(true)
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      next.add(id)
+      return next
+    })
+    setLastClickedId(id)
+    if (openMoveMenu) setMoveMenuOpen(true)
+  }
+
+  async function runBatchDelete(ids: string[]) {
+    if (ids.length === 0 || !onBatchDeleteSessions) return
+    setBulkBusy(true)
+    try {
+      await onBatchDeleteSessions(ids)
+      clearSelection()
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  async function runBatchMove(ids: string[], targetProjectId: string | null) {
+    if (ids.length === 0 || !onBatchMoveSessions) return
+    setBulkBusy(true)
+    try {
+      await onBatchMoveSessions(ids, targetProjectId)
+      setMoveMenuOpen(false)
+      setConfirmDelete(false)
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  function makeDropHandlers(dropKey: string, targetProjectId: string | null) {
+    return {
+      onDragOver: (e: DragEvent) => {
+        if (!onBatchMoveSessions || !e.dataTransfer.types.includes(SESSIONS_DRAG_MIME)) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = "move"
+        if (dragOverTarget !== dropKey) setDragOverTarget(dropKey)
+      },
+      onDragLeave: () => {
+        if (dragOverTarget === dropKey) setDragOverTarget(null)
+      },
+      onDrop: (e: DragEvent) => {
+        setDragOverTarget(null)
+        if (!onBatchMoveSessions) return
+        const raw = e.dataTransfer.getData(SESSIONS_DRAG_MIME)
+        if (!raw) return
+        e.preventDefault()
+        try {
+          const ids = JSON.parse(raw) as unknown
+          if (Array.isArray(ids)) {
+            const clean = ids.map(String).filter(Boolean)
+            if (clean.length > 0) {
+              runBatchMove(clean, targetProjectId).catch(() => {})
+            }
+          }
+        } catch {
+          // ignore invalid drop payload
+        }
+      },
+    }
+  }
+
+  const allFilteredSelected =
+    filteredSessions.length > 0 && filteredSessions.every((s) => selectedIds.has(s.id))
 
   return (
     <div
       style={{ width }}
-      className="shrink-0 border-r border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0 lg-panel-left"
+      className="shrink-0 border-r border-white/[0.07] bg-[#0a0b10] flex flex-col min-w-0 lg-panel-left relative"
     >
       <div className="px-3 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Cloud className="w-4 h-4 text-violet-400 shrink-0" />
+          <Cloud className="w-4 h-4 text-zinc-300 shrink-0" />
           <span className="text-xs font-semibold text-zinc-200 truncate">Проекты и сессии</span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {sessions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectionMode) clearSelection()
+                else setSelectionMode(true)
+              }}
+              className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                selectionMode
+                  ? "bg-white text-black border-white"
+                  : "bg-white/[0.04] hover:bg-white/[0.09] text-zinc-300 border-white/[0.08]"
+              }`}
+              title={selectionMode ? "Выйти из режима выбора" : "Выбрать несколько сессий"}
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+            </button>
+          )}
           {onOpenImport && (
             <button
               type="button"
               onClick={onOpenImport}
-              className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
-              title="Импорт сессий и проектов из ИИ-приложений на ПК"
+              className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.09] transition cursor-pointer"
+              title="Импорт сессий и проектов"
             >
               <Download className="w-3.5 h-3.5" />
             </button>
@@ -196,7 +505,7 @@ export function SessionsSidebar({
           <button
             type="button"
             onClick={() => onOpenProjectModal(null)}
-            className="p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 transition cursor-pointer"
+            className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.09] transition cursor-pointer"
             title="Новый проект"
           >
             <FolderPlus className="w-3.5 h-3.5" />
@@ -204,7 +513,7 @@ export function SessionsSidebar({
           <button
             type="button"
             onClick={() => onCreateSession(null)}
-            className="p-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 text-violet-300 border border-violet-500/30 transition cursor-pointer"
+            className="p-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white border border-white/[0.12] transition cursor-pointer"
             title="Новая общая сессия"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -228,13 +537,13 @@ export function SessionsSidebar({
               value={sessionSearch}
               onChange={(e) => onSessionSearchChange(e.target.value)}
               placeholder="Фильтр..."
-              className="w-full rounded-lg bg-[#090a10] border border-white/[0.08] pl-6 pr-2 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
+              className="w-full rounded-lg bg-[#06070b] border border-white/[0.08] pl-6 pr-2 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
             />
           </div>
           <select
             value={sessionSort}
             onChange={(e) => onSessionSortChange(e.target.value as "updated" | "name" | "active")}
-            className="rounded-lg bg-[#090a10] border border-white/[0.08] px-1.5 py-1 text-[10px] text-zinc-400 focus:outline-none cursor-pointer shrink-0"
+            className="rounded-lg bg-[#06070b] border border-white/[0.08] px-1.5 py-1 text-[10px] text-zinc-400 focus:outline-none cursor-pointer shrink-0"
             title="Сортировка сессий"
           >
             <option value="updated">Новые</option>
@@ -296,10 +605,10 @@ export function SessionsSidebar({
               <button
                 type="button"
                 onClick={onOpenImport}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/[0.12] text-[11px] font-medium transition cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                Импорт с ПК
+                Импорт сессий
               </button>
             )}
           </div>
@@ -314,28 +623,56 @@ export function SessionsSidebar({
               ) {
                 return null
               }
-              // Projects are collapsed by default (undefined = collapsed); only an explicit false expands.
               const collapsed = collapsedProjects[proj.id] !== false
               const shortPath = proj.rootPath
                 ? proj.rootPath.split(/[\\/]/).filter(Boolean).slice(-2).join("/")
                 : ""
+              const projSessionIds = projSessions.map((s) => s.id)
+              const projSelCount = projSessionIds.filter((id) => selectedIds.has(id)).length
+              const projAllSel = projSessionIds.length > 0 && projSelCount === projSessionIds.length
+              const isDropTarget = dragOverTarget === proj.id
+
               return (
                 <div key={proj.id} className="space-y-1">
                   <div
+                    {...makeDropHandlers(proj.id, proj.id)}
                     onClick={() => onToggleProjectCollapse(proj.id)}
-                    className="group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.06] cursor-pointer transition"
+                    className={`group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl border cursor-pointer transition ${
+                      isDropTarget
+                        ? "bg-white/[0.12] border-white/[0.45] ring-1 ring-white/30"
+                        : "bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06]"
+                    }`}
                     title={proj.rootPath || proj.name}
                   >
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      {selectionMode && projSessionIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleToggleGroup(projSessionIds)
+                          }}
+                          className="p-0.5 text-zinc-300 hover:text-white shrink-0 cursor-pointer"
+                          title={projAllSel ? "Снять выбор проекта" : "Выбрать все сессии проекта"}
+                        >
+                          {projAllSel ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-white" />
+                          ) : projSelCount > 0 ? (
+                            <MinusSquare className="w-3.5 h-3.5 text-zinc-300" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5 text-zinc-600" />
+                          )}
+                        </button>
+                      )}
                       <ChevronRight
                         className={`w-3 h-3 text-zinc-500 shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                           collapsed ? "" : "rotate-90 text-zinc-300"
                         }`}
                       />
                       {collapsed ? (
-                        <Folder className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <Folder className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
                       ) : (
-                        <FolderOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <FolderOpen className="w-3.5 h-3.5 text-white shrink-0" />
                       )}
                       <div className="min-w-0 flex-1">
                         <div className="text-[11px] font-semibold text-zinc-100 truncate">
@@ -355,7 +692,7 @@ export function SessionsSidebar({
                       <button
                         type="button"
                         onClick={() => onCreateSession(proj.id)}
-                        className="p-1 rounded-md text-zinc-400 hover:text-violet-300 hover:bg-violet-500/15 transition cursor-pointer"
+                        className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.1] transition cursor-pointer"
                         title={`Новая сессия в проекте «${proj.name}»`}
                       >
                         <Plus className="w-3 h-3" />
@@ -377,7 +714,7 @@ export function SessionsSidebar({
                         <button
                           type="button"
                           onClick={() => onCreateSession(proj.id)}
-                          className="w-full text-left px-2.5 py-1.5 rounded-lg text-[10px] text-zinc-500 hover:text-violet-300 hover:bg-white/[0.03] transition cursor-pointer"
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg text-[10px] text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.03] transition cursor-pointer"
                         >
                           + Создать первую сессию...
                         </button>
@@ -388,9 +725,30 @@ export function SessionsSidebar({
                             session={s}
                             active={s.id === activeSessionId}
                             compact
-                            onSelect={onSelectSession}
+                            selectionMode={selectionMode}
+                            selected={selectedIds.has(s.id)}
+                            selectedIds={selectedIds}
+                            projects={projects}
+                            onRowClick={handleRowClick}
+                            onToggleSelect={applyToggleId}
+                            onEnterSelectionMode={handleEnterSelectionMode}
                             onOpenSettings={onOpenSessionSettings}
+                            onExportBundle={onExportSessionBundle}
+                            onMoveSessions={
+                              onBatchMoveSessions
+                                ? (ids, pid) => {
+                                    runBatchMove(ids, pid).catch(() => {})
+                                  }
+                                : undefined
+                            }
                             onDelete={onDeleteSession}
+                            onBatchDelete={
+                              onBatchDeleteSessions
+                                ? (ids) => {
+                                    runBatchDelete(ids).catch(() => {})
+                                  }
+                                : undefined
+                            }
                           />
                         ))
                       )}
@@ -400,11 +758,38 @@ export function SessionsSidebar({
               )
             })}
 
-            {unassigned.length > 0 && (
+            {(unassigned.length > 0 || (projects.length > 0 && dragOverTarget)) && (
               <div className="space-y-1">
                 {projects.length > 0 && (
-                  <div className="px-2 pt-1 text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                    Общие сессии
+                  <div
+                    {...makeDropHandlers("unassigned", null)}
+                    className={`px-2 py-1 rounded-lg flex items-center justify-between gap-2 transition ${
+                      dragOverTarget === "unassigned"
+                        ? "bg-white/[0.12] border border-white/[0.45] text-white"
+                        : "text-zinc-500"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {selectionMode && unassigned.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleGroup(unassigned.map((s) => s.id))}
+                          className="p-0.5 text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                          title="Выбрать все общие сессии"
+                        >
+                          {unassigned.every((s) => selectedIds.has(s.id)) ? (
+                            <CheckSquare className="w-3 h-3 text-white" />
+                          ) : unassigned.some((s) => selectedIds.has(s.id)) ? (
+                            <MinusSquare className="w-3 h-3 text-zinc-300" />
+                          ) : (
+                            <Square className="w-3 h-3 text-zinc-600" />
+                          )}
+                        </button>
+                      )}
+                      <span className="text-[10px] uppercase tracking-wider font-semibold truncate">
+                        Общие сессии
+                      </span>
+                    </div>
                   </div>
                 )}
                 {unassigned.map((s) => (
@@ -412,9 +797,30 @@ export function SessionsSidebar({
                     key={s.id}
                     session={s}
                     active={s.id === activeSessionId}
-                    onSelect={onSelectSession}
+                    selectionMode={selectionMode}
+                    selected={selectedIds.has(s.id)}
+                    selectedIds={selectedIds}
+                    projects={projects}
+                    onRowClick={handleRowClick}
+                    onToggleSelect={applyToggleId}
+                    onEnterSelectionMode={handleEnterSelectionMode}
                     onOpenSettings={onOpenSessionSettings}
+                    onExportBundle={onExportSessionBundle}
+                    onMoveSessions={
+                      onBatchMoveSessions
+                        ? (ids, pid) => {
+                            runBatchMove(ids, pid).catch(() => {})
+                          }
+                        : undefined
+                    }
                     onDelete={onDeleteSession}
+                    onBatchDelete={
+                      onBatchDeleteSessions
+                        ? (ids) => {
+                            runBatchDelete(ids).catch(() => {})
+                          }
+                        : undefined
+                    }
                   />
                 ))}
               </div>
@@ -422,6 +828,108 @@ export function SessionsSidebar({
           </>
         )}
       </div>
+
+      {/* Sticky Bulk Action Bar */}
+      {(selectionMode || selectedIds.size > 0) && (
+        <div className="border-t border-white/[0.1] bg-[#06070b] p-2 space-y-2 relative shrink-0">
+          {moveMenuOpen && selectedIds.size > 0 && onBatchMoveSessions && (
+            <div className="absolute bottom-full left-2 right-2 mb-1.5 rounded-xl border border-white/[0.14] bg-[#0e1017] shadow-2xl p-1.5 max-h-56 overflow-y-auto z-30 space-y-0.5">
+              <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                Переместить {selectedIds.size} сессий в:
+              </div>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => runBatchMove(Array.from(selectedIds), null)}
+                className="w-full text-left px-2 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+              >
+                <FolderInput className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <span className="truncate">Общие сессии (без проекта)</span>
+              </button>
+              {projects.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => runBatchMove(Array.from(selectedIds), p.id)}
+                  className="w-full text-left px-2 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                >
+                  <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  <span className="truncate">{p.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-zinc-300 font-medium">
+              Выбрано: <strong className="text-white">{selectedIds.size}</strong>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedIds(
+                    allFilteredSelected ? new Set() : new Set(filteredSessions.map((s) => s.id))
+                  )
+                }
+                className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
+              >
+                {allFilteredSelected ? "Сброс" : "Все"}
+              </button>
+              <button
+                type="button"
+                onClick={clearSelection}
+                className="p-0.5 rounded text-zinc-500 hover:text-white cursor-pointer"
+                title="Закрыть режим выбора"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {selectedIds.size > 0 && (
+            <div className="flex items-center gap-1.5">
+              {onBatchMoveSessions && (
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => {
+                    setConfirmDelete(false)
+                    setMoveMenuOpen((v) => !v)
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-xs text-zinc-100 cursor-pointer disabled:opacity-40"
+                >
+                  <FolderInput className="w-3.5 h-3.5" />
+                  <span>Переместить</span>
+                </button>
+              )}
+              {onBatchDeleteSessions && (
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => {
+                    setMoveMenuOpen(false)
+                    if (!confirmDelete) {
+                      setConfirmDelete(true)
+                      return
+                    }
+                    runBatchDelete(Array.from(selectedIds))
+                  }}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40 transition ${
+                    confirmDelete
+                      ? "bg-rose-600 hover:bg-rose-500 border-rose-500 text-white font-semibold"
+                      : "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/30 text-rose-300"
+                  }`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{confirmDelete ? `Подтвердить (${selectedIds.size})` : "Удалить"}</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

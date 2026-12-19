@@ -56,6 +56,7 @@ export type ExternalAiAppId =
   | "gemini_cli"
   | "copilot_vscode"
   | "zcode"
+  | "opencode"
 
 export interface DiscoveredExternalSession {
   externalKey: string
@@ -67,18 +68,101 @@ export interface DiscoveredExternalSession {
   /** Original ephemeral/app-internal workspace folder (e.g. ~/.zcode/workspace/draft-*) whose files should be copied into Lessgravity AppData rather than linked as a project. */
   sourceWorkspaceDir?: string
   model: string
+  runtime?: string
   messageCount: number
+  subagentCount?: number
+  hasPlan?: boolean
+  fileCount?: number
   createdAt: string
   updatedAt: string
   filePath: string
+}
+
+export interface ImportedToolCallPayload {
+  id: string
+  name: string
+  arguments: string
+}
+
+export interface ImportedChatAttachment {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  kind: "image" | "text" | "binary"
+  dataUrl?: string
+  textContent?: string
+  savedPath?: string
+}
+
+export interface ImportedSessionPlanStep {
+  id: string
+  title: string
+  status: "pending" | "in_progress" | "done" | "failed" | "skipped"
+  detail?: string
+}
+
+export interface ImportedSessionPlan {
+  title: string
+  steps: ImportedSessionPlanStep[]
+  updatedAt: string
+}
+
+export interface ImportedSubagentTranscriptEntry {
+  index: number
+  timestamp: string
+  role: "user" | "assistant" | "tool" | "peer_message"
+  content: string
+  thinking?: string
+  toolName?: string
+  toolCalls?: Array<{ id: string; name: string; argumentsPreview: string }>
+  fromId?: string
+  fromName?: string
+  fromRole?: string
+  peerMessageId?: string
+}
+
+export interface ImportedSubagentRunPayload {
+  subagentId?: string
+  agentName?: string
+  name?: string
+  role?: string
+  model?: string
+  requestedModel?: string
+  toolPreset?: string
+  status?: "running" | "completed" | "error"
+  step?: number
+  maxSteps?: number
+  task?: string
+  summary?: string
+  error?: string
+  startedAt?: string
+  finishedAt?: string
+  transcript?: ImportedSubagentTranscriptEntry[]
+}
+
+export interface ImportedSubagentPeerMessage {
+  id?: string
+  sessionId?: string
+  fromId?: string
+  fromName?: string
+  fromRole?: string
+  to?: string
+  message?: string
+  timestamp?: string
+  readBy?: string[]
 }
 
 export interface ImportedMessagePayload {
   role: "user" | "assistant" | "system" | "tool"
   content: string
   thinking?: string
+  toolCalls?: ImportedToolCallPayload[] | null
+  toolCallId?: string | null
+  toolName?: string | null
   model?: string
-  toolName?: string
+  usage?: Record<string, unknown>
+  attachments?: ImportedChatAttachment[]
   createdAt?: string
 }
 
@@ -89,8 +173,19 @@ export interface ExternalSessionImportItem {
   projectName?: string
   projectRootPath?: string
   migratedAppDataDir?: string
-  importedFiles?: Array<{ path: string; encoding: "base64"; data: string }>
+  importedFiles?: Array<{ path: string; encoding?: "base64" | "utf8"; data: string }>
+  importedTempFiles?: Array<{ path: string; encoding?: "base64" | "utf8"; data: string }>
   model?: string
+  runtime?: string
+  harnessSessionId?: string
+  systemPrompt?: string
+  gitRepoUrl?: string
+  gitBranch?: string
+  reasoningEffort?: string
+  permissionMode?: "ask_always" | "ask_smart" | "full_access"
+  plan?: ImportedSessionPlan
+  subagents?: ImportedSubagentRunPayload[]
+  subagentMessages?: ImportedSubagentPeerMessage[]
   createdAt?: string
   updatedAt?: string
   messages: ImportedMessagePayload[]
@@ -112,6 +207,29 @@ const APP_LABELS: Record<ExternalAiAppId, string> = {
   gemini_cli: "Gemini CLI",
   copilot_vscode: "GitHub Copilot (VS Code)",
   zcode: "ZCode",
+  opencode: "OpenCode",
+}
+
+interface ParsedSessionResult {
+  title: string
+  projectRootPath: string
+  model: string
+  runtime?: string
+  harnessSessionId?: string
+  systemPrompt?: string
+  gitRepoUrl?: string
+  gitBranch?: string
+  reasoningEffort?: string
+  permissionMode?: "ask_always" | "ask_smart" | "full_access"
+  plan?: ImportedSessionPlan
+  subagents?: ImportedSubagentRunPayload[]
+  subagentMessages?: ImportedSubagentPeerMessage[]
+  subagentCount?: number
+  importedTempFiles?: Array<{ path: string; encoding?: "base64" | "utf8"; data: string }>
+  fileCount?: number
+  createdAt: string
+  updatedAt: string
+  messages: ImportedMessagePayload[]
 }
 
 /**
@@ -244,7 +362,167 @@ function migrateEphemeralWorkspaceFiles(
   }
 }
 
-function safeReadText(filePath: string, maxBytes = 8 * 1024 * 1024): string | null {
+function truncateToolOutput(raw: string, maxChars = 48_000): string {
+  const s = String(raw || "")
+  if (s.length <= maxChars) return s
+  return `${s.slice(0, maxChars)}\n... [truncated ${s.length - maxChars} chars]`
+}
+
+function guessMimeFromExt(fileName: string): string {
+  const lower = fileName.toLowerCase()
+  if (lower.endsWith(".png")) return "image/png"
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg"
+  if (lower.endsWith(".webp")) return "image/webp"
+  if (lower.endsWith(".gif")) return "image/gif"
+  if (lower.endsWith(".svg")) return "image/svg+xml"
+  return "application/octet-stream"
+}
+
+function normalizePlanStepStatus(raw: unknown): ImportedSessionPlanStep["status"] {
+  const s = String(raw || "").toLowerCase().trim()
+  if (s === "done" || s === "completed" || s === "complete") return "done"
+  if (s === "in_progress" || s === "in-progress" || s === "active" || s === "running") return "in_progress"
+  if (s === "failed" || s === "error") return "failed"
+  if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped"
+  return "pending"
+}
+
+function parseMarkdownChecklistPlan(mdText: string, titleFallback: string, updatedAt: string): ImportedSessionPlan | undefined {
+  const steps: ImportedSessionPlanStep[] = []
+  for (const line of mdText.split(/\r?\n/)) {
+    const m = /^\s*[-*]\s+\[([ xX/!-])\]\s+(.+)$/.exec(line)
+    if (!m) continue
+    const marker = m[1]
+    const label = m[2].replace(/<!--[\s\S]*?-->/g, "").trim()
+    if (!label) continue
+    const status: ImportedSessionPlanStep["status"] =
+      marker === "x" || marker === "X"
+        ? "done"
+        : marker === "/"
+          ? "in_progress"
+          : marker === "-"
+            ? "skipped"
+            : marker === "!"
+              ? "failed"
+              : "pending"
+    steps.push({ id: `step_${steps.length + 1}`, title: label.slice(0, 240), status })
+    if (steps.length >= 60) break
+  }
+  if (steps.length === 0) return undefined
+  return { title: titleFallback || "План", steps, updatedAt }
+}
+
+function convertMessagesToSubagentTranscript(
+  messages: ImportedMessagePayload[]
+): ImportedSubagentTranscriptEntry[] {
+  const entries: ImportedSubagentTranscriptEntry[] = []
+  let idx = 0
+  for (const m of messages) {
+    const role = m.role === "assistant" ? "assistant" : m.role === "tool" ? "tool" : "user"
+    entries.push({
+      index: idx++,
+      timestamp: m.createdAt || new Date().toISOString(),
+      role,
+      content: String(m.content || "").slice(0, role === "tool" ? 12_000 : 32_000),
+      ...(m.thinking ? { thinking: m.thinking.slice(0, 12_000) } : {}),
+      ...(m.toolName ? { toolName: m.toolName } : {}),
+      ...(Array.isArray(m.toolCalls) && m.toolCalls.length > 0
+        ? {
+            toolCalls: m.toolCalls.slice(0, 20).map((tc) => ({
+              id: tc.id,
+              name: tc.name,
+              argumentsPreview: String(tc.arguments || "").slice(0, 400),
+            })),
+          }
+        : {}),
+    })
+    if (entries.length >= 1500) break
+  }
+  return entries
+}
+
+function collectBoundedDirFiles(
+  rootDir: string,
+  opts: {
+    prefix?: string
+    maxFiles?: number
+    maxFileBytes?: number
+    maxTotalBytes?: number
+    skipNames?: Set<string>
+    skipSuffixes?: string[]
+    countOnly?: boolean
+  } = {}
+): { files: Array<{ path: string; encoding: "base64"; data: string }>; count: number } {
+  const srcRoot = resolve(rootDir)
+  if (!existsSync(srcRoot)) return { files: [], count: 0 }
+  let srcReal = ""
+  try {
+    srcReal = realpathSync(srcRoot)
+    if (!statSync(srcReal).isDirectory()) return { files: [], count: 0 }
+  } catch {
+    return { files: [], count: 0 }
+  }
+  const maxFiles = opts.maxFiles ?? 60
+  const maxFileBytes = opts.maxFileBytes ?? 2 * 1024 * 1024
+  const maxTotalBytes = opts.maxTotalBytes ?? 8 * 1024 * 1024
+  const skipNames = opts.skipNames ?? SKIP_MIGRATE_DIRS
+  const skipSuffixes = opts.skipSuffixes ?? []
+  const prefix = opts.prefix ? opts.prefix.replace(/^\/+|\/+$/g, "") : ""
+
+  const picked: Array<{ rel: string; full: string }> = []
+  let totalBytes = 0
+  let count = 0
+
+  const walk = (dir: string, depth: number) => {
+    if (depth > 5 || count >= maxFiles) return
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (count >= maxFiles) break
+      if (skipNames.has(e.name) || e.name === ".DS_Store") continue
+      const lowerName = e.name.toLowerCase()
+      if (skipSuffixes.some((sfx) => lowerName.endsWith(sfx))) continue
+      const full = join(dir, e.name)
+      try {
+        if (e.isSymbolicLink()) continue
+        if (e.isDirectory()) {
+          walk(full, depth + 1)
+        } else if (e.isFile()) {
+          const st = statSync(full)
+          if (st.size > maxFileBytes || totalBytes + st.size > maxTotalBytes) continue
+          const rel = relative(srcReal, full).replace(/\\/g, "/")
+          if (!rel || rel.startsWith("..")) continue
+          count++
+          totalBytes += st.size
+          if (!opts.countOnly) {
+            picked.push({ rel: prefix ? `${prefix}/${rel}` : rel, full })
+          }
+        }
+      } catch {
+        // skip
+      }
+    }
+  }
+  walk(srcReal, 0)
+  if (opts.countOnly) return { files: [], count }
+
+  const files: Array<{ path: string; encoding: "base64"; data: string }> = []
+  for (const item of picked) {
+    try {
+      const buf = readFileSync(item.full)
+      files.push({ path: item.rel, encoding: "base64", data: buf.toString("base64") })
+    } catch {
+      // skip
+    }
+  }
+  return { files, count: files.length }
+}
+
+function safeReadText(filePath: string, maxBytes = 64 * 1024 * 1024): string | null {
   try {
     const st = statSync(filePath)
     if (!st.isFile() || st.size > maxBytes) return null
@@ -308,23 +586,69 @@ function isSystemPreambleText(text: string): boolean {
 // ============================================================================
 // 1. Claude Code (~/.claude/projects/<encoded>/*.jsonl)
 // ============================================================================
-function parseClaudeCodeFile(filePath: string): {
-  title: string
-  projectRootPath: string
-  model: string
-  createdAt: string
-  updatedAt: string
-  messages: ImportedMessagePayload[]
-} | null {
-  const raw = safeReadText(filePath)
+function mapClaudePermissionMode(raw: unknown): "ask_always" | "ask_smart" | "full_access" | undefined {
+  const s = String(raw || "").trim()
+  if (s === "bypassPermissions" || s === "dontAsk") return "full_access"
+  if (s === "acceptEdits") return "ask_smart"
+  if (s === "default" || s === "plan") return "ask_always"
+  return undefined
+}
+
+function findClaudeSubagentFiles(projDir: string, sessionId: string): string[] {
+  const files: string[] = []
+  const seen = new Set<string>()
+  const subDir = join(projDir, sessionId, "subagents")
+  if (existsSync(subDir)) {
+    try {
+      for (const e of readdirSync(subDir, { withFileTypes: true })) {
+        if (e.isFile() && e.name.endsWith(".jsonl")) {
+          const full = join(subDir, e.name)
+          if (!seen.has(full)) {
+            seen.add(full)
+            files.push(full)
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    for (const e of readdirSync(projDir, { withFileTypes: true })) {
+      if (!e.isFile() || !e.name.startsWith("agent-") || !e.name.endsWith(".jsonl")) continue
+      const full = join(projDir, e.name)
+      if (seen.has(full)) continue
+      const head = safeReadText(full, 8192)
+      if (head && head.includes(`"${sessionId}"`)) {
+        seen.add(full)
+        files.push(full)
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return files
+}
+
+function parseClaudeCodeFile(
+  filePath: string,
+  opts: { full?: boolean; parseAsSubagent?: boolean; sessionId?: string } = {}
+): ParsedSessionResult | null {
+  const fullMode = Boolean(opts.full)
+  const raw = safeReadText(filePath, fullMode ? 256 * 1024 * 1024 : 32 * 1024 * 1024)
   if (!raw) return null
   const lines = raw.split(/\r?\n/).filter((l) => l.trim().startsWith("{"))
   const messages: ImportedMessagePayload[] = []
   let projectRootPath = ""
   let model = ""
   let title = ""
+  let gitBranch = ""
+  let permissionMode: "ask_always" | "ask_smart" | "full_access" | undefined
   let firstTs = ""
   let lastTs = ""
+  let latestPlan: ImportedSessionPlan | undefined
+  const planTasksById = new Map<string, ImportedSessionPlanStep>()
+  const toolNameById = new Map<string, string>()
 
   for (const line of lines) {
     let rec: Record<string, unknown>
@@ -333,9 +657,15 @@ function parseClaudeCodeFile(filePath: string): {
     } catch {
       continue
     }
-    if (rec.isSidechain === true) continue
+    if (!opts.parseAsSubagent && rec.isSidechain === true) continue
     if (!projectRootPath && typeof rec.cwd === "string" && rec.cwd.trim()) {
       projectRootPath = rec.cwd.trim()
+    }
+    if (!gitBranch && typeof rec.gitBranch === "string" && rec.gitBranch.trim() && rec.gitBranch !== "HEAD") {
+      gitBranch = rec.gitBranch.trim()
+    }
+    if (!permissionMode && rec.permissionMode) {
+      permissionMode = mapClaudePermissionMode(rec.permissionMode)
     }
     if (typeof rec.summary === "string" && rec.summary.trim() && !title) {
       title = rec.summary.trim()
@@ -350,27 +680,200 @@ function parseClaudeCodeFile(filePath: string): {
     const roleRaw = String(msg.role || rec.type || "")
     if (roleRaw !== "user" && roleRaw !== "assistant") continue
     if (isValidModelName(msg.model)) model = msg.model.trim()
-    const { text, thinking } = extractTextFromContent(msg.content)
-    if (!text && !thinking) continue
-    if (messages.length === 0 && roleRaw === "user" && text.trim().startsWith("<prior_session_context>")) {
+
+    const blocks = Array.isArray(msg.content) ? msg.content : null
+    const textParts: string[] = []
+    const thinkParts: string[] = []
+    const toolCalls: ImportedToolCallPayload[] = []
+    const toolResults: Array<{ toolCallId: string; toolName: string; content: string }> = []
+    const attachments: ImportedChatAttachment[] = []
+
+    if (typeof msg.content === "string") {
+      textParts.push(msg.content)
+    } else if (blocks) {
+      for (const blk of blocks) {
+        if (typeof blk === "string") {
+          textParts.push(blk)
+          continue
+        }
+        if (!blk || typeof blk !== "object") continue
+        const b = blk as Record<string, unknown>
+        const bType = String(b.type || "")
+        if (bType === "thinking" && typeof b.thinking === "string") {
+          thinkParts.push(b.thinking)
+        } else if (bType === "tool_use") {
+          const tcId = typeof b.id === "string" ? b.id : `cc_tc_${messages.length}_${toolCalls.length}`
+          const tcName = typeof b.name === "string" ? b.name : "tool"
+          const inputObj = b.input && typeof b.input === "object" ? (b.input as Record<string, unknown>) : {}
+          toolNameById.set(tcId, tcName)
+          toolCalls.push({ id: tcId, name: tcName, arguments: JSON.stringify(inputObj) })
+          if (tcName === "TodoWrite" && Array.isArray(inputObj.todos)) {
+            const steps: ImportedSessionPlanStep[] = inputObj.todos
+              .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+              .slice(0, 60)
+              .map((t, idx) => ({
+                id: String(t.id || `todo_${idx + 1}`),
+                title: String(t.content || t.activeForm || t.title || "").slice(0, 240),
+                status: normalizePlanStepStatus(t.status),
+              }))
+              .filter((s) => s.title)
+            if (steps.length > 0) {
+              latestPlan = { title: title || "План задач", steps, updatedAt: ts || new Date().toISOString() }
+            }
+          } else if (tcName === "TaskCreate" && typeof inputObj.subject === "string") {
+            const tid = `task_${planTasksById.size + 1}`
+            planTasksById.set(tid, { id: tid, title: String(inputObj.subject).slice(0, 240), status: "pending" })
+            latestPlan = { title: title || "План задач", steps: Array.from(planTasksById.values()), updatedAt: ts || new Date().toISOString() }
+          } else if (tcName === "TaskUpdate" && inputObj.taskId !== undefined) {
+            const tid = `task_${String(inputObj.taskId)}`
+            const cur = planTasksById.get(tid)
+            if (cur) {
+              if (inputObj.status) cur.status = normalizePlanStepStatus(inputObj.status)
+              if (typeof inputObj.subject === "string") cur.title = inputObj.subject.slice(0, 240)
+              latestPlan = { title: title || "План задач", steps: Array.from(planTasksById.values()), updatedAt: ts || new Date().toISOString() }
+            }
+          }
+        } else if (bType === "tool_result") {
+          const tcId = typeof b.tool_use_id === "string" ? b.tool_use_id : ""
+          const toolName = (tcId && toolNameById.get(tcId)) || "tool"
+          let outText = ""
+          if (typeof b.content === "string") outText = b.content
+          else if (Array.isArray(b.content)) outText = extractTextFromContent(b.content).text
+          else if (b.content != null) outText = JSON.stringify(b.content)
+          toolResults.push({
+            toolCallId: tcId,
+            toolName,
+            content: truncateToolOutput(b.is_error ? `[error] ${outText}` : outText, 48_000),
+          })
+        } else if (bType === "image" && fullMode && attachments.length < 6) {
+          const src = b.source && typeof b.source === "object" ? (b.source as Record<string, unknown>) : null
+          if (src?.type === "base64" && typeof src.data === "string" && src.data.length <= 4 * 1024 * 1024) {
+            const mime = typeof src.media_type === "string" ? src.media_type : "image/png"
+            attachments.push({
+              id: `cc_img_${messages.length}_${attachments.length}`,
+              name: `image_${attachments.length + 1}.${mime.split("/")[1] || "png"}`,
+              mimeType: mime,
+              size: Math.floor((src.data.length * 3) / 4),
+              kind: "image",
+              dataUrl: `data:${mime};base64,${src.data}`,
+            })
+          }
+        } else if (typeof b.text === "string") {
+          textParts.push(b.text)
+        } else if (typeof b.value === "string") {
+          textParts.push(b.value)
+        } else if (bType === "input_text" || bType === "output_text") {
+          if (typeof b.text === "string") textParts.push(b.text)
+        }
+      }
+    }
+
+    const text = textParts.join("\n").trim()
+    const thinking = thinkParts.join("\n").trim()
+
+    if (messages.length === 0 && roleRaw === "user" && text.startsWith("<prior_session_context>")) {
       return null
     }
-    if (roleRaw === "user" && !title) title = makeTitleFromText(text, "")
-    messages.push({
-      role: roleRaw,
-      content: text,
-      ...(thinking ? { thinking } : {}),
-      ...(isValidModelName(msg.model) ? { model: msg.model.trim() } : {}),
-      ...(ts ? { createdAt: ts } : {}),
-    })
+    if (roleRaw === "user" && !title && text && !isSystemPreambleText(text)) {
+      title = makeTitleFromText(text, "")
+    }
+
+    if (roleRaw === "user") {
+      if (text || thinking || attachments.length > 0) {
+        messages.push({
+          role: "user",
+          content: text,
+          ...(thinking ? { thinking } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
+          ...(ts ? { createdAt: ts } : {}),
+        })
+      }
+      for (const tr of toolResults) {
+        messages.push({
+          role: "tool",
+          content: tr.content,
+          toolCallId: tr.toolCallId || undefined,
+          toolName: tr.toolName,
+          ...(ts ? { createdAt: ts } : {}),
+        })
+      }
+    } else {
+      let usage: Record<string, unknown> | undefined
+      const u = msg.usage && typeof msg.usage === "object" ? (msg.usage as Record<string, unknown>) : null
+      if (u) {
+        const inBase = Number(u.input_tokens || 0)
+        const cacheRead = Number(u.cache_read_input_tokens || 0)
+        const cacheCreate = Number(u.cache_creation_input_tokens || 0)
+        const outTok = Number(u.output_tokens || 0)
+        const totalIn = inBase + cacheRead + cacheCreate
+        if (totalIn > 0 || outTok > 0) {
+          usage = {
+            inputTokens: totalIn,
+            cachedTokens: cacheRead,
+            outputTokens: outTok,
+            provider: "anthropic",
+          }
+        }
+      }
+      if (text || thinking || toolCalls.length > 0) {
+        messages.push({
+          role: "assistant",
+          content: text,
+          ...(thinking ? { thinking } : {}),
+          ...(toolCalls.length > 0 ? { toolCalls } : {}),
+          ...(isValidModelName(msg.model) ? { model: msg.model.trim() } : {}),
+          ...(usage ? { usage } : {}),
+          ...(ts ? { createdAt: ts } : {}),
+        })
+      }
+    }
   }
   if (messages.length === 0) return null
   const st = statSync(filePath)
   const fallbackIso = st.mtime.toISOString()
+
+  const sid = opts.sessionId || basename(filePath, ".jsonl")
+  const projDir = dirname(filePath)
+  const subagentFiles = !opts.parseAsSubagent ? findClaudeSubagentFiles(projDir, sid) : []
+  let subagents: ImportedSubagentRunPayload[] | undefined
+  if (fullMode && subagentFiles.length > 0) {
+    subagents = []
+    for (const sf of subagentFiles.slice(0, 60)) {
+      const childParsed = parseClaudeCodeFile(sf, { full: true, parseAsSubagent: true })
+      if (!childParsed || childParsed.messages.length === 0) continue
+      const childId = basename(sf, ".jsonl")
+      const firstUser = childParsed.messages.find((m) => m.role === "user")
+      const lastAsst = [...childParsed.messages].reverse().find((m) => m.role === "assistant" && m.content)
+      subagents.push({
+        subagentId: childId,
+        agentName: childId,
+        role: "Claude Code Subagent",
+        model: childParsed.model || model || "claude",
+        toolPreset: "full",
+        status: "completed",
+        step: childParsed.messages.length,
+        maxSteps: Math.max(childParsed.messages.length, 30),
+        task: (firstUser?.content || childParsed.title || "Subagent task").slice(0, 1200),
+        summary: lastAsst?.content?.slice(0, 2000),
+        startedAt: childParsed.createdAt,
+        finishedAt: childParsed.updatedAt,
+        transcript: convertMessagesToSubagentTranscript(childParsed.messages),
+      })
+    }
+    if (subagents.length === 0) subagents = undefined
+  }
+
   return {
-    title: title || basename(filePath, ".jsonl"),
+    title: title || sid,
     projectRootPath,
     model,
+    runtime: "claude-code",
+    harnessSessionId: sid,
+    ...(gitBranch ? { gitBranch } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
+    ...(latestPlan ? { plan: latestPlan } : {}),
+    ...(subagents ? { subagents } : {}),
+    ...(subagentFiles.length > 0 ? { subagentCount: subagentFiles.length } : {}),
     createdAt: firstTs || st.birthtime.toISOString() || fallbackIso,
     updatedAt: lastTs || fallbackIso,
     messages,
@@ -391,7 +894,7 @@ function scanClaudeCode(): DiscoveredExternalSession[] {
         const sid = basename(f.name, ".jsonl")
         if (!sid || seenIds.has(sid)) continue
         const full = join(projDir, f.name)
-        const parsed = parseClaudeCodeFile(full)
+        const parsed = parseClaudeCodeFile(full, { full: false, sessionId: sid })
         if (!parsed) continue
         seenIds.add(sid)
         const projPath = parsed.projectRootPath || ""
@@ -403,12 +906,15 @@ function scanClaudeCode(): DiscoveredExternalSession[] {
           projectName: projPath ? basename(projPath) : dirEntry.name,
           projectRootPath: projPath,
           model: parsed.model,
+          runtime: parsed.runtime,
           messageCount: parsed.messages.length,
+          ...(parsed.subagentCount ? { subagentCount: parsed.subagentCount } : {}),
+          ...(parsed.plan ? { hasPlan: true } : {}),
           createdAt: parsed.createdAt,
           updatedAt: parsed.updatedAt,
           filePath: full,
         })
-        if (out.length >= 120) return out
+        if (out.length >= 500) return out
       }
     }
   } catch {
@@ -418,25 +924,120 @@ function scanClaudeCode(): DiscoveredExternalSession[] {
 }
 
 // ============================================================================
-// 2. OpenAI Codex CLI (~/.codex/sessions/**/*.jsonl)
+// 2. OpenAI Codex CLI (~/.codex/sessions/**/*.jsonl + ~/.codex/state_5.sqlite)
 // ============================================================================
-function parseCodexFile(filePath: string): {
+interface CodexThreadMeta {
+  id: string
+  rolloutPath: string
   title: string
-  projectRootPath: string
-  model: string
-  createdAt: string
-  updatedAt: string
-  messages: ImportedMessagePayload[]
-} | null {
-  const raw = safeReadText(filePath)
+  cwd: string
+  gitBranch: string
+  gitOriginUrl: string
+  attachedParentId: string
+}
+
+interface CodexStateIndex {
+  byRollout: Map<string, CodexThreadMeta>
+  byId: Map<string, CodexThreadMeta>
+  childrenByParent: Map<string, string[]>
+  childThreadIds: Set<string>
+}
+
+function loadCodexStateIndex(): CodexStateIndex | null {
+  const dbPath = join(os.homedir(), ".codex", "state_5.sqlite")
+  const db = openReadOnlySqlite(dbPath)
+  if (!db) return null
+  const byRollout = new Map<string, CodexThreadMeta>()
+  const byId = new Map<string, CodexThreadMeta>()
+  const childrenByParent = new Map<string, string[]>()
+  const childThreadIds = new Set<string>()
+  try {
+    const rows = db
+      .prepare("SELECT id, rollout_path, title, cwd, git_branch, git_origin_url, attached_thread_parent_id FROM threads")
+      .all()
+    for (const r of rows) {
+      const id = String(r.id || "").trim()
+      const rolloutPath = String(r.rollout_path || "").trim()
+      if (!id) continue
+      const meta: CodexThreadMeta = {
+        id,
+        rolloutPath,
+        title: typeof r.title === "string" ? r.title.trim() : "",
+        cwd: typeof r.cwd === "string" ? r.cwd.trim() : "",
+        gitBranch: typeof r.git_branch === "string" ? r.git_branch.trim() : "",
+        gitOriginUrl: typeof r.git_origin_url === "string" ? r.git_origin_url.trim() : "",
+        attachedParentId:
+          typeof r.attached_thread_parent_id === "string" ? r.attached_thread_parent_id.trim() : "",
+      }
+      byId.set(id, meta)
+      if (rolloutPath) byRollout.set(rolloutPath, meta)
+      if (meta.attachedParentId) {
+        childThreadIds.add(id)
+        const list = childrenByParent.get(meta.attachedParentId) || []
+        if (!list.includes(id)) list.push(id)
+        childrenByParent.set(meta.attachedParentId, list)
+      }
+    }
+    try {
+      const edges = db.prepare("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges").all()
+      for (const e of edges) {
+        const pid = String(e.parent_thread_id || "").trim()
+        const cid = String(e.child_thread_id || "").trim()
+        if (!pid || !cid) continue
+        childThreadIds.add(cid)
+        const list = childrenByParent.get(pid) || []
+        if (!list.includes(cid)) list.push(cid)
+        childrenByParent.set(pid, list)
+      }
+    } catch {
+      // thread_spawn_edges optional
+    }
+  } catch {
+    return null
+  } finally {
+    db.close()
+  }
+  return { byRollout, byId, childrenByParent, childThreadIds }
+}
+
+function parseCodexFile(
+  filePath: string,
+  opts: { full?: boolean; codexIndex?: CodexStateIndex | null } = {}
+): ParsedSessionResult | null {
+  const fullMode = Boolean(opts.full)
+  const raw = safeReadText(filePath, fullMode ? 256 * 1024 * 1024 : 32 * 1024 * 1024)
   if (!raw) return null
   const lines = raw.split(/\r?\n/).filter((l) => l.trim().startsWith("{"))
   const messages: ImportedMessagePayload[] = []
   let projectRootPath = ""
   let model = ""
   let title = ""
+  let harnessSessionId = ""
+  let gitBranch = ""
+  let gitRepoUrl = ""
+  let reasoningEffort = ""
   let firstTs = ""
   let lastTs = ""
+  let latestPlan: ImportedSessionPlan | undefined
+
+  let pendingThinking: string[] = []
+  let pendingToolCalls: ImportedToolCallPayload[] = []
+  const toolNameByCallId = new Map<string, string>()
+
+  const flushPendingToolCallsAsAssistant = (ts: string) => {
+    if (pendingToolCalls.length === 0) return
+    const thinking = pendingThinking.join("\n\n").trim()
+    pendingThinking = []
+    messages.push({
+      role: "assistant",
+      content: "",
+      ...(thinking ? { thinking } : {}),
+      toolCalls: pendingToolCalls,
+      ...(model ? { model } : {}),
+      ...(ts ? { createdAt: ts } : {}),
+    })
+    pendingToolCalls = []
+  }
 
   for (const line of lines) {
     let rec: Record<string, unknown>
@@ -453,46 +1054,207 @@ function parseCodexFile(filePath: string): {
     const payload = rec.payload && typeof rec.payload === "object" ? (rec.payload as Record<string, unknown>) : null
     if (rec.type === "session_meta" && payload) {
       if (typeof payload.cwd === "string") projectRootPath = payload.cwd
-      if (typeof payload.model === "string") model = payload.model
+      if (isValidModelName(payload.model)) model = payload.model.trim()
+      const sid = typeof payload.session_id === "string" ? payload.session_id : typeof payload.id === "string" ? payload.id : ""
+      if (sid && !harnessSessionId) harnessSessionId = sid
+      const gitObj = payload.git && typeof payload.git === "object" ? (payload.git as Record<string, unknown>) : null
+      if (gitObj) {
+        if (typeof gitObj.branch === "string" && gitObj.branch) gitBranch = gitObj.branch
+        if (typeof gitObj.repository_url === "string" && gitObj.repository_url) gitRepoUrl = gitObj.repository_url
+      }
       continue
     }
     if (rec.type === "turn_context" && payload) {
       if (!projectRootPath && typeof payload.cwd === "string") projectRootPath = payload.cwd
-      if (typeof payload.model === "string") model = payload.model
+      if (isValidModelName(payload.model)) model = payload.model.trim()
+      if (!reasoningEffort && typeof payload.effort === "string") reasoningEffort = payload.effort
       continue
     }
-    if (rec.type === "response_item" && payload && payload.type === "message") {
-      const role = payload.role === "assistant" ? "assistant" : payload.role === "user" ? "user" : null
-      if (!role) continue
-      const { text, thinking } = extractTextFromContent(payload.content)
-      if (!text && !thinking) continue
-      // Skip Codex injected environment preamble
-      if (role === "user" && /^<environment_context>|^# AGENTS\.md instructions/i.test(text.trim())) continue
-      if (role === "user" && !title) title = makeTitleFromText(text, "")
-      messages.push({ role, content: text, ...(thinking ? { thinking } : {}), ...(ts ? { createdAt: ts } : {}) })
+    if (rec.type === "event_msg" && payload?.type === "thread_settings_applied") {
+      const tsObj = payload.thread_settings && typeof payload.thread_settings === "object" ? (payload.thread_settings as Record<string, unknown>) : null
+      if (tsObj && isValidModelName(tsObj.model)) model = tsObj.model.trim()
+      if (!harnessSessionId && typeof payload.thread_id === "string") harnessSessionId = payload.thread_id
+      continue
+    }
+
+    if (rec.type === "response_item" && payload) {
+      const pType = String(payload.type || "")
+      if (pType === "reasoning") {
+        const sum = extractTextFromContent(payload.summary).text || extractTextFromContent(payload.content).text
+        if (sum) pendingThinking.push(sum)
+      } else if (pType === "function_call" || pType === "custom_tool_call") {
+        const tcId = String(payload.call_id || payload.id || `cx_tc_${messages.length}_${pendingToolCalls.length}`)
+        const tcName = String(payload.name || "tool")
+        const rawArgs =
+          typeof payload.arguments === "string"
+            ? payload.arguments
+            : payload.arguments != null
+              ? JSON.stringify(payload.arguments)
+              : typeof payload.input === "string"
+                ? JSON.stringify({ input: payload.input })
+                : "{}"
+        toolNameByCallId.set(tcId, tcName)
+        pendingToolCalls.push({ id: tcId, name: tcName, arguments: rawArgs })
+        if (tcName === "update_plan") {
+          try {
+            const parsedArgs = JSON.parse(rawArgs) as Record<string, unknown>
+            if (Array.isArray(parsedArgs.plan)) {
+              const steps = parsedArgs.plan
+                .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+                .slice(0, 60)
+                .map((s, idx) => ({
+                  id: `cx_plan_${idx + 1}`,
+                  title: String(s.step || s.title || "").slice(0, 240),
+                  status: normalizePlanStepStatus(s.status),
+                }))
+                .filter((s) => s.title)
+              if (steps.length > 0) {
+                latestPlan = { title: title || "План Codex", steps, updatedAt: ts || new Date().toISOString() }
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+      } else if (pType === "function_call_output" || pType === "custom_tool_call_output") {
+        flushPendingToolCallsAsAssistant(ts)
+        const tcId = String(payload.call_id || "")
+        const tcName = (tcId && toolNameByCallId.get(tcId)) || "tool"
+        let outText = ""
+        if (typeof payload.output === "string") outText = payload.output
+        else if (Array.isArray(payload.output)) outText = extractTextFromContent(payload.output).text
+        else if (payload.output != null) outText = JSON.stringify(payload.output)
+        messages.push({
+          role: "tool",
+          content: truncateToolOutput(outText, 48_000),
+          ...(tcId ? { toolCallId: tcId } : {}),
+          toolName: tcName,
+          ...(ts ? { createdAt: ts } : {}),
+        })
+      } else if (pType === "message") {
+        const role = payload.role === "assistant" ? "assistant" : payload.role === "user" ? "user" : null
+        if (!role) continue
+        const { text, thinking } = extractTextFromContent(payload.content)
+        if (!text && !thinking && (role !== "assistant" || pendingToolCalls.length === 0)) continue
+        if (role === "user" && /^<environment_context>|^# AGENTS\.md instructions/i.test(text.trim())) continue
+        if (role === "user") {
+          flushPendingToolCallsAsAssistant(ts)
+          if (!title && text) title = makeTitleFromText(text, "")
+          messages.push({ role: "user", content: text, ...(thinking ? { thinking } : {}), ...(ts ? { createdAt: ts } : {}) })
+        } else {
+          const allThink = [pendingThinking.join("\n\n").trim(), thinking].filter(Boolean).join("\n\n").trim()
+          pendingThinking = []
+          const tcs = pendingToolCalls.length > 0 ? pendingToolCalls : undefined
+          pendingToolCalls = []
+          messages.push({
+            role: "assistant",
+            content: text,
+            ...(allThink ? { thinking: allThink } : {}),
+            ...(tcs ? { toolCalls: tcs } : {}),
+            ...(model ? { model } : {}),
+            ...(ts ? { createdAt: ts } : {}),
+          })
+        }
+      }
     } else if (rec.type === "event_msg" && payload) {
       if (payload.type === "user_message" && typeof payload.message === "string" && payload.message.trim()) {
+        flushPendingToolCallsAsAssistant(ts)
         if (!title) title = makeTitleFromText(payload.message, "")
-        // Avoid duplicating if response_item already captured the identical turn
         const prev = messages[messages.length - 1]
         if (!prev || prev.role !== "user" || prev.content !== payload.message.trim()) {
           messages.push({ role: "user", content: payload.message.trim(), ...(ts ? { createdAt: ts } : {}) })
         }
       } else if (payload.type === "agent_message" && typeof payload.message === "string" && payload.message.trim()) {
+        const allThink = pendingThinking.join("\n\n").trim()
+        pendingThinking = []
+        const tcs = pendingToolCalls.length > 0 ? pendingToolCalls : undefined
+        pendingToolCalls = []
         const prev = messages[messages.length - 1]
         if (!prev || prev.role !== "assistant" || prev.content !== payload.message.trim()) {
-          messages.push({ role: "assistant", content: payload.message.trim(), ...(ts ? { createdAt: ts } : {}) })
+          messages.push({
+            role: "assistant",
+            content: payload.message.trim(),
+            ...(allThink ? { thinking: allThink } : {}),
+            ...(tcs ? { toolCalls: tcs } : {}),
+            ...(model ? { model } : {}),
+            ...(ts ? { createdAt: ts } : {}),
+          })
+        }
+      } else if (payload.type === "token_count" && payload.info && typeof payload.info === "object") {
+        const lastUsage = (payload.info as Record<string, unknown>).last_token_usage as Record<string, unknown> | undefined
+        if (lastUsage && typeof lastUsage === "object") {
+          const inTok = Number(lastUsage.input_tokens || 0)
+          const cacheTok = Math.min(inTok, Number(lastUsage.cached_input_tokens || 0))
+          const outTok = Number(lastUsage.output_tokens || 0) + Number(lastUsage.reasoning_output_tokens || 0)
+          if (inTok > 0 || outTok > 0) {
+            for (let i = messages.length - 1; i >= 0; i--) {
+              if (messages[i].role === "assistant" && !messages[i].usage) {
+                messages[i].usage = {
+                  inputTokens: inTok,
+                  cachedTokens: cacheTok,
+                  outputTokens: outTok,
+                  provider: "openai",
+                }
+                break
+              }
+            }
+          }
         }
       }
     }
   }
+  flushPendingToolCallsAsAssistant(lastTs)
   if (messages.length === 0) return null
+
+  const dbMeta = opts.codexIndex?.byRollout.get(filePath)
+  const resolvedTid = harnessSessionId || dbMeta?.id || ""
+  const resolvedTitle = dbMeta?.title || title || basename(filePath, ".jsonl")
+  const resolvedRoot = projectRootPath || dbMeta?.cwd || ""
+
+  const childIds = resolvedTid ? opts.codexIndex?.childrenByParent.get(resolvedTid) || [] : []
+  let subagents: ImportedSubagentRunPayload[] | undefined
+  if (fullMode && childIds.length > 0 && opts.codexIndex) {
+    subagents = []
+    for (const cid of childIds.slice(0, 60)) {
+      const childMeta = opts.codexIndex.byId.get(cid)
+      if (!childMeta?.rolloutPath || !existsSync(childMeta.rolloutPath)) continue
+      const parsedChild = parseCodexFile(childMeta.rolloutPath, { full: true, codexIndex: null })
+      if (!parsedChild || parsedChild.messages.length === 0) continue
+      const firstUser = parsedChild.messages.find((m) => m.role === "user")
+      const lastAsst = [...parsedChild.messages].reverse().find((m) => m.role === "assistant" && m.content)
+      subagents.push({
+        subagentId: cid,
+        agentName: childMeta.title || `codex_${cid.slice(0, 8)}`,
+        role: "Codex Subagent",
+        model: parsedChild.model || model || "codex",
+        toolPreset: "full",
+        status: "completed",
+        step: parsedChild.messages.length,
+        maxSteps: Math.max(parsedChild.messages.length, 30),
+        task: (firstUser?.content || childMeta.title || "Subagent task").slice(0, 1200),
+        summary: lastAsst?.content?.slice(0, 2000),
+        startedAt: parsedChild.createdAt,
+        finishedAt: parsedChild.updatedAt,
+        transcript: convertMessagesToSubagentTranscript(parsedChild.messages),
+      })
+    }
+    if (subagents.length === 0) subagents = undefined
+  }
+
   const st = statSync(filePath)
   const fallbackIso = st.mtime.toISOString()
   return {
-    title: title || basename(filePath, ".jsonl"),
-    projectRootPath,
+    title: resolvedTitle,
+    projectRootPath: resolvedRoot,
     model,
+    runtime: "codex",
+    ...(resolvedTid ? { harnessSessionId: resolvedTid } : {}),
+    ...(gitBranch || dbMeta?.gitBranch ? { gitBranch: gitBranch || dbMeta?.gitBranch } : {}),
+    ...(gitRepoUrl || dbMeta?.gitOriginUrl ? { gitRepoUrl: gitRepoUrl || dbMeta?.gitOriginUrl } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(latestPlan ? { plan: latestPlan } : {}),
+    ...(subagents ? { subagents } : {}),
+    ...(childIds.length > 0 ? { subagentCount: childIds.length } : {}),
     createdAt: firstTs || fallbackIso,
     updatedAt: lastTs || fallbackIso,
     messages,
@@ -502,9 +1264,10 @@ function parseCodexFile(filePath: string): {
 function scanCodex(): DiscoveredExternalSession[] {
   const root = join(os.homedir(), ".codex", "sessions")
   if (!existsSync(root)) return []
+  const codexIndex = loadCodexStateIndex()
   const out: DiscoveredExternalSession[] = []
   const walk = (dir: string, depth: number) => {
-    if (depth > 5 || out.length >= 120) return
+    if (depth > 5 || out.length >= 500) return
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
@@ -512,12 +1275,15 @@ function scanCodex(): DiscoveredExternalSession[] {
       return
     }
     for (const e of entries) {
-      if (out.length >= 120) return
+      if (out.length >= 500) return
       const full = join(dir, e.name)
       if (e.isDirectory()) walk(full, depth + 1)
       else if (e.isFile() && e.name.endsWith(".jsonl")) {
-        const parsed = parseCodexFile(full)
+        const dbMeta = codexIndex?.byRollout.get(full)
+        if (dbMeta && codexIndex?.childThreadIds.has(dbMeta.id)) continue
+        const parsed = parseCodexFile(full, { full: false, codexIndex })
         if (!parsed) continue
+        if (parsed.harnessSessionId && codexIndex?.childThreadIds.has(parsed.harnessSessionId)) continue
         out.push({
           externalKey: `codex:${relative(root, full).replace(/\\/g, "/")}`,
           sourceApp: "codex",
@@ -526,7 +1292,10 @@ function scanCodex(): DiscoveredExternalSession[] {
           projectName: parsed.projectRootPath ? basename(parsed.projectRootPath) : "",
           projectRootPath: parsed.projectRootPath,
           model: parsed.model,
+          runtime: parsed.runtime,
           messageCount: parsed.messages.length,
+          ...(parsed.subagentCount ? { subagentCount: parsed.subagentCount } : {}),
+          ...(parsed.plan ? { hasPlan: true } : {}),
           createdAt: parsed.createdAt,
           updatedAt: parsed.updatedAt,
           filePath: full,
@@ -612,16 +1381,156 @@ function loadAntigravitySummaryMap(): Map<string, AntigravitySummaryMeta> {
   return map
 }
 
-function parseAntigravityFile(filePath: string): {
-  title: string
-  projectRootPath: string
-  model: string
-  createdAt: string
-  updatedAt: string
+function decodeAntigravityToolArgs(rawArgs: unknown): Record<string, unknown> {
+  if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) return {}
+  const decoded: Record<string, unknown> = {}
+  for (const [k, val] of Object.entries(rawArgs as Record<string, unknown>)) {
+    if (typeof val === "string") {
+      const trimmed = val.trim()
+      if (
+        (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
+        trimmed === "true" ||
+        trimmed === "false" ||
+        trimmed === "null" ||
+        /^-?\d+(?:\.\d+)?$/.test(trimmed)
+      ) {
+        try {
+          decoded[k] = JSON.parse(trimmed)
+          continue
+        } catch {
+          // keep original string
+        }
+      }
+    }
+    decoded[k] = val
+  }
+  return decoded
+}
+
+function stripAntigravityGenericHeader(rawContent: string): string {
+  return String(rawContent || "")
+    .replace(/^(?:\s*(?:Created At|Completed At):[^\r\n]*(?:\r?\n|$))+/i, "")
+    .trim()
+}
+
+function collectAntigravityChildrenIds(
+  parentConvId: string,
+  summaryMap: Map<string, AntigravitySummaryMeta>
+): string[] {
+  const result: string[] = []
+  const visited = new Set<string>([parentConvId])
+  const queue = [parentConvId]
+  while (queue.length > 0 && result.length < 100) {
+    const cur = queue.shift()!
+    for (const [cid, meta] of summaryMap.entries()) {
+      if (visited.has(cid)) continue
+      if (meta.parentConversationId === cur) {
+        visited.add(cid)
+        result.push(cid)
+        queue.push(cid)
+      }
+    }
+  }
+  return result
+}
+
+function attachAntigravityUploadedImages(
+  convDirPath: string,
   messages: ImportedMessagePayload[]
-} | null {
-  const raw = safeReadText(filePath, 32 * 1024 * 1024)
+): void {
+  const upDir = join(convDirPath, ".user_uploaded")
+  if (!existsSync(upDir)) return
+  let entries
+  try {
+    entries = readdirSync(upDir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  const userIndices = messages
+    .map((m, idx) => ({ idx, tsMs: m.createdAt ? Date.parse(m.createdAt) : NaN }))
+    .filter((x) => messages[x.idx].role === "user")
+  if (userIndices.length === 0) return
+
+  let count = 0
+  let totalBytes = 0
+  const MAX_IMAGES = 35
+  const MAX_IMG_BYTES = 2 * 1024 * 1024
+  const MAX_TOTAL_IMG_BYTES = 12 * 1024 * 1024
+
+  for (const e of entries) {
+    if (count >= MAX_IMAGES || totalBytes >= MAX_TOTAL_IMG_BYTES) break
+    if (!e.isFile() || !/\.(?:png|jpe?g|webp|gif)$/i.test(e.name)) continue
+    const full = join(upDir, e.name)
+    let st
+    try {
+      st = statSync(full)
+      if (st.size <= 0 || st.size > MAX_IMG_BYTES || totalBytes + st.size > MAX_TOTAL_IMG_BYTES) continue
+    } catch {
+      continue
+    }
+    const tsMatch = /^media_(\d{10,15})_/.exec(e.name)
+    const mediaMs = tsMatch?.[1] ? Number(tsMatch[1]) : st.mtimeMs
+
+    // Find the earliest user message posted shortly after (or nearest to) the upload timestamp
+    let bestMsgIdx = userIndices[userIndices.length - 1].idx
+    let bestScore = Infinity
+    for (const u of userIndices) {
+      if (!Number.isFinite(u.tsMs)) continue
+      const diff = u.tsMs - mediaMs
+      if (diff >= -15_000 && diff <= 30 * 60_000) {
+        const score = diff >= 0 ? diff : Math.abs(diff) + 60_000
+        if (score < bestScore) {
+          bestScore = score
+          bestMsgIdx = u.idx
+        }
+      }
+    }
+
+    try {
+      const buf = readFileSync(full)
+      const mime = guessMimeFromExt(e.name)
+      const targetMsg = messages[bestMsgIdx]
+      if (!targetMsg.attachments) targetMsg.attachments = []
+      if (targetMsg.attachments.length < 8) {
+        targetMsg.attachments.push({
+          id: `ag_img_${count}_${e.name.slice(0, 24)}`,
+          name: e.name,
+          mimeType: mime,
+          size: st.size,
+          kind: "image",
+          dataUrl: `data:${mime};base64,${buf.toString("base64")}`,
+        })
+        count++
+        totalBytes += st.size
+      }
+    } catch {
+      // skip unreadable image
+    }
+  }
+}
+
+function parseAntigravityFile(
+  filePath: string,
+  opts: {
+    full?: boolean
+    parseAsSubagent?: boolean
+    summaryMap?: Map<string, AntigravitySummaryMeta> | null
+    visitedSubagents?: Set<string>
+  } = {}
+): ParsedSessionResult | null {
+  const fullMode = Boolean(opts.full)
+  let targetLogPath = filePath
+  if (fullMode && basename(filePath) === "transcript.jsonl") {
+    const fullSibling = join(dirname(filePath), "transcript_full.jsonl")
+    if (existsSync(fullSibling)) targetLogPath = fullSibling
+  }
+  const raw = safeReadText(targetLogPath, fullMode ? 256 * 1024 * 1024 : 64 * 1024 * 1024)
   if (!raw) return null
+
+  const convDirPath = resolve(dirname(filePath), "../..")
+  const convId = basename(convDirPath)
   const lines = raw.split(/\r?\n/).filter((l) => l.trim().startsWith("{"))
   const messages: ImportedMessagePayload[] = []
   let title = ""
@@ -630,6 +1539,10 @@ function parseAntigravityFile(filePath: string): {
   let firstTs = ""
   let lastTs = ""
   let hasExplicitUserInput = false
+  let latestPlan: ImportedSessionPlan | undefined
+  let pendingToolCalls: Array<{ id: string; name: string; args?: Record<string, unknown> }> = []
+  const invokeMetaByConvId = new Map<string, { role: string; model: string; prompt: string; timestamp: string }>()
+  const subagentMessages: ImportedSubagentPeerMessage[] = []
 
   for (const line of lines) {
     let rec: Record<string, unknown>
@@ -649,22 +1562,80 @@ function parseAntigravityFile(filePath: string): {
       lastTs = ts
     }
 
+    const stepIdx = typeof rec.step_index === "number" ? rec.step_index : messages.length
     const typeRaw = String(rec.type || "").toUpperCase()
     const sourceRaw = String(rec.source || "").toUpperCase()
     const roleRaw = String(rec.role || "").toLowerCase()
-    const isUser = typeRaw === "USER_INPUT" || roleRaw === "user" || roleRaw === "human"
-    const isAsst =
-      typeRaw === "PLANNER_RESPONSE" || roleRaw === "assistant" || roleRaw === "model"
+
+    // Harvest Active Workspaces from system/user context if missing
+    if (!projectRootPath && typeof rec.content === "string") {
+      const wsMatch = /Active Workspaces:\s*\n-\s*([^\n]+)/i.exec(rec.content)
+      if (wsMatch?.[1]) projectRootPath = wsMatch[1].trim()
+    }
 
     if (typeRaw === "USER_INPUT" || sourceRaw === "USER_EXPLICIT") {
       hasExplicitUserInput = true
     }
 
-    // Even in system/context entries, harvest Active Workspaces if not found yet
-    if (!projectRootPath && typeof rec.content === "string") {
-      const wsMatch = /Active Workspaces:\s*\n-\s*([^\n]+)/i.exec(rec.content)
-      if (wsMatch?.[1]) projectRootPath = wsMatch[1].trim()
+    if (typeRaw === "ERROR_MESSAGE") {
+      const errText = typeof rec.error === "string" ? rec.error.trim() : ""
+      if (errText && messages.length > 0) {
+        messages.push({
+          role: "tool",
+          content: `[error] ${errText.slice(0, 12_000)}`,
+          toolName: "system_error",
+          ...(ts ? { createdAt: ts } : {}),
+        })
+      }
+      continue
     }
+
+    if (typeRaw === "GENERIC") {
+      const paired = pendingToolCalls.shift()
+      let content = stripAntigravityGenericHeader(
+        typeof rec.content === "string" ? rec.content : extractTextFromContent(rec.content).text
+      )
+      if (fullMode && content) {
+        const truncMatch = /\/\.system_generated\/steps\/(\d+)\/output\.txt/.exec(content)
+        if (truncMatch?.[1]) {
+          const stepOutFile = join(convDirPath, ".system_generated", "steps", truncMatch[1], "output.txt")
+          const fullOut = safeReadText(stepOutFile, 2 * 1024 * 1024)
+          if (fullOut) content = fullOut
+        }
+      }
+      if (paired || content) {
+        const toolName = paired?.name || "tool_output"
+        if (toolName === "invoke_subagent") {
+          const cidMatch = /"conversationId"\s*:\s*"([a-f0-9-]{8,})"/i.exec(content)
+          if (cidMatch?.[1]) {
+            const pArgs = paired?.args || {}
+            const existing = invokeMetaByConvId.get(cidMatch[1])
+            invokeMetaByConvId.set(cidMatch[1], {
+              role:
+                (typeof pArgs.Role === "string" && pArgs.Role.trim()) ||
+                (typeof pArgs.TypeName === "string" && pArgs.TypeName.trim()) ||
+                existing?.role ||
+                "Subagent",
+              model: (typeof pArgs.Model === "string" && pArgs.Model.trim()) || existing?.model || model,
+              prompt: (typeof pArgs.Prompt === "string" && pArgs.Prompt.trim()) || existing?.prompt || "",
+              timestamp: ts || existing?.timestamp || "",
+            })
+          }
+        }
+        messages.push({
+          role: "tool",
+          content: truncateToolOutput(content || "OK", 48_000),
+          ...(paired?.id ? { toolCallId: paired.id } : {}),
+          toolName,
+          ...(ts ? { createdAt: ts } : {}),
+        })
+      }
+      continue
+    }
+
+    const isUser = typeRaw === "USER_INPUT" || roleRaw === "user" || roleRaw === "human"
+    const isAsst =
+      typeRaw === "PLANNER_RESPONSE" || roleRaw === "assistant" || roleRaw === "model"
     if (!isUser && !isAsst) continue
 
     if (isValidModelName(rec.model)) model = rec.model.trim()
@@ -678,32 +1649,186 @@ function parseAntigravityFile(filePath: string): {
       const wsMatch = /Active Workspaces:\s*\n-\s*([^\n]+)/i.exec(text)
       if (wsMatch?.[1]) projectRootPath = wsMatch[1].trim()
     }
-    // Extract clean user request if wrapped in <USER_REQUEST>
-    if (isUser && text) {
-      const urMatch = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text)
-      if (urMatch?.[1]) text = urMatch[1].trim()
-      else if (text.startsWith("<CONTEXT_SUMMARY>")) {
-        // Skip synthetic context compaction summaries without a user request
-        continue
+
+    if (isUser) {
+      pendingToolCalls = []
+      if (text) {
+        const urMatch = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text)
+        if (urMatch?.[1]) {
+          text = urMatch[1].trim()
+        } else if (text.startsWith("<CONTEXT_SUMMARY>")) {
+          continue
+        } else {
+          text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "").trim()
+        }
+      }
+      if (!text && !thinking) continue
+      if (!title) title = makeTitleFromText(text, "")
+      messages.push({
+        role: "user",
+        content: text,
+        ...(thinking ? { thinking } : {}),
+        ...(ts ? { createdAt: ts } : {}),
+      })
+      continue
+    }
+
+    // Assistant / PLANNER_RESPONSE
+    const rawToolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : []
+    const toolCalls: ImportedToolCallPayload[] = []
+    pendingToolCalls = []
+    for (let i = 0; i < rawToolCalls.length; i++) {
+      const tc = rawToolCalls[i]
+      if (!tc || typeof tc !== "object") continue
+      const tcObj = tc as Record<string, unknown>
+      const tcName = String(tcObj.name || "tool")
+      const decodedArgs = decodeAntigravityToolArgs(tcObj.args ?? tcObj.arguments)
+      const tcId =
+        typeof tcObj.id === "string" && tcObj.id.trim()
+          ? tcObj.id.trim()
+          : `ag_tc_${stepIdx}_${i}`
+      toolCalls.push({ id: tcId, name: tcName, arguments: JSON.stringify(decodedArgs) })
+      pendingToolCalls.push({ id: tcId, name: tcName, args: decodedArgs })
+
+      if (tcName === "update_steps" && Array.isArray(decodedArgs.steps)) {
+        const steps = decodedArgs.steps
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+          .slice(0, 60)
+          .map((s, idx) => ({
+            id: `ag_step_${idx + 1}`,
+            title: String(s.title || "").slice(0, 240),
+            status: normalizePlanStepStatus(s.status),
+          }))
+          .filter((s) => s.title)
+        if (steps.length > 0) {
+          latestPlan = { title: title || "План шагов", steps, updatedAt: ts || new Date().toISOString() }
+        }
+      } else if (tcName === "send_message" && typeof decodedArgs.Message === "string" && typeof decodedArgs.Recipient === "string") {
+        subagentMessages.push({
+          id: `ag_pm_${stepIdx}_${i}`,
+          fromId: convId,
+          fromName: "Coordinator",
+          fromRole: "Coordinator",
+          to: decodedArgs.Recipient,
+          message: decodedArgs.Message.slice(0, 8000),
+          timestamp: ts || new Date().toISOString(),
+        })
       }
     }
-    if (!text && !thinking) continue
-    if (isUser && !title) title = makeTitleFromText(text, "")
+
+    const inUncached = Number(rec.input_tokens || 0)
+    const cacheRead = Number(rec.cache_read_tokens || 0)
+    const outTok = Number(rec.output_tokens || 0)
+    const usage =
+      inUncached > 0 || cacheRead > 0 || outTok > 0
+        ? {
+            inputTokens: inUncached + cacheRead,
+            cachedTokens: cacheRead,
+            outputTokens: outTok,
+            provider: "antigravity",
+          }
+        : undefined
+
+    if (!text && !thinking && toolCalls.length === 0) continue
     messages.push({
-      role: isUser ? "user" : "assistant",
+      role: "assistant",
       content: text,
       ...(thinking ? { thinking } : {}),
-      ...(isAsst && isValidModelName(rec.model) ? { model: rec.model.trim() } : {}),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(isValidModelName(rec.model) ? { model: rec.model.trim() } : {}),
+      ...(usage ? { usage } : {}),
       ...(ts ? { createdAt: ts } : {}),
     })
   }
-  if (messages.length === 0 || !hasExplicitUserInput) return null
-  const st = statSync(filePath)
+
+  if (messages.length === 0 || (!opts.parseAsSubagent && !hasExplicitUserInput)) return null
+
+  if (!latestPlan) {
+    const taskMd = safeReadText(join(convDirPath, "task.md"), 256 * 1024)
+    if (taskMd) {
+      latestPlan = parseMarkdownChecklistPlan(taskMd, title || "Задачи", lastTs || new Date().toISOString())
+    }
+  }
+
+  if (fullMode && !opts.parseAsSubagent) {
+    attachAntigravityUploadedImages(convDirPath, messages)
+  }
+
+  // Child subagents
+  const agBrainRoot = resolve(convDirPath, "..")
+  const childIdSet = new Set<string>()
+  if (opts.summaryMap) {
+    for (const cid of collectAntigravityChildrenIds(convId, opts.summaryMap)) childIdSet.add(cid)
+  }
+  for (const cid of invokeMetaByConvId.keys()) childIdSet.add(cid)
+
+  let subagents: ImportedSubagentRunPayload[] | undefined
+  if (fullMode && !opts.parseAsSubagent && childIdSet.size > 0) {
+    const visited = opts.visitedSubagents || new Set<string>([convId])
+    subagents = []
+    for (const cid of Array.from(childIdSet).slice(0, 120)) {
+      if (visited.has(cid)) continue
+      visited.add(cid)
+      const childTranscript = join(agBrainRoot, cid, ".system_generated", "logs", "transcript.jsonl")
+      if (!existsSync(childTranscript)) continue
+      const parsedChild = parseAntigravityFile(childTranscript, {
+        full: true,
+        parseAsSubagent: true,
+        summaryMap: opts.summaryMap,
+        visitedSubagents: visited,
+      })
+      if (!parsedChild || parsedChild.messages.length === 0) continue
+      const sMeta = opts.summaryMap?.get(cid)
+      const invMeta = invokeMetaByConvId.get(cid)
+      const firstUser = parsedChild.messages.find((m) => m.role === "user")
+      const lastAsst = [...parsedChild.messages].reverse().find((m) => m.role === "assistant" && m.content)
+      const roleLabel = invMeta?.role || sMeta?.agentName || "research"
+      subagents.push({
+        subagentId: cid,
+        agentName: sMeta?.agentName || roleLabel,
+        role: roleLabel,
+        model: parsedChild.model || invMeta?.model || model || "antigravity",
+        toolPreset: "full",
+        status: "completed",
+        step: parsedChild.messages.length,
+        maxSteps: Math.max(parsedChild.messages.length, 40),
+        task: (firstUser?.content || sMeta?.title || parsedChild.title || "Subagent task").slice(0, 1200),
+        summary: lastAsst?.content?.slice(0, 2000),
+        startedAt: parsedChild.createdAt,
+        finishedAt: parsedChild.updatedAt,
+        transcript: convertMessagesToSubagentTranscript(parsedChild.messages),
+      })
+    }
+    if (subagents.length === 0) subagents = undefined
+  }
+
+  const artifactSkip = new Set([".system_generated", ".user_uploaded", ".git", "node_modules", ".DS_Store"])
+  const artifactInfo =
+    !opts.parseAsSubagent
+      ? collectBoundedDirFiles(convDirPath, {
+          prefix: "artifacts",
+          maxFiles: 60,
+          maxFileBytes: 2 * 1024 * 1024,
+          maxTotalBytes: 8 * 1024 * 1024,
+          skipNames: artifactSkip,
+          skipSuffixes: [".pb", ".metadata.json", ".resolved", ".resolved.0", ".resolved.1"],
+          countOnly: !fullMode,
+        })
+      : { files: [], count: 0 }
+
+  const st = statSync(targetLogPath)
   const fallbackIso = st.mtime.toISOString()
   return {
     title: title || "Antigravity Session",
     projectRootPath,
     model,
+    harnessSessionId: convId,
+    ...(latestPlan ? { plan: latestPlan } : {}),
+    ...(subagents ? { subagents } : {}),
+    ...(subagentMessages.length > 0 ? { subagentMessages } : {}),
+    ...(childIdSet.size > 0 ? { subagentCount: childIdSet.size } : {}),
+    ...(fullMode && artifactInfo.files.length > 0 ? { importedTempFiles: artifactInfo.files } : {}),
+    ...(artifactInfo.count > 0 ? { fileCount: artifactInfo.count } : {}),
     createdAt: firstTs || fallbackIso,
     updatedAt: lastTs || fallbackIso,
     messages,
@@ -730,7 +1855,7 @@ function scanAntigravity(): DiscoveredExternalSession[] {
       }
       const transcript = join(root, convDir.name, ".system_generated", "logs", "transcript.jsonl")
       if (!existsSync(transcript)) continue
-      const parsed = parseAntigravityFile(transcript)
+      const parsed = parseAntigravityFile(transcript, { full: false, summaryMap })
       if (!parsed) continue
       const resolvedTitle = summary?.title || parsed.title
       const resolvedRoot = parsed.projectRootPath || summary?.workspacePath || ""
@@ -743,11 +1868,14 @@ function scanAntigravity(): DiscoveredExternalSession[] {
         projectRootPath: resolvedRoot,
         model: parsed.model,
         messageCount: parsed.messages.length,
+        ...(parsed.subagentCount ? { subagentCount: parsed.subagentCount } : {}),
+        ...(parsed.plan ? { hasPlan: true } : {}),
+        ...(parsed.fileCount ? { fileCount: parsed.fileCount } : {}),
         createdAt: parsed.createdAt,
         updatedAt: parsed.updatedAt,
         filePath: transcript,
       })
-      if (out.length >= 120) break
+      if (out.length >= 500) break
     }
   } catch {
     // ignore
@@ -758,15 +1886,12 @@ function scanAntigravity(): DiscoveredExternalSession[] {
 // ============================================================================
 // 4. Gemini CLI (~/.gemini/tmp/*/chats/session-*.json)
 // ============================================================================
-function parseGeminiCliFile(filePath: string): {
-  title: string
-  projectRootPath: string
-  model: string
-  createdAt: string
-  updatedAt: string
-  messages: ImportedMessagePayload[]
-} | null {
-  const raw = safeReadText(filePath)
+function parseGeminiCliFile(
+  filePath: string,
+  opts: { full?: boolean } = {}
+): ParsedSessionResult | null {
+  const fullMode = Boolean(opts.full)
+  const raw = safeReadText(filePath, fullMode ? 128 * 1024 * 1024 : 24 * 1024 * 1024)
   if (!raw) return null
   let json: Record<string, unknown>
   try {
@@ -782,24 +1907,92 @@ function parseGeminiCliFile(filePath: string): {
     const type = String(m.type || m.role || "").toLowerCase()
     const role = type === "user" ? "user" : type === "gemini" || type === "assistant" || type === "model" ? "assistant" : null
     if (!role) continue
-    if (typeof m.model === "string" && m.model) model = m.model
+    if (isValidModelName(m.model)) model = m.model.trim()
+    const ts = typeof m.timestamp === "string" ? m.timestamp : undefined
     const { text, thinking } = extractTextFromContent(m.content)
-    if (!text && !thinking) continue
+    const thoughtBlocks = Array.isArray(m.thoughts)
+      ? m.thoughts
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+          .map((th) => {
+            const subj = typeof th.subject === "string" ? th.subject.trim() : ""
+            const desc = typeof th.description === "string" ? th.description.trim() : typeof th.text === "string" ? th.text.trim() : ""
+            return [subj, desc].filter(Boolean).join(": ")
+          })
+          .filter(Boolean)
+          .join("\n\n")
+      : ""
+    const combinedThinking = [thoughtBlocks, thinking].filter(Boolean).join("\n\n").trim()
+
+    const rawCalls = Array.isArray(m.toolCalls) ? (m.toolCalls as Array<Record<string, unknown>>) : []
+    const toolCalls: ImportedToolCallPayload[] = []
+    const toolResultMsgs: ImportedMessagePayload[] = []
+    for (let idx = 0; idx < rawCalls.length; idx++) {
+      const tc = rawCalls[idx]
+      const tcId = typeof tc.id === "string" && tc.id ? tc.id : `gm_tc_${messages.length}_${idx}`
+      const tcName = typeof tc.name === "string" ? tc.name : "tool"
+      const argsStr =
+        typeof tc.args === "string"
+          ? tc.args
+          : JSON.stringify(tc.args && typeof tc.args === "object" ? tc.args : {})
+      toolCalls.push({ id: tcId, name: tcName, arguments: argsStr })
+      const disp =
+        typeof tc.resultDisplay === "string"
+          ? tc.resultDisplay
+          : Array.isArray(tc.result)
+            ? extractTextFromContent(tc.result).text || JSON.stringify(tc.result)
+            : tc.result != null
+              ? JSON.stringify(tc.result)
+              : ""
+      if (disp) {
+        toolResultMsgs.push({
+          role: "tool",
+          content: truncateToolOutput(disp, 48_000),
+          toolCallId: tcId,
+          toolName: tcName,
+          ...(ts ? { createdAt: ts } : {}),
+        })
+      }
+    }
+
+    let usage: Record<string, unknown> | undefined
+    const tok = m.tokens && typeof m.tokens === "object" ? (m.tokens as Record<string, unknown>) : null
+    if (role === "assistant" && tok) {
+      const rawIn = Number(tok.input || 0)
+      const cacheTok = Number(tok.cached || 0)
+      const outTok = Number(tok.output || 0) + Number(tok.thoughts || 0)
+      const inTok = rawIn >= cacheTok ? rawIn : rawIn + cacheTok
+      if (inTok > 0 || outTok > 0) {
+        usage = {
+          inputTokens: inTok,
+          cachedTokens: Math.min(inTok, cacheTok),
+          outputTokens: outTok,
+          provider: "gemini",
+        }
+      }
+    }
+
+    if (!text && !combinedThinking && toolCalls.length === 0) continue
     if (role === "user" && !title) title = makeTitleFromText(text, "")
     messages.push({
       role,
       content: text,
-      ...(thinking ? { thinking } : {}),
-      ...(typeof m.model === "string" ? { model: m.model } : {}),
-      ...(typeof m.timestamp === "string" ? { createdAt: m.timestamp } : {}),
+      ...(combinedThinking ? { thinking: combinedThinking } : {}),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(isValidModelName(m.model) ? { model: m.model.trim() } : {}),
+      ...(usage ? { usage } : {}),
+      ...(ts ? { createdAt: ts } : {}),
     })
+    for (const tr of toolResultMsgs) messages.push(tr)
   }
   if (messages.length === 0) return null
   const st = statSync(filePath)
+  const sid = typeof json.sessionId === "string" ? json.sessionId : basename(filePath, ".json")
   return {
     title: title || basename(filePath, ".json"),
     projectRootPath: typeof json.projectRoot === "string" ? json.projectRoot : "",
     model,
+    runtime: "gemini-cli",
+    harnessSessionId: sid,
     createdAt: typeof json.startTime === "string" ? json.startTime : st.mtime.toISOString(),
     updatedAt: typeof json.lastUpdated === "string" ? json.lastUpdated : st.mtime.toISOString(),
     messages,
@@ -818,7 +2011,7 @@ function scanGeminiCli(): DiscoveredExternalSession[] {
       for (const f of readdirSync(chatsDir, { withFileTypes: true })) {
         if (!f.isFile() || !f.name.endsWith(".json")) continue
         const full = join(chatsDir, f.name)
-        const parsed = parseGeminiCliFile(full)
+        const parsed = parseGeminiCliFile(full, { full: false })
         if (!parsed) continue
         out.push({
           externalKey: `gemini_cli:${hashDir.name}:${f.name}`,
@@ -828,12 +2021,13 @@ function scanGeminiCli(): DiscoveredExternalSession[] {
           projectName: parsed.projectRootPath ? basename(parsed.projectRootPath) : "",
           projectRootPath: parsed.projectRootPath,
           model: parsed.model,
+          runtime: parsed.runtime,
           messageCount: parsed.messages.length,
           createdAt: parsed.createdAt,
           updatedAt: parsed.updatedAt,
           filePath: full,
         })
-        if (out.length >= 120) return out
+        if (out.length >= 500) return out
       }
     }
   } catch {
@@ -946,14 +2140,11 @@ function loadVsCodeChatSessionObject(filePath: string): Record<string, unknown> 
   return state
 }
 
-function parseCopilotChatFile(filePath: string, workspaceRoot: string): {
-  title: string
-  projectRootPath: string
-  model: string
-  createdAt: string
-  updatedAt: string
-  messages: ImportedMessagePayload[]
-} | null {
+function parseCopilotChatFile(
+  filePath: string,
+  workspaceRoot: string,
+  opts: { full?: boolean } = {}
+): ParsedSessionResult | null {
   const json = loadVsCodeChatSessionObject(filePath)
   if (!json) return null
   const reqs = Array.isArray(json.requests) ? (json.requests as Array<Record<string, unknown>>) : []
@@ -977,25 +2168,87 @@ function parseCopilotChatFile(filePath: string, workspaceRoot: string): {
     }
     if (typeof r.modelId === "string" && r.modelId) model = r.modelId.replace(/^copilot\//, "")
     const respArr = Array.isArray(r.response) ? (r.response as Array<Record<string, unknown>>) : []
-    const respText = respArr
-      .map((part) => {
-        if (!part || typeof part !== "object") return ""
-        if (typeof part.value === "string") return part.value
-        if (part.value && typeof part.value === "object" && typeof (part.value as { value?: unknown }).value === "string") {
-          return String((part.value as { value: string }).value)
+    const textChunks: string[] = []
+    const thinkChunks: string[] = []
+    const toolCalls: ImportedToolCallPayload[] = []
+    const toolResults: ImportedMessagePayload[] = []
+
+    for (const part of respArr) {
+      if (!part || typeof part !== "object") continue
+      const pKind = String(part.kind || "")
+      if (pKind === "thinking") {
+        const val = typeof part.value === "string" ? part.value : ""
+        if (val.trim()) thinkChunks.push(val.trim())
+        continue
+      }
+      if (pKind === "toolInvocationSerialized" || pKind === "prepareToolInvocation") {
+        const toolName = String(part.toolName || part.toolId || "tool")
+        const tcId = String(part.toolCallId || `cp_tc_${messages.length}_${toolCalls.length}`)
+        const invMsg =
+          part.invocationMessage && typeof part.invocationMessage === "object"
+            ? String((part.invocationMessage as Record<string, unknown>).value || "")
+            : typeof part.invocationMessage === "string"
+              ? part.invocationMessage
+              : ""
+        const toolSpecificData =
+          part.toolSpecificData && typeof part.toolSpecificData === "object"
+            ? (part.toolSpecificData as Record<string, unknown>)
+            : null
+        const cmdVal =
+          toolSpecificData && typeof toolSpecificData.commandLine === "object" && toolSpecificData.commandLine
+            ? String((toolSpecificData.commandLine as Record<string, unknown>).original || "")
+            : ""
+        toolCalls.push({
+          id: tcId,
+          name: toolName,
+          arguments: JSON.stringify(cmdVal ? { command: cmdVal } : invMsg ? { description: invMsg } : {}),
+        })
+        if (opts.full && part.resultDetails && typeof part.resultDetails === "object") {
+          const rd = part.resultDetails as Record<string, unknown>
+          const outText =
+            typeof rd.output === "string"
+              ? rd.output
+              : Array.isArray(rd.output)
+                ? extractTextFromContent(rd.output).text
+                : ""
+          if (outText) {
+            toolResults.push({
+              role: "tool",
+              content: truncateToolOutput(outText, 48_000),
+              toolCallId: tcId,
+              toolName,
+              ...(ts ? { createdAt: ts } : {}),
+            })
+          }
         }
-        return ""
-      })
-      .filter(Boolean)
-      .join("")
-      .trim()
-    if (respText) {
+        continue
+      }
+      if (typeof part.value === "string") textChunks.push(part.value)
+      else if (part.value && typeof part.value === "object" && typeof (part.value as { value?: unknown }).value === "string") {
+        textChunks.push(String((part.value as { value: string }).value))
+      }
+    }
+    const respText = textChunks.join("").trim()
+    const thinking = thinkChunks.join("\n\n").trim()
+    let usage: Record<string, unknown> | undefined
+    const resObj = r.result && typeof r.result === "object" ? (r.result as Record<string, unknown>) : null
+    const metaUsage = resObj?.usage && typeof resObj.usage === "object" ? (resObj.usage as Record<string, unknown>) : null
+    if (metaUsage) {
+      const inTok = Number(metaUsage.promptTokens || metaUsage.inputTokens || 0)
+      const outTok = Number(metaUsage.completionTokens || metaUsage.outputTokens || 0)
+      if (inTok > 0 || outTok > 0) usage = { inputTokens: inTok, outputTokens: outTok, provider: "copilot" }
+    }
+    if (respText || thinking || toolCalls.length > 0) {
       messages.push({
         role: "assistant",
         content: respText,
+        ...(thinking ? { thinking } : {}),
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
         ...(model ? { model } : {}),
+        ...(usage ? { usage } : {}),
         ...(ts ? { createdAt: ts } : {}),
       })
+      for (const tr of toolResults) messages.push(tr)
     }
   }
   if (messages.length === 0) return null
@@ -1014,15 +2267,10 @@ function parseCopilotChatFile(filePath: string, workspaceRoot: string): {
 
 function readCopilotDbSession(
   dbPath: string,
-  sessionId: string
-): {
-  title: string
-  projectRootPath: string
-  model: string
-  createdAt: string
-  updatedAt: string
-  messages: ImportedMessagePayload[]
-} | null {
+  sessionId: string,
+  opts: { full?: boolean } = {}
+): ParsedSessionResult | null {
+  const fullMode = Boolean(opts.full)
   const db = openReadOnlySqlite(dbPath)
   if (!db) return null
   try {
@@ -1036,18 +2284,111 @@ function readCopilotDbSession(
       )
       .all(sessionId)
     let model = ""
+    const usageByTurn = new Map<
+      number,
+      { model: string; inTok: number; outTok: number; cacheTok: number; durationMs: number }
+    >()
+    const subagentRunsByAgent = new Map<string, ImportedSubagentRunPayload>()
     try {
-      const mRow = db
-        .prepare("SELECT model FROM assistant_usage_events WHERE session_id = ? AND model IS NOT NULL AND model != '' ORDER BY id DESC LIMIT 1")
-        .get(sessionId)
-      if (isValidModelName(mRow?.model)) model = mRow.model.trim()
+      const usageRows = db
+        .prepare(
+          "SELECT turn_index, agent_id, parent_tool_call_id, model, input_tokens, output_tokens, cache_read_tokens, duration_ms, created_at FROM assistant_usage_events WHERE session_id = ? ORDER BY id ASC"
+        )
+        .all(sessionId)
+      for (const ur of usageRows) {
+        if (isValidModelName(ur.model)) model = ur.model.trim()
+        const parentTc = typeof ur.parent_tool_call_id === "string" ? ur.parent_tool_call_id.trim() : ""
+        const agentId = typeof ur.agent_id === "string" ? ur.agent_id.trim() : ""
+        if (parentTc || agentId) {
+          const key = parentTc || agentId
+          if (!subagentRunsByAgent.has(key)) {
+            subagentRunsByAgent.set(key, {
+              subagentId: key,
+              agentName: agentId || `subagent_${key.slice(0, 8)}`,
+              role: "Copilot Subagent",
+              model: isValidModelName(ur.model) ? ur.model.trim() : model || "copilot",
+              toolPreset: "full",
+              status: "completed",
+              step: 1,
+              maxSteps: 10,
+              task: "Subagent execution",
+              startedAt: typeof ur.created_at === "string" ? ur.created_at : undefined,
+              transcript: [],
+            })
+          }
+          continue
+        }
+        const ti = Number(ur.turn_index ?? -1)
+        if (ti < 0) continue
+        const cur = usageByTurn.get(ti) || { model: "", inTok: 0, outTok: 0, cacheTok: 0, durationMs: 0 }
+        if (isValidModelName(ur.model)) cur.model = ur.model.trim()
+        const rawIn = Number(ur.input_tokens || 0)
+        const cacheTok = Number(ur.cache_read_tokens || 0)
+        cur.inTok += rawIn >= cacheTok ? rawIn : rawIn + cacheTok
+        cur.cacheTok += cacheTok
+        cur.outTok += Number(ur.output_tokens || 0)
+        cur.durationMs += Number(ur.duration_ms || 0)
+        usageByTurn.set(ti, cur)
+      }
     } catch {
       // optional table
     }
 
+    const eventsByTurn = new Map<number, Array<Record<string, unknown>>>()
+    if (fullMode) {
+      try {
+        const trajRows = db
+          .prepare(
+            "SELECT tool_call_id, turn_index, event_type, command, output, exit_code, event_key, event_value, created_at FROM forge_trajectory_events WHERE session_id = ? ORDER BY id ASC"
+          )
+          .all(sessionId)
+        for (const ev of trajRows) {
+          const ti = Number(ev.turn_index ?? -1)
+          const list = eventsByTurn.get(ti) || []
+          list.push(ev)
+          eventsByTurn.set(ti, list)
+        }
+      } catch {
+        // optional table
+      }
+    }
+
+    let plan: ImportedSessionPlan | undefined
+    try {
+      const cpRows = db
+        .prepare(
+          "SELECT checkpoint_number, title, work_done, next_steps, created_at FROM checkpoints WHERE session_id = ? ORDER BY checkpoint_number ASC"
+        )
+        .all(sessionId)
+      if (cpRows.length > 0) {
+        plan = {
+          title: typeof sess.summary === "string" && sess.summary.trim() ? sess.summary.trim() : "Checkpoints",
+          steps: cpRows.slice(0, 60).map((c, idx) => ({
+            id: `cp_chk_${c.checkpoint_number ?? idx + 1}`,
+            title: String(c.title || c.work_done || `Checkpoint #${idx + 1}`).slice(0, 240),
+            status: "done",
+          })),
+          updatedAt: String(cpRows[cpRows.length - 1]?.created_at || new Date().toISOString()),
+        }
+      }
+    } catch {
+      // optional table
+    }
+
+    const stateDir = join(os.homedir(), ".copilot", "session-state", sessionId)
+    if (!plan && existsSync(join(stateDir, "plan.md"))) {
+      const planMd = safeReadText(join(stateDir, "plan.md"), 256 * 1024)
+      if (planMd) plan = parseMarkdownChecklistPlan(planMd, "Copilot Plan", new Date().toISOString())
+    }
+
+    // If sibling events.jsonl exists, harvest richer turn details / subagents if needed
+    const siblingEventsPath = join(stateDir, "events.jsonl")
+    const parsedEvents = fullMode && existsSync(siblingEventsPath) ? parseCopilotEventsFile(siblingEventsPath, { full: true }) : null
+
     const messages: ImportedMessagePayload[] = []
     let firstUserText = ""
     for (const t of turns) {
+      const ti = Number(t.turn_index ?? 0)
       const ts = typeof t.timestamp === "string" && t.timestamp ? t.timestamp : undefined
       const u = typeof t.user_message === "string" ? t.user_message.trim() : ""
       const a = typeof t.assistant_response === "string" ? t.assistant_response.trim() : ""
@@ -1055,25 +2396,98 @@ function readCopilotDbSession(
         if (!firstUserText) firstUserText = u
         messages.push({ role: "user", content: u, ...(ts ? { createdAt: ts } : {}) })
       }
+      const turnEvents = eventsByTurn.get(ti) || []
+      const turnToolCalls: ImportedToolCallPayload[] = []
+      const turnToolResults: ImportedMessagePayload[] = []
+      for (let i = 0; i < turnEvents.length; i++) {
+        const ev = turnEvents[i]
+        const cmd = typeof ev.command === "string" ? ev.command.trim() : ""
+        const outStr = typeof ev.output === "string" ? ev.output : typeof ev.event_value === "string" ? ev.event_value : ""
+        const evName = cmd ? "Bash" : String(ev.event_key || ev.event_type || "tool")
+        const tcId = String(ev.tool_call_id || `cp_traj_${ti}_${i}`)
+        turnToolCalls.push({
+          id: tcId,
+          name: evName,
+          arguments: JSON.stringify(cmd ? { command: cmd } : { detail: String(ev.event_type || "") }),
+        })
+        if (outStr || ev.exit_code !== null) {
+          const exitStr = typeof ev.exit_code === "number" ? `Command exited with code ${ev.exit_code}\n` : ""
+          turnToolResults.push({
+            role: "tool",
+            content: truncateToolOutput(`${exitStr}${outStr}`.trim() || "OK", 48_000),
+            toolCallId: tcId,
+            toolName: evName,
+            ...(typeof ev.created_at === "string" ? { createdAt: ev.created_at } : ts ? { createdAt: ts } : {}),
+          })
+        }
+      }
+      const tUsage = usageByTurn.get(ti)
+      const usageObj =
+        tUsage && (tUsage.inTok > 0 || tUsage.outTok > 0)
+          ? {
+              inputTokens: tUsage.inTok,
+              cachedTokens: Math.min(tUsage.inTok, tUsage.cacheTok),
+              outputTokens: tUsage.outTok,
+              ...(tUsage.durationMs > 0 ? { durationMs: tUsage.durationMs } : {}),
+              provider: "copilot",
+            }
+          : undefined
+      if (turnToolCalls.length > 0) {
+        messages.push({
+          role: "assistant",
+          content: "",
+          toolCalls: turnToolCalls,
+          ...(tUsage?.model || model ? { model: tUsage?.model || model } : {}),
+          ...(!a && usageObj ? { usage: usageObj } : {}),
+          ...(ts ? { createdAt: ts } : {}),
+        })
+        for (const tr of turnToolResults) messages.push(tr)
+      }
       if (a) {
         messages.push({
           role: "assistant",
           content: a,
-          ...(model ? { model } : {}),
+          ...(tUsage?.model || model ? { model: tUsage?.model || model } : {}),
+          ...(usageObj ? { usage: usageObj } : {}),
           ...(ts ? { createdAt: ts } : {}),
         })
       }
     }
-    if (messages.length === 0) return null
+    const finalMessages =
+      parsedEvents && parsedEvents.messages.length > messages.length ? parsedEvents.messages : messages
+    if (finalMessages.length === 0) return null
+
+    const tempFiles =
+      fullMode && existsSync(stateDir)
+        ? collectBoundedDirFiles(stateDir, {
+            prefix: "copilot-state",
+            maxFiles: 40,
+            maxFileBytes: 2 * 1024 * 1024,
+            maxTotalBytes: 6 * 1024 * 1024,
+            skipNames: new Set([".git", "node_modules", ".DS_Store", "rewind-snapshots"]),
+            skipSuffixes: [".jsonl", ".yaml", ".lock"],
+          })
+        : { files: [], count: 0 }
+
+    const mergedSubagents =
+      parsedEvents?.subagents && parsedEvents.subagents.length > 0
+        ? parsedEvents.subagents
+        : subagentRunsByAgent.size > 0
+          ? Array.from(subagentRunsByAgent.values())
+          : undefined
+
     const fallbackIso = new Date().toISOString()
     const summary = typeof sess.summary === "string" ? sess.summary.trim() : ""
     return {
       title: summary ? makeTitleFromText(summary, "Copilot Session") : makeTitleFromText(firstUserText, "Copilot Session"),
       projectRootPath: typeof sess.cwd === "string" ? sess.cwd.trim() : "",
-      model,
+      model: model || parsedEvents?.model || "",
+      ...(parsedEvents?.plan || plan ? { plan: parsedEvents?.plan || plan } : {}),
+      ...(mergedSubagents ? { subagents: mergedSubagents, subagentCount: mergedSubagents.length } : {}),
+      ...(tempFiles.files.length > 0 ? { importedTempFiles: tempFiles.files, fileCount: tempFiles.count } : {}),
       createdAt: toIsoTimestamp(sess.created_at, fallbackIso),
       updatedAt: toIsoTimestamp(sess.updated_at, fallbackIso),
-      messages,
+      messages: finalMessages,
     }
   } catch {
     return null
@@ -1082,33 +2496,56 @@ function readCopilotDbSession(
   }
 }
 
-function parseCopilotEventsFile(filePath: string): {
-  title: string
-  projectRootPath: string
-  model: string
-  createdAt: string
-  updatedAt: string
-  messages: ImportedMessagePayload[]
-} | null {
-  const raw = safeReadText(filePath, 48 * 1024 * 1024)
+function parseCopilotEventsFile(
+  filePath: string,
+  opts: { full?: boolean } = {}
+): ParsedSessionResult | null {
+  const fullMode = Boolean(opts.full)
+  const raw = safeReadText(filePath, fullMode ? 128 * 1024 * 1024 : 32 * 1024 * 1024)
   if (!raw) return null
   let projectRootPath = ""
   let title = ""
   let model = ""
+  let gitBranch = ""
   let firstTs = ""
   let lastTs = ""
 
-  // Read sibling workspace.yaml metadata if present
-  const wsYamlPath = join(resolve(filePath, ".."), "workspace.yaml")
+  const stateDir = resolve(filePath, "..")
+  const wsYamlPath = join(stateDir, "workspace.yaml")
   const wsYaml = safeReadText(wsYamlPath, 32 * 1024)
   if (wsYaml) {
     const cwdMatch = /^cwd:\s*(.+)$/m.exec(wsYaml)
     if (cwdMatch?.[1]) projectRootPath = cwdMatch[1].trim().replace(/^['"]|['"]$/g, "")
     const nameMatch = /^name:\s*(.+)$/m.exec(wsYaml)
     if (nameMatch?.[1]) title = nameMatch[1].trim().replace(/^['"]|['"]$/g, "")
+    const brMatch = /^branch:\s*(.+)$/m.exec(wsYaml)
+    if (brMatch?.[1]) gitBranch = brMatch[1].trim().replace(/^['"]|['"]$/g, "")
+  }
+
+  let plan: ImportedSessionPlan | undefined
+  if (existsSync(join(stateDir, "plan.md"))) {
+    const planMd = safeReadText(join(stateDir, "plan.md"), 256 * 1024)
+    if (planMd) plan = parseMarkdownChecklistPlan(planMd, title || "Copilot Plan", new Date().toISOString())
   }
 
   const messages: ImportedMessagePayload[] = []
+  const subagentsMap = new Map<string, ImportedSubagentRunPayload>()
+  const toolNameByCallId = new Map<string, string>()
+  const activeToolCallsById = new Map<string, ImportedToolCallPayload>()
+  let pendingToolCalls: ImportedToolCallPayload[] = []
+
+  const flushPendingToolCalls = (ts: string) => {
+    if (pendingToolCalls.length === 0) return
+    messages.push({
+      role: "assistant",
+      content: "",
+      toolCalls: pendingToolCalls,
+      ...(model ? { model } : {}),
+      ...(ts ? { createdAt: ts } : {}),
+    })
+    pendingToolCalls = []
+  }
+
   const lines = raw.split(/\r?\n/)
   for (const line of lines) {
     if (!line.startsWith("{")) continue
@@ -1128,25 +2565,118 @@ function parseCopilotEventsFile(filePath: string): {
       if (isValidModelName(d.selectedModel)) model = d.selectedModel.trim()
       const ctx = d.context && typeof d.context === "object" ? (d.context as Record<string, unknown>) : null
       if (!projectRootPath && typeof ctx?.cwd === "string") projectRootPath = ctx.cwd.trim()
+      if (!gitBranch && typeof ctx?.branch === "string") gitBranch = ctx.branch.trim()
     } else if (rec.type === "user.message") {
+      flushPendingToolCalls(ts)
       const content = typeof d.content === "string" ? d.content.trim() : ""
       if (!content) continue
       if (!title) title = makeTitleFromText(content, "")
       messages.push({ role: "user", content, ...(ts ? { createdAt: ts } : {}) })
+    } else if (rec.type === "tool.execution_start") {
+      const tcId = String(d.toolCallId || `cp_ev_${messages.length}_${pendingToolCalls.length}`)
+      const tcName = String(d.toolName || "tool")
+      const argsStr =
+        typeof d.arguments === "string"
+          ? d.arguments
+          : JSON.stringify(d.arguments && typeof d.arguments === "object" ? d.arguments : {})
+      const tc: ImportedToolCallPayload = { id: tcId, name: tcName, arguments: argsStr }
+      toolNameByCallId.set(tcId, tcName)
+      activeToolCallsById.set(tcId, tc)
+      pendingToolCalls.push(tc)
+    } else if (rec.type === "tool.execution_complete") {
+      flushPendingToolCalls(ts)
+      const tcId = String(d.toolCallId || "")
+      const tcName = (tcId && toolNameByCallId.get(tcId)) || String(d.toolName || "tool")
+      let outStr = ""
+      if (typeof d.result === "string") outStr = d.result
+      else if (d.result && typeof d.result === "object") {
+        const resObj = d.result as Record<string, unknown>
+        outStr = typeof resObj.content === "string" ? resObj.content : JSON.stringify(resObj)
+      } else if (d.error) {
+        outStr = `[error] ${typeof d.error === "string" ? d.error : JSON.stringify(d.error)}`
+      }
+      if (outStr || tcId) {
+        messages.push({
+          role: "tool",
+          content: truncateToolOutput(outStr || "OK", 48_000),
+          ...(tcId ? { toolCallId: tcId } : {}),
+          toolName: tcName,
+          ...(ts ? { createdAt: ts } : {}),
+        })
+      }
     } else if (rec.type === "assistant.message") {
       if (isValidModelName(d.model)) model = d.model.trim()
       const content = typeof d.content === "string" ? d.content.trim() : ""
       const thinking = typeof d.reasoningText === "string" ? d.reasoningText.trim() : ""
-      if (!content && !thinking) continue
+      const rawReqs = Array.isArray(d.toolRequests) ? (d.toolRequests as Array<Record<string, unknown>>) : []
+      const reqCalls: ImportedToolCallPayload[] = [...pendingToolCalls]
+      pendingToolCalls = []
+      for (let i = 0; i < rawReqs.length; i++) {
+        const tr = rawReqs[i]
+        const tcId = String(tr.toolCallId || tr.id || `cp_req_${messages.length}_${i}`)
+        const tcName = String(tr.name || tr.toolName || "tool")
+        toolNameByCallId.set(tcId, tcName)
+        if (!activeToolCallsById.has(tcId)) {
+          reqCalls.push({
+            id: tcId,
+            name: tcName,
+            arguments: typeof tr.arguments === "string" ? tr.arguments : JSON.stringify(tr.arguments ?? {}),
+          })
+        }
+      }
+      if (!content && !thinking && reqCalls.length === 0) continue
       messages.push({
         role: "assistant",
         content,
         ...(thinking ? { thinking } : {}),
+        ...(reqCalls.length > 0 ? { toolCalls: reqCalls } : {}),
         ...(isValidModelName(d.model) ? { model: d.model.trim() } : model ? { model } : {}),
         ...(ts ? { createdAt: ts } : {}),
       })
+    } else if (rec.type === "assistant.usage") {
+      const inTok = Number(d.inputTokens || 0)
+      const cacheTok = Number(d.cacheReadTokens || 0)
+      const outTok = Number(d.outputTokens || 0)
+      const dur = Number(d.duration || d.durationMs || 0)
+      if (inTok > 0 || outTok > 0) {
+        for (let i = messages.length - 1; i >= 0; i--) {
+          if (messages[i].role === "assistant" && !messages[i].usage) {
+            messages[i].usage = {
+              inputTokens: inTok >= cacheTok ? inTok : inTok + cacheTok,
+              cachedTokens: cacheTok,
+              outputTokens: outTok,
+              ...(dur > 0 ? { durationMs: dur } : {}),
+              provider: "copilot",
+            }
+            break
+          }
+        }
+      }
+    } else if (rec.type === "subagent.started") {
+      const sid = String(d.toolCallId || d.agentName || `cp_sub_${subagentsMap.size}`)
+      subagentsMap.set(sid, {
+        subagentId: sid,
+        agentName: String(d.agentDisplayName || d.agentName || "Copilot Subagent"),
+        role: String(d.agentName || "Copilot Subagent"),
+        model: model || "copilot",
+        toolPreset: "full",
+        status: "running",
+        step: 1,
+        maxSteps: 10,
+        task: String(d.agentDescription || d.agentDisplayName || "Subagent task").slice(0, 1200),
+        startedAt: ts || undefined,
+        transcript: [],
+      })
+    } else if (rec.type === "subagent.completed" || rec.type === "subagent.failed") {
+      const sid = String(d.toolCallId || d.agentName || "")
+      const existing = sid ? subagentsMap.get(sid) : undefined
+      if (existing) {
+        existing.status = rec.type === "subagent.failed" ? "error" : "completed"
+        existing.finishedAt = ts || undefined
+      }
     }
   }
+  flushPendingToolCalls(lastTs)
   if (messages.length === 0) return null
   const st = statSync(filePath)
   const fallbackIso = st.mtime.toISOString()
@@ -1154,6 +2684,9 @@ function parseCopilotEventsFile(filePath: string): {
     title: title || "GitHub Copilot Session",
     projectRootPath,
     model,
+    ...(gitBranch ? { gitBranch } : {}),
+    ...(plan ? { plan } : {}),
+    ...(subagentsMap.size > 0 ? { subagents: Array.from(subagentsMap.values()), subagentCount: subagentsMap.size } : {}),
     createdAt: firstTs || fallbackIso,
     updatedAt: lastTs || fallbackIso,
     messages,
@@ -1182,7 +2715,7 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
                   (SELECT user_message FROM turns t WHERE t.session_id = s.id AND user_message IS NOT NULL AND trim(user_message) != '' ORDER BY t.turn_index ASC, t.id ASC LIMIT 1) as first_user
            FROM sessions s
            ORDER BY s.updated_at DESC
-           LIMIT 120`
+           LIMIT 500`
         )
         .all()
       for (const r of rows) {
@@ -1233,7 +2766,7 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
         if (!entry.isDirectory() || entry.name.startsWith(".") || seenIds.has(entry.name)) continue
         const evFile = join(stateDir, entry.name, "events.jsonl")
         if (!existsSync(evFile)) continue
-        const parsed = parseCopilotEventsFile(evFile)
+        const parsed = parseCopilotEventsFile(evFile, { full: false })
         if (!parsed) continue
         seenIds.add(entry.name)
         out.push({
@@ -1245,11 +2778,13 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
           projectRootPath: parsed.projectRootPath,
           model: parsed.model,
           messageCount: parsed.messages.length,
+          ...(parsed.subagentCount ? { subagentCount: parsed.subagentCount } : {}),
+          ...(parsed.plan ? { hasPlan: true } : {}),
           createdAt: parsed.createdAt,
           updatedAt: parsed.updatedAt,
           filePath: evFile,
         })
-        if (out.length >= 120) return out
+        if (out.length >= 500) return out
       }
     } catch {
       // ignore
@@ -1283,7 +2818,7 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
             const sid = f.name.replace(/\.jsonl?$/, "")
             if (seenIds.has(sid)) continue
             const full = join(chatDir, f.name)
-            const parsed = parseCopilotChatFile(full, workspaceRoot)
+            const parsed = parseCopilotChatFile(full, workspaceRoot, { full: false })
             if (!parsed) continue
             seenIds.add(sid)
             out.push({
@@ -1299,7 +2834,7 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
               updatedAt: parsed.updatedAt,
               filePath: full,
             })
-            if (out.length >= 120) return out
+            if (out.length >= 500) return out
           }
         }
       } catch {
@@ -1315,7 +2850,7 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
           const sid = f.name.replace(/\.jsonl?$/, "")
           if (seenIds.has(sid)) continue
           const full = join(emptyChatDir, f.name)
-          const parsed = parseCopilotChatFile(full, "")
+          const parsed = parseCopilotChatFile(full, "", { full: false })
           if (!parsed) continue
           seenIds.add(sid)
           out.push({
@@ -1331,7 +2866,7 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
             updatedAt: parsed.updatedAt,
             filePath: full,
           })
-          if (out.length >= 120) return out
+          if (out.length >= 500) return out
         }
       } catch {
         // ignore
@@ -1342,10 +2877,11 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
 }
 
 // ============================================================================
-// 6. ZCode (~/.zcode/cli/db/db.sqlite + legacy ~/.zcode/**/*.json)
+// 6 & 7. ZCode & OpenCode Shared SQLite Reader + JSON Storage Fallback
 // ============================================================================
 function extractZCodeModel(msgObj: Record<string, unknown>): string {
   if (isValidModelName(msgObj.modelId)) return msgObj.modelId.trim()
+  if (isValidModelName(msgObj.modelID)) return msgObj.modelID.trim()
   const m = msgObj.model && typeof msgObj.model === "object" ? (msgObj.model as Record<string, unknown>) : null
   if (m && isValidModelName(m.modelID)) return m.modelID.trim()
   if (m && isValidModelName(m.modelId)) return m.modelId.trim()
@@ -1359,36 +2895,39 @@ function extractZCodeModel(msgObj: Record<string, unknown>): string {
   return ""
 }
 
-function readZCodeDbSession(
+function readOpenCodeStyleDbSession(
   dbPath: string,
-  sessionId: string
-): {
-  title: string
-  projectRootPath: string
-  model: string
-  createdAt: string
-  updatedAt: string
-  messages: ImportedMessagePayload[]
-} | null {
+  sessionId: string,
+  opts: { defaultTitle: string; runtime?: string; full?: boolean; includeChildren?: boolean }
+): ParsedSessionResult | null {
+  const fullMode = Boolean(opts.full)
   const db = openReadOnlySqlite(dbPath)
   if (!db) return null
   try {
-    const sess = db
-      .prepare("SELECT id, title, directory, path, time_created, time_updated FROM session WHERE id = ?")
-      .get(sessionId)
+    const sess = db.prepare("SELECT * FROM session WHERE id = ?").get(sessionId)
     if (!sess) return null
 
-    const msgRows = db
-      .prepare(
-        "SELECT id, time_created, sequence, data FROM message WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC"
-      )
-      .all(sessionId)
+    let msgRows: Array<Record<string, unknown>> = []
+    try {
+      msgRows = db
+        .prepare("SELECT id, time_created, data FROM message WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC")
+        .all(sessionId)
+    } catch {
+      msgRows = db
+        .prepare("SELECT id, time_created, data FROM message WHERE session_id = ? ORDER BY time_created ASC")
+        .all(sessionId)
+    }
 
-    const partRows = db
-      .prepare(
-        "SELECT message_id, time_created, sequence, data FROM part WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC"
-      )
-      .all(sessionId)
+    let partRows: Array<Record<string, unknown>> = []
+    try {
+      partRows = db
+        .prepare("SELECT message_id, time_created, data FROM part WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC")
+        .all(sessionId)
+    } catch {
+      partRows = db
+        .prepare("SELECT message_id, time_created, data FROM part WHERE session_id = ? ORDER BY time_created ASC")
+        .all(sessionId)
+    }
 
     const partsByMsg = new Map<string, Array<Record<string, unknown>>>()
     for (const p of partRows) {
@@ -1422,38 +2961,190 @@ function readZCodeDbSession(
       if (mModel) model = mModel
 
       const mid = String(row.id || "")
+      const createdAt = toIsoTimestamp(row.time_created, fallbackIso)
       const parts = partsByMsg.get(mid) || []
       const textChunks: string[] = []
       const thinkChunks: string[] = []
-      for (const p of parts) {
+      const toolCalls: ImportedToolCallPayload[] = []
+      const toolResultMsgs: ImportedMessagePayload[] = []
+      const attachments: ImportedChatAttachment[] = []
+      let stepInTok = 0
+      let stepCacheTok = 0
+      let stepOutTok = 0
+      let stepCostUsd = 0
+
+      for (let i = 0; i < parts.length; i++) {
+        const p = parts[i]
         const pType = String(p.type || "")
         if (pType === "text" && typeof p.text === "string" && p.text.trim()) {
           textChunks.push(p.text.trim())
         } else if (pType === "reasoning" && typeof p.text === "string" && p.text.trim()) {
           thinkChunks.push(p.text.trim())
+        } else if (pType === "tool") {
+          const tcId = String(p.callID || p.id || `zc_tc_${mid}_${i}`)
+          const tcName = String(p.tool || "tool")
+          const state = p.state && typeof p.state === "object" ? (p.state as Record<string, unknown>) : null
+          const inputObj = state?.input && typeof state.input === "object" ? state.input : {}
+          toolCalls.push({ id: tcId, name: tcName, arguments: JSON.stringify(inputObj) })
+          const rawOut =
+            typeof state?.output === "string"
+              ? state.output
+              : typeof state?.error === "string"
+                ? `[error] ${state.error}`
+                : state?.status === "completed"
+                  ? "OK"
+                  : ""
+          if (rawOut) {
+            toolResultMsgs.push({
+              role: "tool",
+              content: truncateToolOutput(rawOut, 48_000),
+              toolCallId: tcId,
+              toolName: tcName,
+              createdAt,
+            })
+          }
+        } else if (pType === "step-finish") {
+          const tokens = p.tokens && typeof p.tokens === "object" ? (p.tokens as Record<string, unknown>) : null
+          if (tokens) {
+            const cache = tokens.cache && typeof tokens.cache === "object" ? (tokens.cache as Record<string, unknown>) : null
+            const rawIn = Number(tokens.input || 0)
+            const cRead = Number(cache?.read || 0)
+            const cWrite = Number(cache?.write || 0)
+            stepInTok += rawIn >= cRead ? rawIn + cWrite : rawIn + cRead + cWrite
+            stepCacheTok += cRead
+            stepOutTok += Number(tokens.output || 0) + Number(tokens.reasoning || 0)
+          }
+          if (typeof p.cost === "number" && p.cost > 0) stepCostUsd += p.cost
+        } else if (pType === "file" && fullMode && attachments.length < 6) {
+          const url = typeof p.url === "string" ? p.url : ""
+          if (url.startsWith("data:image/") && url.length <= 4 * 1024 * 1024) {
+            attachments.push({
+              id: `zc_img_${mid}_${attachments.length}`,
+              name: typeof p.filename === "string" ? p.filename : `image_${attachments.length + 1}.png`,
+              mimeType: typeof p.mime === "string" ? p.mime : "image/png",
+              size: url.length,
+              kind: "image",
+              dataUrl: url,
+            })
+          }
         }
       }
+
       if (textChunks.length === 0 && typeof msgObj.content === "string" && msgObj.content.trim()) {
         textChunks.push(msgObj.content.trim())
       }
       const content = textChunks.join("\n\n").trim()
       const thinking = thinkChunks.join("\n\n").trim()
-      if (!content && !thinking) continue
+      if (!content && !thinking && toolCalls.length === 0 && attachments.length === 0) continue
 
       if (roleRaw === "user" && !firstUserText && content && !isSystemPreambleText(content)) {
         firstUserText = content
       }
-      const createdAt = toIsoTimestamp(row.time_created, fallbackIso)
+
+      let usage: Record<string, unknown> | undefined
+      if (roleRaw === "assistant") {
+        const timeObj = msgObj.time && typeof msgObj.time === "object" ? (msgObj.time as Record<string, unknown>) : null
+        const durMs =
+          timeObj && typeof timeObj.completed === "number" && typeof timeObj.created === "number"
+            ? Math.max(0, timeObj.completed - timeObj.created)
+            : 0
+        if (stepInTok > 0 || stepOutTok > 0 || durMs > 0) {
+          usage = {
+            inputTokens: stepInTok,
+            cachedTokens: Math.min(stepInTok, stepCacheTok),
+            outputTokens: stepOutTok,
+            ...(stepCostUsd > 0 ? { costUsd: stepCostUsd } : {}),
+            ...(durMs > 0 ? { durationMs: durMs } : {}),
+          }
+        }
+      }
+
       messages.push({
         role: roleRaw,
         content,
         ...(thinking ? { thinking } : {}),
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
         ...(roleRaw === "assistant" && mModel ? { model: mModel } : {}),
+        ...(usage ? { usage } : {}),
         createdAt,
       })
+      for (const tr of toolResultMsgs) messages.push(tr)
     }
 
     if (messages.length === 0) return null
+
+    let plan: ImportedSessionPlan | undefined
+    try {
+      const todoRows = db
+        .prepare("SELECT content, status, time_updated FROM todo WHERE session_id = ? ORDER BY position ASC")
+        .all(sessionId)
+      if (todoRows.length > 0) {
+        const steps = todoRows
+          .slice(0, 60)
+          .map((t, idx) => ({
+            id: `zc_todo_${idx + 1}`,
+            title: String(t.content || "").slice(0, 240),
+            status: normalizePlanStepStatus(t.status),
+          }))
+          .filter((s) => s.title)
+        if (steps.length > 0) {
+          plan = {
+            title: "Список задач",
+            steps,
+            updatedAt: toIsoTimestamp(todoRows[todoRows.length - 1]?.time_updated, fallbackIso),
+          }
+        }
+      }
+    } catch {
+      // todo table optional
+    }
+
+    let childRows: Array<Record<string, unknown>> = []
+    try {
+      childRows = db
+        .prepare(
+          "SELECT id, title, time_created, time_updated FROM session WHERE parent_id = ? AND (time_deleted IS NULL OR time_deleted = 0) ORDER BY time_created ASC"
+        )
+        .all(sessionId)
+    } catch {
+      childRows = []
+    }
+
+    let subagents: ImportedSubagentRunPayload[] | undefined
+    if (fullMode && opts.includeChildren && childRows.length > 0) {
+      subagents = []
+      for (const cr of childRows.slice(0, 60)) {
+        const cid = String(cr.id || "")
+        if (!cid) continue
+        const childParsed = readOpenCodeStyleDbSession(dbPath, cid, {
+          defaultTitle: String(cr.title || "Subagent"),
+          runtime: opts.runtime,
+          full: true,
+          includeChildren: false,
+        })
+        if (!childParsed || childParsed.messages.length === 0) continue
+        const firstUser = childParsed.messages.find((m) => m.role === "user")
+        const lastAsst = [...childParsed.messages].reverse().find((m) => m.role === "assistant" && m.content)
+        subagents.push({
+          subagentId: cid,
+          agentName: String(cr.title || `sub_${cid.slice(0, 8)}`),
+          role: "Subagent",
+          model: childParsed.model || model || "auto",
+          toolPreset: "full",
+          status: "completed",
+          step: childParsed.messages.length,
+          maxSteps: Math.max(childParsed.messages.length, 30),
+          task: (firstUser?.content || childParsed.title || "Subagent task").slice(0, 1200),
+          summary: lastAsst?.content?.slice(0, 2000),
+          startedAt: childParsed.createdAt,
+          finishedAt: childParsed.updatedAt,
+          transcript: convertMessagesToSubagentTranscript(childParsed.messages),
+        })
+      }
+      if (subagents.length === 0) subagents = undefined
+    }
+
     const rawTitle = typeof sess.title === "string" ? sess.title.trim() : ""
     const effectiveTitle = rawTitle && !isGenericSessionTitle(rawTitle) ? rawTitle : ""
     const cwd =
@@ -1463,9 +3154,14 @@ function readZCodeDbSession(
           ? sess.path.trim()
           : ""
     return {
-      title: effectiveTitle || makeTitleFromText(firstUserText, rawTitle || "ZCode Session"),
+      title: effectiveTitle || makeTitleFromText(firstUserText, rawTitle || opts.defaultTitle),
       projectRootPath: cwd,
       model,
+      ...(opts.runtime ? { runtime: opts.runtime } : {}),
+      harnessSessionId: sessionId,
+      ...(plan ? { plan } : {}),
+      ...(subagents ? { subagents } : {}),
+      ...(childRows.length > 0 ? { subagentCount: childRows.length } : {}),
       createdAt: toIsoTimestamp(sess.time_created, fallbackIso),
       updatedAt: toIsoTimestamp(sess.time_updated, fallbackIso),
       messages,
@@ -1474,6 +3170,219 @@ function readZCodeDbSession(
     return null
   } finally {
     db.close()
+  }
+}
+
+function scanOpenCodeStyleDb(
+  dbPath: string,
+  sourceApp: "zcode" | "opencode",
+  hashTag: string,
+  defaultTitle: string,
+  runtime: string | undefined,
+  seenIds: Set<string>,
+  out: DiscoveredExternalSession[]
+): void {
+  const db = openReadOnlySqlite(dbPath)
+  if (!db) return
+  try {
+    const sessions = db
+      .prepare(
+        `SELECT s.*,
+                (SELECT count(*) FROM message m WHERE m.session_id = s.id) as msg_count,
+                (SELECT count(*) FROM session c WHERE c.parent_id = s.id AND (c.time_deleted IS NULL OR c.time_deleted = 0)) as child_count
+         FROM session s
+         WHERE (s.parent_id IS NULL OR s.parent_id = '')
+           AND (s.time_deleted IS NULL OR s.time_deleted = 0)
+         ORDER BY s.time_updated DESC
+         LIMIT 500`
+      )
+      .all()
+    const fallbackIso = new Date().toISOString()
+
+    for (const s of sessions) {
+      if (out.length >= 500) break
+      const sid = String(s.id || "")
+      if (!sid || seenIds.has(sid)) continue
+      const msgCount = Number(s.msg_count || 0)
+      if (msgCount <= 0) continue
+
+      let model = ""
+      try {
+        const mRows = db
+          .prepare("SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC LIMIT 6")
+          .all(sid)
+        for (const mr of mRows) {
+          const parsed = JSON.parse(String(mr.data || "{}")) as Record<string, unknown>
+          const candidate = extractZCodeModel(parsed)
+          if (candidate) {
+            model = candidate
+            break
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      let title = typeof s.title === "string" ? s.title.trim() : ""
+      if (!title || isGenericSessionTitle(title)) {
+        const origTitle = title
+        title = ""
+        try {
+          let firstPart: Array<Record<string, unknown>> = []
+          try {
+            firstPart = db
+              .prepare("SELECT data FROM part WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC LIMIT 12")
+              .all(sid)
+          } catch {
+            firstPart = db
+              .prepare("SELECT data FROM part WHERE session_id = ? ORDER BY time_created ASC LIMIT 12")
+              .all(sid)
+          }
+          for (const fp of firstPart) {
+            const pObj = JSON.parse(String(fp.data || "{}")) as Record<string, unknown>
+            if (
+              pObj.type === "text" &&
+              typeof pObj.text === "string" &&
+              pObj.text.trim() &&
+              !isSystemPreambleText(pObj.text)
+            ) {
+              title = makeTitleFromText(pObj.text, "")
+              if (title) break
+            }
+          }
+        } catch {
+          // ignore
+        }
+        if (!title) title = origTitle
+      }
+
+      const cwd =
+        typeof s.directory === "string" && s.directory.trim()
+          ? s.directory.trim()
+          : typeof s.path === "string"
+            ? s.path.trim()
+            : ""
+      const childCount = Number(s.child_count || 0)
+      seenIds.add(sid)
+      out.push({
+        externalKey: `${sourceApp}:${sid}`,
+        sourceApp,
+        sourceAppLabel: APP_LABELS[sourceApp],
+        title: title || defaultTitle,
+        projectName: cwd ? basename(cwd) : "",
+        projectRootPath: cwd,
+        model,
+        ...(runtime ? { runtime } : {}),
+        messageCount: msgCount,
+        ...(childCount > 0 ? { subagentCount: childCount } : {}),
+        createdAt: toIsoTimestamp(s.time_created, fallbackIso),
+        updatedAt: toIsoTimestamp(s.time_updated, fallbackIso),
+        filePath: `${dbPath}${hashTag}${sid}`,
+      })
+    }
+  } catch {
+    // ignore schema errors
+  } finally {
+    db.close()
+  }
+}
+
+function readOpenCodeJsonSession(
+  sessionJsonPath: string,
+  opts: { full?: boolean } = {}
+): ParsedSessionResult | null {
+  const rawSess = safeReadText(sessionJsonPath, 2 * 1024 * 1024)
+  if (!rawSess) return null
+  let sess: Record<string, unknown>
+  try {
+    sess = JSON.parse(rawSess) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const sid = String(sess.id || basename(sessionJsonPath, ".json"))
+  const storageRoot = resolve(dirname(sessionJsonPath), "../..")
+  const msgDir = join(storageRoot, "message", sid)
+  const messages: ImportedMessagePayload[] = []
+  let model = ""
+  let firstUserText = ""
+  const fallbackIso = new Date().toISOString()
+
+  if (existsSync(msgDir)) {
+    const msgFiles = readdirSync(msgDir).filter((f) => f.endsWith(".json"))
+    const msgObjs: Array<Record<string, unknown>> = []
+    for (const mf of msgFiles) {
+      const mRaw = safeReadText(join(msgDir, mf), 2 * 1024 * 1024)
+      if (!mRaw) continue
+      try {
+        msgObjs.push(JSON.parse(mRaw) as Record<string, unknown>)
+      } catch {
+        // skip
+      }
+    }
+    msgObjs.sort((a, b) => Number((a.time as Record<string, unknown>)?.created || 0) - Number((b.time as Record<string, unknown>)?.created || 0))
+    for (const msgObj of msgObjs) {
+      const role = msgObj.role === "assistant" ? "assistant" : msgObj.role === "user" ? "user" : null
+      if (!role) continue
+      const mModel = extractZCodeModel(msgObj)
+      if (mModel) model = mModel
+      const mid = String(msgObj.id || "")
+      const createdAt = toIsoTimestamp((msgObj.time as Record<string, unknown>)?.created, fallbackIso)
+      const partDir = join(storageRoot, "part", mid)
+      const textChunks: string[] = []
+      const thinkChunks: string[] = []
+      const toolCalls: ImportedToolCallPayload[] = []
+      const toolResults: ImportedMessagePayload[] = []
+      if (mid && existsSync(partDir)) {
+        const pFiles = readdirSync(partDir).filter((f) => f.endsWith(".json")).sort()
+        for (const pf of pFiles) {
+          const pRaw = safeReadText(join(partDir, pf), 4 * 1024 * 1024)
+          if (!pRaw) continue
+          try {
+            const p = JSON.parse(pRaw) as Record<string, unknown>
+            if (p.type === "text" && typeof p.text === "string" && p.text.trim()) textChunks.push(p.text.trim())
+            else if (p.type === "reasoning" && typeof p.text === "string" && p.text.trim()) thinkChunks.push(p.text.trim())
+            else if (p.type === "tool" && opts.full !== false) {
+              const tcId = String(p.callID || p.id || `oc_tc_${mid}_${toolCalls.length}`)
+              const tcName = String(p.tool || "tool")
+              const state = p.state && typeof p.state === "object" ? (p.state as Record<string, unknown>) : null
+              toolCalls.push({ id: tcId, name: tcName, arguments: JSON.stringify(state?.input ?? {}) })
+              const outStr = typeof state?.output === "string" ? state.output : typeof state?.error === "string" ? `[error] ${state.error}` : ""
+              if (outStr) {
+                toolResults.push({ role: "tool", content: truncateToolOutput(outStr, 48_000), toolCallId: tcId, toolName: tcName, createdAt })
+              }
+            }
+          } catch {
+            // skip
+          }
+        }
+      }
+      const content = textChunks.join("\n\n").trim()
+      const thinking = thinkChunks.join("\n\n").trim()
+      if (!content && !thinking && toolCalls.length === 0) continue
+      if (role === "user" && !firstUserText && content) firstUserText = content
+      messages.push({
+        role,
+        content,
+        ...(thinking ? { thinking } : {}),
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(role === "assistant" && mModel ? { model: mModel } : {}),
+        createdAt,
+      })
+      for (const tr of toolResults) messages.push(tr)
+    }
+  }
+  if (messages.length === 0) return null
+  const cwd = typeof sess.directory === "string" ? sess.directory.trim() : ""
+  const rawTitle = typeof sess.title === "string" ? sess.title.trim() : ""
+  return {
+    title: rawTitle && !isGenericSessionTitle(rawTitle) ? rawTitle : makeTitleFromText(firstUserText, "OpenCode Session"),
+    projectRootPath: cwd,
+    model,
+    runtime: "opencode",
+    harnessSessionId: sid,
+    createdAt: toIsoTimestamp((sess.time as Record<string, unknown>)?.created, fallbackIso),
+    updatedAt: toIsoTimestamp((sess.time as Record<string, unknown>)?.updated, fallbackIso),
+    messages,
   }
 }
 
@@ -1486,105 +3395,13 @@ function scanZCode(): DiscoveredExternalSession[] {
 
   // 1. Primary ZCode SQLite database (~/.zcode/cli/db/db.sqlite)
   const dbPath = join(root, "cli", "db", "db.sqlite")
-  const db = openReadOnlySqlite(dbPath)
-  if (db) {
-    try {
-      const sessions = db
-        .prepare(
-          `SELECT s.id, s.title, s.directory, s.path, s.time_created, s.time_updated,
-                  (SELECT count(*) FROM message m WHERE m.session_id = s.id) as msg_count
-           FROM session s
-           WHERE s.parent_id IS NULL
-             AND (s.time_deleted IS NULL OR s.time_deleted = 0)
-           ORDER BY s.time_updated DESC
-           LIMIT 120`
-        )
-        .all()
-      const fallbackIso = new Date().toISOString()
-
-      for (const s of sessions) {
-        const sid = String(s.id || "")
-        if (!sid || seenIds.has(sid)) continue
-        const msgCount = Number(s.msg_count || 0)
-        if (msgCount <= 0) continue
-
-        // Extract latest model from session's assistant/user message metadata
-        let model = ""
-        try {
-          const mRows = db
-            .prepare("SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC LIMIT 6")
-            .all(sid)
-          for (const mr of mRows) {
-            const parsed = JSON.parse(String(mr.data || "{}")) as Record<string, unknown>
-            const candidate = extractZCodeModel(parsed)
-            if (candidate) {
-              model = candidate
-              break
-            }
-          }
-        } catch {
-          // ignore
-        }
-
-        let title = typeof s.title === "string" ? s.title.trim() : ""
-        if (!title || isGenericSessionTitle(title)) {
-          const origTitle = title
-          title = ""
-          try {
-            const firstPart = db
-              .prepare("SELECT data FROM part WHERE session_id = ? ORDER BY COALESCE(sequence, 0) ASC, time_created ASC LIMIT 12")
-              .all(sid)
-            for (const fp of firstPart) {
-              const pObj = JSON.parse(String(fp.data || "{}")) as Record<string, unknown>
-              if (
-                pObj.type === "text" &&
-                typeof pObj.text === "string" &&
-                pObj.text.trim() &&
-                !isSystemPreambleText(pObj.text)
-              ) {
-                title = makeTitleFromText(pObj.text, "")
-                if (title) break
-              }
-            }
-          } catch {
-            // ignore
-          }
-          if (!title) title = origTitle
-        }
-
-        const cwd =
-          typeof s.directory === "string" && s.directory.trim()
-            ? s.directory.trim()
-            : typeof s.path === "string"
-              ? s.path.trim()
-              : ""
-        seenIds.add(sid)
-        out.push({
-          externalKey: `zcode:${sid}`,
-          sourceApp: "zcode",
-          sourceAppLabel: APP_LABELS.zcode,
-          title: title || "ZCode Session",
-          projectName: cwd ? basename(cwd) : "",
-          projectRootPath: cwd,
-          model,
-          messageCount: msgCount,
-          createdAt: toIsoTimestamp(s.time_created, fallbackIso),
-          updatedAt: toIsoTimestamp(s.time_updated, fallbackIso),
-          filePath: `${dbPath}#zcode_db:${sid}`,
-        })
-      }
-    } catch {
-      // ignore schema errors
-    } finally {
-      db.close()
-    }
-  }
+  scanOpenCodeStyleDb(dbPath, "zcode", "#zcode_db:", "ZCode Session", undefined, seenIds, out)
 
   // 2. Fallback: standalone JSON session files in ~/.zcode/sessions (if any)
   const sessionsDir = join(root, "sessions")
-  if (existsSync(sessionsDir) && out.length < 120) {
+  if (existsSync(sessionsDir) && out.length < 500) {
     const walk = (dir: string, depth: number) => {
-      if (depth > 3 || out.length >= 120) return
+      if (depth > 3 || out.length >= 500) return
       let entries
       try {
         entries = readdirSync(dir, { withFileTypes: true })
@@ -1649,6 +3466,59 @@ function scanZCode(): DiscoveredExternalSession[] {
   return out
 }
 
+function scanOpenCode(): DiscoveredExternalSession[] {
+  const home = os.homedir()
+  const out: DiscoveredExternalSession[] = []
+  const seenIds = new Set<string>()
+  const dbCandidates = [
+    join(home, ".local", "share", "opencode", "opencode.db"),
+    join(home, ".opencode", "opencode.db"),
+    join(home, "Library", "Application Support", "opencode", "opencode.db"),
+    ...(process.env.XDG_DATA_HOME ? [join(process.env.XDG_DATA_HOME, "opencode", "opencode.db")] : []),
+  ]
+  for (const dbPath of dbCandidates) {
+    if (existsSync(dbPath)) {
+      scanOpenCodeStyleDb(dbPath, "opencode", "#opencode_db:", "OpenCode Session", "opencode", seenIds, out)
+    }
+  }
+  const storageSessDir = join(home, ".local", "share", "opencode", "storage", "session")
+  if (existsSync(storageSessDir) && out.length < 500) {
+    try {
+      for (const projDir of readdirSync(storageSessDir, { withFileTypes: true })) {
+        if (!projDir.isDirectory()) continue
+        const pPath = join(storageSessDir, projDir.name)
+        for (const f of readdirSync(pPath, { withFileTypes: true })) {
+          if (!f.isFile() || !f.name.endsWith(".json")) continue
+          const full = join(pPath, f.name)
+          const parsed = readOpenCodeJsonSession(full, { full: false })
+          if (!parsed) continue
+          const sid = parsed.harnessSessionId || basename(f.name, ".json")
+          if (seenIds.has(sid)) continue
+          seenIds.add(sid)
+          out.push({
+            externalKey: `opencode:${sid}`,
+            sourceApp: "opencode",
+            sourceAppLabel: APP_LABELS.opencode,
+            title: parsed.title,
+            projectName: parsed.projectRootPath ? basename(parsed.projectRootPath) : "",
+            projectRootPath: parsed.projectRootPath,
+            model: parsed.model,
+            runtime: "opencode",
+            messageCount: parsed.messages.length,
+            createdAt: parsed.createdAt,
+            updatedAt: parsed.updatedAt,
+            filePath: full,
+          })
+          if (out.length >= 500) return out
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return out
+}
+
 // ============================================================================
 // Public Scan & Full Read API
 // ============================================================================
@@ -1665,6 +3535,7 @@ export function scanAllInstalledAiApps(): {
     { id: "gemini_cli", sessions: scanGeminiCli() },
     { id: "copilot_vscode", sessions: scanCopilotVsCode() },
     { id: "zcode", sessions: scanZCode() },
+    { id: "opencode", sessions: scanOpenCode() },
   ]
 
   const allProjects = new Set<string>()
@@ -1689,29 +3560,16 @@ export function scanAllInstalledAiApps(): {
       return b.messageCount - a.messageCount
     })
 
-    // Universal deduplication: drop duplicate externalKey entries and near-simultaneous identical retries (within 30 min)
+    // Deduplicate only identical externalKey or identical source filePath; preserve distinct
+    // sessions within the same sourceApp even if they share a short title within 30 minutes.
     const seenKeys = new Set<string>()
-    const seenNearDups = new Map<string, number>()
+    const seenFilePaths = new Set<string>()
     const deduped: DiscoveredExternalSession[] = []
     for (const s of normalized) {
       if (seenKeys.has(s.externalKey)) continue
+      if (s.filePath && seenFilePaths.has(s.filePath)) continue
       seenKeys.add(s.externalKey)
-      const normTitle = s.title.toLowerCase().replace(/\s+/g, " ").trim()
-      const normProj = (s.projectRootPath || "").trim().toLowerCase()
-      const dupGroupKey = `${normTitle}\0${normProj}\0${s.messageCount}`
-      const curMs = Date.parse(s.updatedAt)
-      const prevMs = seenNearDups.get(dupGroupKey)
-      if (
-        prevMs !== undefined &&
-        Number.isFinite(prevMs) &&
-        Number.isFinite(curMs) &&
-        Math.abs(prevMs - curMs) <= 30 * 60 * 1000
-      ) {
-        continue
-      }
-      if (Number.isFinite(curMs)) {
-        seenNearDups.set(dupGroupKey, curMs)
-      }
+      if (s.filePath) seenFilePaths.add(s.filePath)
       deduped.push(s)
     }
 
@@ -1746,39 +3604,52 @@ export function readExternalSessionsForImport(
     filePath: string
     projectRootPath?: string
     sourceWorkspaceDir?: string
+    full?: boolean
   }>,
   userDataDir?: string
 ): ExternalSessionImportItem[] {
   const hasAntigravity = targets.some((t) => t.sourceApp === "antigravity")
+  const hasCodex = targets.some((t) => t.sourceApp === "codex")
   const agSummaryMap = hasAntigravity ? loadAntigravitySummaryMap() : null
+  const codexIndex = hasCodex ? loadCodexStateIndex() : null
   const out: ExternalSessionImportItem[] = []
   for (const t of targets) {
     if (!t.filePath) continue
-    let parsed: {
-      title: string
-      projectRootPath: string
-      model: string
-      createdAt: string
-      updatedAt: string
-      messages: ImportedMessagePayload[]
-    } | null = null
+    const fullMode = t.full !== false
+    let parsed: ParsedSessionResult | null = null
 
     if (t.filePath.includes("#zcode_db:")) {
       const [dbPath, sid] = t.filePath.split("#zcode_db:")
       if (dbPath && sid && existsSync(dbPath)) {
-        parsed = readZCodeDbSession(dbPath, sid)
+        parsed = readOpenCodeStyleDbSession(dbPath, sid, {
+          defaultTitle: "ZCode Session",
+          full: fullMode,
+          includeChildren: true,
+        })
+      }
+    } else if (t.filePath.includes("#opencode_db:")) {
+      const [dbPath, sid] = t.filePath.split("#opencode_db:")
+      if (dbPath && sid && existsSync(dbPath)) {
+        parsed = readOpenCodeStyleDbSession(dbPath, sid, {
+          defaultTitle: "OpenCode Session",
+          runtime: "opencode",
+          full: fullMode,
+          includeChildren: true,
+        })
       }
     } else if (t.filePath.includes("#copilot_db:")) {
       const [dbPath, sid] = t.filePath.split("#copilot_db:")
       if (dbPath && sid && existsSync(dbPath)) {
-        parsed = readCopilotDbSession(dbPath, sid)
+        parsed = readCopilotDbSession(dbPath, sid, { full: fullMode })
       }
     } else {
       if (!existsSync(t.filePath)) continue
-      if (t.sourceApp === "claude_code") parsed = parseClaudeCodeFile(t.filePath)
-      else if (t.sourceApp === "codex") parsed = parseCodexFile(t.filePath)
-      else if (t.sourceApp === "antigravity") {
-        parsed = parseAntigravityFile(t.filePath)
+      if (t.sourceApp === "claude_code") {
+        parsed = parseClaudeCodeFile(t.filePath, { full: fullMode })
+      } else if (t.sourceApp === "codex") {
+        parsed = parseCodexFile(t.filePath, { full: fullMode, codexIndex })
+      } else if (t.sourceApp === "antigravity") {
+        parsed = parseAntigravityFile(t.filePath, { full: fullMode, summaryMap: agSummaryMap })
         if (parsed && agSummaryMap) {
           const convId = t.externalKey.replace(/^antigravity:/, "")
           const summary = agSummaryMap.get(convId)
@@ -1787,12 +3658,14 @@ export function readExternalSessionsForImport(
             parsed.projectRootPath = summary.workspacePath
           }
         }
-      }
-      else if (t.sourceApp === "gemini_cli") parsed = parseGeminiCliFile(t.filePath)
-      else if (t.sourceApp === "copilot_vscode") {
+      } else if (t.sourceApp === "gemini_cli") {
+        parsed = parseGeminiCliFile(t.filePath, { full: fullMode })
+      } else if (t.sourceApp === "copilot_vscode") {
         parsed = t.filePath.endsWith("events.jsonl")
-          ? parseCopilotEventsFile(t.filePath)
-          : parseCopilotChatFile(t.filePath, t.projectRootPath || "")
+          ? parseCopilotEventsFile(t.filePath, { full: fullMode })
+          : parseCopilotChatFile(t.filePath, t.projectRootPath || "", { full: fullMode })
+      } else if (t.sourceApp === "opencode") {
+        parsed = readOpenCodeJsonSession(t.filePath, { full: fullMode })
       } else if (t.sourceApp === "zcode") {
         const raw = safeReadText(t.filePath)
         if (raw) {
@@ -1841,7 +3714,18 @@ export function readExternalSessionsForImport(
       projectRootPath: realProjectRoot || undefined,
       ...(migrated.migratedAppDataDir ? { migratedAppDataDir: migrated.migratedAppDataDir } : {}),
       ...(migrated.importedFiles ? { importedFiles: migrated.importedFiles } : {}),
+      ...(parsed.importedTempFiles ? { importedTempFiles: parsed.importedTempFiles } : {}),
       model: parsed.model || undefined,
+      ...(parsed.runtime ? { runtime: parsed.runtime } : {}),
+      ...(parsed.harnessSessionId ? { harnessSessionId: parsed.harnessSessionId } : {}),
+      ...(parsed.systemPrompt ? { systemPrompt: parsed.systemPrompt } : {}),
+      ...(parsed.gitRepoUrl ? { gitRepoUrl: parsed.gitRepoUrl } : {}),
+      ...(parsed.gitBranch ? { gitBranch: parsed.gitBranch } : {}),
+      ...(parsed.reasoningEffort ? { reasoningEffort: parsed.reasoningEffort } : {}),
+      ...(parsed.permissionMode ? { permissionMode: parsed.permissionMode } : {}),
+      ...(parsed.plan ? { plan: parsed.plan } : {}),
+      ...(parsed.subagents ? { subagents: parsed.subagents } : {}),
+      ...(parsed.subagentMessages ? { subagentMessages: parsed.subagentMessages } : {}),
       createdAt: parsed.createdAt,
       updatedAt: parsed.updatedAt,
       messages: parsed.messages,

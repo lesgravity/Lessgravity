@@ -186,7 +186,10 @@ export function SessionResourcesModal({
   const hasPaidCost = costUsd > 0
   const pureSubscription = !hasPaidCost && Boolean(usage?.cost.subscription)
   const mixedSubscription = hasPaidCost && Boolean(usage?.cost.mixedSubscription)
-  const cacheShare = tokens.input > 0 ? Math.round((tokens.cached / tokens.input) * 100) : 0
+  const cacheShare =
+    tokens.input > 0
+      ? Math.min(100, Math.round((tokens.cached / Math.max(tokens.input, tokens.cached)) * 100))
+      : 0
   const providerLabel = usage?.lastStep?.provider || usage?.providers[0]?.provider || "—"
   const maxToolCount = Math.max(1, ...(usage?.toolCalls.byTool.map((t) => t.count) || [1]))
 

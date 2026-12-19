@@ -256,6 +256,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         filePath: string
         projectRootPath?: string
         sourceWorkspaceDir?: string
+        full?: boolean
       }>
     ) => readExternalSessionsForImport(targets, userData)
   )

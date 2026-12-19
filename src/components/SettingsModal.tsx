@@ -235,8 +235,9 @@ export function SettingsModal({
   const visibleCoreSections = useMemo(
     () =>
       CORE_SECTIONS.filter((s) => {
-        if (s.id === "app" || s.id === "interface" || s.id === "agent") return true
-        if (s.id === "import") return isElectron
+        if (s.id === "app" || s.id === "interface" || s.id === "agent" || s.id === "import") {
+          return true
+        }
         if (s.id === "updates") return canManageUpdates
         // "sandbox", "gateway" are server-wide admin configurations
         return isAdmin
@@ -2039,16 +2040,18 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {/* 4. IMPORT FROM PC (Desktop App only) */}
-                {section === "import" && isElectron && (
+                {/* 4. IMPORT (Desktop PC scan & Web .lg-session.json bundle import) */}
+                {section === "import" && (
                   <div className="space-y-4">
-                    <div className="rounded-2xl border border-violet-500/25 bg-[#11131d] p-5 space-y-3">
+                    <div className="rounded-2xl border border-white/[0.1] bg-[#0d0e14] p-5 space-y-3">
                       <div className="flex items-center gap-2.5">
-                        <Download className="w-5 h-5 text-violet-400" />
+                        <Download className="w-5 h-5 text-zinc-200" />
                         <div>
-                          <div className="text-sm font-semibold text-white">Импорт сессий и проектов с ПК</div>
+                          <div className="text-sm font-semibold text-white">
+                            {isElectron ? "Импорт сессий и проектов с ПК" : "Импорт сессий (.lg-session.json)"}
+                          </div>
                           <div className="text-[11px] text-zinc-400">
-                            Claude Code · Codex · Antigravity · Gemini CLI · Copilot · ZCode
+                            Claude Code · Codex · Antigravity · Gemini CLI · Copilot · ZCode · OpenCode · .lg-session.json
                           </div>
                         </div>
                       </div>
@@ -2058,7 +2061,7 @@ export function SettingsModal({
                           onClose()
                           onOpenSessionImport()
                         }}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black cursor-pointer transition"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                         <span>Открыть импорт</span>

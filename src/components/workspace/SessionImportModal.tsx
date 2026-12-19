@@ -1,20 +1,28 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
+  Bot,
   Check,
   CheckSquare,
   Download,
+  FileJson,
+  FileText,
   Folder,
+  ListChecks,
   Loader2,
   MessageSquare,
   RefreshCw,
   Search,
-  Sparkles,
   Square,
+  Upload,
   X,
 } from "lucide-react"
 import type { EngineApiClient } from "../../api"
 import { toast } from "../../toast"
-import type { DiscoveredAiAppSummary, DiscoveredExternalSession } from "../../types"
+import type {
+  DiscoveredAiAppSummary,
+  DiscoveredExternalSession,
+  ExternalSessionImportItem,
+} from "../../types"
 
 interface SessionImportModalProps {
   open: boolean
@@ -23,22 +31,109 @@ interface SessionImportModalProps {
   onImported: () => void
 }
 
+interface LoadedBundleEntry {
+  id: string
+  fileName: string
+  item: ExternalSessionImportItem
+}
+
+const MAX_CHUNK_BYTES = 5.5 * 1024 * 1024
+const encoder = new TextEncoder()
+
+function jsonByteLength(val: unknown): number {
+  return encoder.encode(JSON.stringify(val)).length
+}
+
+function takeFittingSlice<T>(items: T[], remainingBudgetBytes: number): { taken: T[]; rest: T[] } {
+  if (items.length === 0) return { taken: [], rest: [] }
+  const taken: T[] = []
+  let used = 2 // "[]"
+  for (let i = 0; i < items.length; i++) {
+    const itemBytes = jsonByteLength(items[i]) + (taken.length > 0 ? 1 : 0)
+    if (taken.length > 0 && used + itemBytes > remainingBudgetBytes) {
+      return { taken, rest: items.slice(i) }
+    }
+    taken.push(items[i])
+    used += itemBytes
+    if (used >= remainingBudgetBytes) {
+      return { taken, rest: items.slice(i + 1) }
+    }
+  }
+  return { taken, rest: [] }
+}
+
+function parseBundleJsonPayload(rawText: string, fileName: string): ExternalSessionImportItem[] {
+  const parsed = JSON.parse(rawText) as unknown
+  const results: ExternalSessionImportItem[] = []
+  const normalizeItem = (cand: unknown, idx: number): ExternalSessionImportItem | null => {
+    if (!cand || typeof cand !== "object") return null
+    const obj = cand as Record<string, unknown>
+    if (!Array.isArray(obj.messages) || obj.messages.length === 0) return null
+    const title =
+      typeof obj.title === "string" && obj.title.trim()
+        ? obj.title.trim()
+        : fileName.replace(/\.(?:lg-session\.)?json$/i, "") || `Session ${idx + 1}`
+    return {
+      ...(obj as unknown as ExternalSessionImportItem),
+      externalKey:
+        typeof obj.externalKey === "string" && obj.externalKey.trim()
+          ? obj.externalKey.trim()
+          : `bundle:${fileName}:${idx}:${Date.now()}`,
+      sourceApp:
+        typeof obj.sourceApp === "string" && obj.sourceApp.trim()
+          ? obj.sourceApp.trim()
+          : "Lessgravity Bundle",
+      title,
+      messages: obj.messages as ExternalSessionImportItem["messages"],
+    }
+  }
+
+  if (Array.isArray(parsed)) {
+    parsed.forEach((x, i) => {
+      const norm = normalizeItem(x, i)
+      if (norm) results.push(norm)
+    })
+  } else if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>
+    if (obj.item) {
+      const norm = normalizeItem(obj.item, 0)
+      if (norm) results.push(norm)
+    } else if (Array.isArray(obj.items)) {
+      obj.items.forEach((x, i) => {
+        const norm = normalizeItem(x, i)
+        if (norm) results.push(norm)
+      })
+    } else {
+      const norm = normalizeItem(obj, 0)
+      if (norm) results.push(norm)
+    }
+  }
+  return results
+}
+
 export function SessionImportModal({ open, client, onClose, onImported }: SessionImportModalProps) {
   const [scanning, setScanning] = useState(false)
   const [importing, setImporting] = useState(false)
   const [apps, setApps] = useState<DiscoveredAiAppSummary[]>([])
   const [importedKeys, setImportedKeys] = useState<Set<string>>(new Set())
   const [hideImported, setHideImported] = useState(true)
+  const [overwriteExisting, setOverwriteExisting] = useState(true)
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
+  const [loadedBundles, setLoadedBundles] = useState<LoadedBundleEntry[]>([])
+  const [selectedBundleIds, setSelectedBundleIds] = useState<Set<string>>(new Set())
   const [activeAppFilter, setActiveAppFilter] = useState<string>("all")
   const [search, setSearch] = useState("")
+  const [progressText, setProgressText] = useState("")
   const [lastResult, setLastResult] = useState<{
     importedSessions: number
+    updatedSessions: number
     skippedDuplicates: number
     createdProjects: number
     importedMessages: number
+    importedSubagents: number
   } | null>(null)
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const isElectron = Boolean(window.lessgravityDesktop?.importerScanAiApps)
 
   async function scanPc() {
@@ -121,6 +216,8 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
   const allVisibleSelected =
     flatSessions.length > 0 && flatSessions.every((s) => selectedKeys.has(s.externalKey))
 
+  const totalSelectedCount = selectedKeys.size + selectedBundleIds.size
+
   function toggleOne(key: string) {
     setSelectedKeys((prev) => {
       const next = new Set(prev)
@@ -142,61 +239,302 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
     })
   }
 
-  async function handleImport() {
-    if (!window.lessgravityDesktop?.importerReadSessions) return
-    const allDiscovered = apps.flatMap((a) => a.sessions)
-    const chosen = allDiscovered.filter((s) => selectedKeys.has(s.externalKey))
-    if (chosen.length === 0) {
-      toast.info("Выберите хотя бы одну сессию для импорта")
+  async function handleBundleFilesPicked(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return
+    const added: LoadedBundleEntry[] = []
+    for (const file of Array.from(fileList)) {
+      try {
+        const text = await file.text()
+        const parsedItems = parseBundleJsonPayload(text, file.name)
+        for (let i = 0; i < parsedItems.length; i++) {
+          added.push({
+            id: `${file.name}_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+            fileName: file.name,
+            item: parsedItems[i],
+          })
+        }
+      } catch (err) {
+        toast.error(err, `Ошибка чтения ${file.name}`)
+      }
+    }
+    if (added.length === 0) {
+      toast.info("В выбранном файле не найдены сессии для импорта")
       return
     }
+    setLoadedBundles((prev) => [...prev, ...added])
+    setSelectedBundleIds((prev) => {
+      const next = new Set(prev)
+      for (const b of added) next.add(b.id)
+      return next
+    })
+    toast.success(`Загружено файлов сессий: ${added.length}`)
+  }
+
+  async function uploadSessionChunked(
+    item: ExternalSessionImportItem,
+    labelPrefix: string
+  ): Promise<{
+    importedSessions: number
+    updatedSessions: number
+    skippedDuplicates: number
+    createdProjects: number
+    importedMessages: number
+    importedSubagents: number
+  }> {
+    const baseItem: ExternalSessionImportItem = {
+      externalKey: item.externalKey,
+      sourceApp: item.sourceApp,
+      title: item.title,
+      ...(item.projectName ? { projectName: item.projectName } : {}),
+      ...(item.projectRootPath ? { projectRootPath: item.projectRootPath } : {}),
+      ...(item.migratedAppDataDir ? { migratedAppDataDir: item.migratedAppDataDir } : {}),
+      ...(item.model ? { model: item.model } : {}),
+      ...(item.runtime ? { runtime: item.runtime } : {}),
+      ...(item.harnessSessionId ? { harnessSessionId: item.harnessSessionId } : {}),
+      ...(item.systemPrompt ? { systemPrompt: item.systemPrompt } : {}),
+      ...(item.gitRepoUrl ? { gitRepoUrl: item.gitRepoUrl } : {}),
+      ...(item.gitBranch ? { gitBranch: item.gitBranch } : {}),
+      ...(item.reasoningEffort ? { reasoningEffort: item.reasoningEffort } : {}),
+      ...(item.permissionMode ? { permissionMode: item.permissionMode } : {}),
+      ...(item.plan ? { plan: item.plan } : {}),
+      ...(item.customSubagents ? { customSubagents: item.customSubagents } : {}),
+      ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+      ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+      messages: [],
+    }
+
+    const baseBytes = jsonByteLength(baseItem)
+    const msgBudget = Math.max(512 * 1024, MAX_CHUNK_BYTES - baseBytes - 4096)
+    const firstMsgSlice = takeFittingSlice(item.messages || [], msgBudget)
+
+    let remMessages = firstMsgSlice.rest
+    let remSubagents = item.subagents || []
+    let remSubMessages = item.subagentMessages || []
+    let remFiles = item.importedFiles || []
+    let remTempFiles = item.importedTempFiles || []
+
+    const headItem: ExternalSessionImportItem = {
+      ...baseItem,
+      ...(overwriteExisting && (remSubagents.length > 0 || remSubMessages.length > 0)
+        ? { subagents: [], subagentMessages: [] }
+        : {}),
+      messages: firstMsgSlice.taken,
+    }
+
+    // Pack small secondary arrays into the initial request if room remains
+    let curUsed = jsonByteLength(headItem)
+    if (remMessages.length === 0) {
+      if (remSubMessages.length > 0) {
+        const s = takeFittingSlice(remSubMessages, Math.max(0, MAX_CHUNK_BYTES - curUsed - 1024))
+        if (s.taken.length > 0) {
+          headItem.subagentMessages = s.taken
+          remSubMessages = s.rest
+          curUsed = jsonByteLength(headItem)
+        }
+      }
+      if (remSubagents.length > 0 && curUsed < MAX_CHUNK_BYTES - 16_384) {
+        const s = takeFittingSlice(remSubagents, MAX_CHUNK_BYTES - curUsed - 1024)
+        if (s.taken.length > 0) {
+          headItem.subagents = s.taken
+          remSubagents = s.rest
+          curUsed = jsonByteLength(headItem)
+        }
+      }
+      if (remFiles.length > 0 && curUsed < MAX_CHUNK_BYTES - 16_384) {
+        const s = takeFittingSlice(remFiles, MAX_CHUNK_BYTES - curUsed - 1024)
+        if (s.taken.length > 0) {
+          headItem.importedFiles = s.taken
+          remFiles = s.rest
+          curUsed = jsonByteLength(headItem)
+        }
+      }
+      if (remTempFiles.length > 0 && curUsed < MAX_CHUNK_BYTES - 16_384) {
+        const s = takeFittingSlice(remTempFiles, MAX_CHUNK_BYTES - curUsed - 1024)
+        if (s.taken.length > 0) {
+          headItem.importedTempFiles = s.taken
+          remTempFiles = s.rest
+        }
+      }
+    }
+
+    setProgressText(`${labelPrefix} (создание...)`)
+    const initRes = await client.post<{
+      importedSessions: number
+      updatedSessions?: number
+      skippedDuplicates: number
+      createdProjects: number
+      importedMessages: number
+      importedSubagents?: number
+      sessionIds?: string[]
+    }>("/api/import/sessions", {
+      items: [headItem],
+      overwriteExisting,
+    })
+
+    let totalMsgs = initRes.importedMessages || 0
+    let totalSubs = initRes.importedSubagents || 0
+    const sessionId = initRes.sessionIds?.[0]
+    if (!sessionId || (initRes.skippedDuplicates > 0 && !overwriteExisting)) {
+      return {
+        importedSessions: initRes.importedSessions || 0,
+        updatedSessions: initRes.updatedSessions || 0,
+        skippedDuplicates: initRes.skippedDuplicates || 0,
+        createdProjects: initRes.createdProjects || 0,
+        importedMessages: totalMsgs,
+        importedSubagents: totalSubs,
+      }
+    }
+
+    let partIdx = 2
+    while (
+      remMessages.length > 0 ||
+      remSubagents.length > 0 ||
+      remSubMessages.length > 0 ||
+      remFiles.length > 0 ||
+      remTempFiles.length > 0
+    ) {
+      let budget = MAX_CHUNK_BYTES - 1024
+      const body: Record<string, unknown> = {}
+
+      if (remMessages.length > 0) {
+        const s = takeFittingSlice(remMessages, budget)
+        body.messages = s.taken
+        remMessages = s.rest
+        budget -= jsonByteLength(s.taken)
+      }
+      if (remSubagents.length > 0 && budget > 32_768) {
+        const s = takeFittingSlice(remSubagents, budget)
+        if (s.taken.length > 0) {
+          body.subagents = s.taken
+          remSubagents = s.rest
+          budget -= jsonByteLength(s.taken)
+        }
+      }
+      if (remSubMessages.length > 0 && budget > 32_768) {
+        const s = takeFittingSlice(remSubMessages, budget)
+        if (s.taken.length > 0) {
+          body.subagentMessages = s.taken
+          remSubMessages = s.rest
+          budget -= jsonByteLength(s.taken)
+        }
+      }
+      if (remFiles.length > 0 && budget > 32_768) {
+        const s = takeFittingSlice(remFiles, budget)
+        if (s.taken.length > 0) {
+          body.importedFiles = s.taken
+          remFiles = s.rest
+          budget -= jsonByteLength(s.taken)
+        }
+      }
+      if (remTempFiles.length > 0 && budget > 32_768) {
+        const s = takeFittingSlice(remTempFiles, budget)
+        if (s.taken.length > 0) {
+          body.importedTempFiles = s.taken
+          remTempFiles = s.rest
+        }
+      }
+
+      if (Object.keys(body).length === 0) break
+      setProgressText(`${labelPrefix} (часть ${partIdx++})`)
+      const appRes = await client.post<{
+        appendedMessages: number
+        appendedSubagents: number
+      }>(`/api/import/sessions/${encodeURIComponent(sessionId)}/append`, body)
+      totalMsgs += appRes.appendedMessages || 0
+      totalSubs += appRes.appendedSubagents || 0
+    }
+
+    return {
+      importedSessions: initRes.importedSessions || 0,
+      updatedSessions: initRes.updatedSessions || 0,
+      skippedDuplicates: initRes.skippedDuplicates || 0,
+      createdProjects: initRes.createdProjects || 0,
+      importedMessages: totalMsgs,
+      importedSubagents: totalSubs,
+    }
+  }
+
+  async function handleImport() {
+    const allDiscovered = apps.flatMap((a) => a.sessions)
+    const chosenPc = isElectron ? allDiscovered.filter((s) => selectedKeys.has(s.externalKey)) : []
+    const chosenBundles = loadedBundles.filter((b) => selectedBundleIds.has(b.id))
+    const totalCount = chosenPc.length + chosenBundles.length
+    if (totalCount === 0) {
+      toast.info("Выберите хотя бы одну сессию или файл для импорта")
+      return
+    }
+
     setImporting(true)
-    const tid = toast.loading(`Импорт ${chosen.length} сессий...`)
+    setLastResult(null)
+    const tid = toast.loading(`Импорт ${totalCount} сессий...`)
     try {
-      // Process in batches of 25 so huge transcripts never exceed payload size
       let importedSessions = 0
+      let updatedSessions = 0
       let skippedDuplicates = 0
       let createdProjects = 0
       let importedMessages = 0
+      let importedSubagents = 0
+      let curIdx = 0
 
-      for (let i = 0; i < chosen.length; i += 25) {
-        const slice = chosen.slice(i, i + 25)
-        const payloads = await window.lessgravityDesktop.importerReadSessions(
-          slice.map((s) => ({
+      // Read & stream 1 PC session at a time to eliminate memory spikes and 413 Body Too Large errors
+      for (const s of chosenPc) {
+        curIdx++
+        if (!window.lessgravityDesktop?.importerReadSessions) continue
+        setProgressText(`Чтение ${curIdx}/${totalCount}: ${s.title}`)
+        const payloads = await window.lessgravityDesktop.importerReadSessions([
+          {
             externalKey: s.externalKey,
             sourceApp: s.sourceApp,
             filePath: s.filePath,
             projectRootPath: s.projectRootPath,
+            full: true,
             ...(s.sourceWorkspaceDir ? { sourceWorkspaceDir: s.sourceWorkspaceDir } : {}),
-          }))
-        )
-        if (payloads.length === 0) continue
-        const res = await client.post<{
-          importedSessions: number
-          skippedDuplicates: number
-          createdProjects: number
-          importedMessages: number
-        }>("/api/import/sessions", { items: payloads })
-        importedSessions += res.importedSessions
-        skippedDuplicates += res.skippedDuplicates
-        createdProjects += res.createdProjects
-        importedMessages += res.importedMessages
+          },
+        ])
+        for (const item of payloads) {
+          const r = await uploadSessionChunked(item, `Сессия ${curIdx}/${totalCount}: ${item.title.slice(0, 32)}`)
+          importedSessions += r.importedSessions
+          updatedSessions += r.updatedSessions
+          skippedDuplicates += r.skippedDuplicates
+          createdProjects += r.createdProjects
+          importedMessages += r.importedMessages
+          importedSubagents += r.importedSubagents
+        }
       }
 
-      const summary = { importedSessions, skippedDuplicates, createdProjects, importedMessages }
+      for (const b of chosenBundles) {
+        curIdx++
+        const r = await uploadSessionChunked(b.item, `Файл ${curIdx}/${totalCount}: ${b.item.title.slice(0, 32)}`)
+        importedSessions += r.importedSessions
+        updatedSessions += r.updatedSessions
+        skippedDuplicates += r.skippedDuplicates
+        createdProjects += r.createdProjects
+        importedMessages += r.importedMessages
+        importedSubagents += r.importedSubagents
+      }
+
+      const summary = {
+        importedSessions,
+        updatedSessions,
+        skippedDuplicates,
+        createdProjects,
+        importedMessages,
+        importedSubagents,
+      }
       setLastResult(summary)
+      setProgressText("")
       toast.success(
-        `Импортировано сессий: ${importedSessions}, проектов: ${createdProjects}`,
+        `Новых: ${importedSessions}, обновлено: ${updatedSessions}, проектов: ${createdProjects}`,
         {
           id: tid,
-          description:
-            skippedDuplicates > 0
-              ? `Пропущено дубликатов: ${skippedDuplicates} · Сообщений: ${importedMessages}`
-              : `Сообщений перенесено: ${importedMessages}`,
+          description: `Сообщений: ${importedMessages} · Субагентов: ${importedSubagents}${
+            skippedDuplicates > 0 ? ` · Пропущено: ${skippedDuplicates}` : ""
+          }`,
         }
       )
       onImported()
     } catch (err) {
+      setProgressText("")
       toast.error(err, { id: tid })
     } finally {
       setImporting(false)
@@ -207,33 +545,58 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 lg-fade-in"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 lg-fade-in"
       onClick={onClose}
     >
       <div
         data-lg-no-spotlight="1"
-        className="w-full max-w-4xl h-[80vh] rounded-2xl border border-white/[0.1] bg-[#0e1018] shadow-2xl flex flex-col overflow-hidden lg-modal-panel"
+        className="w-full max-w-4xl h-[82vh] rounded-2xl border border-white/[0.1] bg-[#090a0f] shadow-2xl flex flex-col overflow-hidden lg-modal-panel"
         onClick={(e) => e.stopPropagation()}
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,.lg-session.json"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            handleBundleFilesPicked(e.target.files)
+            e.target.value = ""
+          }}
+        />
+
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-white/[0.07] flex items-center justify-between gap-3">
+        <div className="px-5 py-3.5 border-b border-white/[0.08] bg-[#06070b] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-violet-500/20 border border-violet-500/35 flex items-center justify-center text-violet-300 shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center text-zinc-200 shrink-0">
               <Download className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-white truncate">
-                Импорт сессий и проектов с ПК
+                Импорт сессий и проектов
               </h2>
+              <p className="text-[11px] text-zinc-500 truncate">
+                Полный перенос истории, шагов, субагентов, планов, статистики и файлов
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={importing}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
+              title="Импортировать файл формата .lg-session.json"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Файл (.lg-session.json)</span>
+            </button>
             {isElectron && (
               <button
                 type="button"
                 onClick={scanPc}
                 disabled={scanning || importing}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
                 <span>Сканировать</span>
@@ -249,24 +612,79 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
           </div>
         </div>
 
+        {/* Loaded .lg-session.json Bundles (both Desktop & Web UI) */}
+        {loadedBundles.length > 0 && (
+          <div className="px-5 py-2.5 border-b border-white/[0.07] bg-white/[0.02] space-y-1.5 max-h-40 overflow-y-auto">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Загруженные файлы (.lg-session.json)
+            </div>
+            {loadedBundles.map((b) => {
+              const checked = selectedBundleIds.has(b.id)
+              return (
+                <div
+                  key={b.id}
+                  onClick={() =>
+                    setSelectedBundleIds((prev) => {
+                      const next = new Set(prev)
+                      if (next.has(b.id)) next.delete(b.id)
+                      else next.add(b.id)
+                      return next
+                    })
+                  }
+                  className={`px-2.5 py-1.5 rounded-lg border flex items-center gap-2.5 cursor-pointer transition ${
+                    checked
+                      ? "bg-white/[0.08] border-white/[0.2]"
+                      : "bg-[#0d0e14] border-white/[0.06] hover:border-white/[0.14]"
+                  }`}
+                >
+                  {checked ? (
+                    <CheckSquare className="w-3.5 h-3.5 text-white shrink-0" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
+                  )}
+                  <FileJson className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  <span className="text-xs text-white truncate flex-1">{b.item.title}</span>
+                  <span className="text-[10px] text-zinc-400">{b.item.messages.length} сообщ.</span>
+                  {(b.item.subagents?.length || 0) > 0 && (
+                    <span className="text-[10px] text-zinc-400">{b.item.subagents?.length} субаг.</span>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+
         {!isElectron ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-3">
-            <Sparkles className="w-10 h-10 text-violet-400/70" />
-            <div className="text-sm font-semibold text-white">Доступно в Desktop-приложении</div>
+            <div className="w-12 h-12 rounded-2xl bg-white/[0.05] border border-white/[0.1] flex items-center justify-center text-zinc-300">
+              <FileJson className="w-6 h-6" />
+            </div>
+            <div className="text-sm font-semibold text-white">
+              Импорт из файла (.lg-session.json)
+            </div>
             <p className="text-xs text-zinc-400 max-w-md">
-              Откройте Desktop-приложение Lessgravity для импорта локальных сессий.
+              В Web-режиме вы можете импортировать экспортированные файлы сессий (.lg-session.json).
+              Для автоматического сканирования локальных ИИ-приложений откройте Desktop-версию Lessgravity.
             </p>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="mt-1 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold cursor-pointer transition"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Выбрать .lg-session.json</span>
+            </button>
           </div>
         ) : (
           <>
             {/* App Filter Pills */}
-            <div className="px-5 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center gap-1.5 bg-[#0b0c13]">
+            <div className="px-5 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center gap-1.5 bg-[#07080c]">
               <button
                 type="button"
                 onClick={() => setActiveAppFilter("all")}
                 className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer ${
                   activeAppFilter === "all"
-                    ? "bg-violet-500/20 border-violet-500/45 text-white"
+                    ? "bg-white text-black border-white"
                     : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200"
                 }`}
               >
@@ -281,9 +699,9 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
                     onClick={() => setActiveAppFilter(app.id)}
                     className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer inline-flex items-center gap-1.5 ${
                       activeAppFilter === app.id
-                        ? "bg-violet-500/20 border-violet-500/45 text-white"
+                        ? "bg-white text-black border-white"
                         : count > 0
-                          ? "bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.07]"
+                          ? "bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:bg-white/[0.07]"
                           : "bg-white/[0.01] border-white/[0.04] text-zinc-600"
                     }`}
                   >
@@ -294,17 +712,34 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
               })}
             </div>
 
-            {/* Search + Select All */}
-            <div className="px-5 py-2 border-b border-white/[0.06] flex items-center gap-2">
-              <div className="relative flex-1">
+            {/* Search + Toggles + Select All */}
+            <div className="px-5 py-2 border-b border-white/[0.06] flex items-center gap-2 flex-wrap">
+              <div className="relative flex-1 min-w-[200px]">
                 <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Фильтр по названию, проекту или пути..."
-                  className="w-full rounded-lg bg-[#090a10] border border-white/[0.08] pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
+                  className="w-full rounded-lg bg-[#050609] border border-white/[0.09] pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
                 />
               </div>
+              <button
+                type="button"
+                onClick={() => setOverwriteExisting((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer shrink-0 transition ${
+                  overwriteExisting
+                    ? "bg-white/[0.1] border-white/[0.22] text-white"
+                    : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200"
+                }`}
+                title="Обновлять ранее импортированные сессии (дозаписывать полную историю, шаги, субагентов и статистику)"
+              >
+                {overwriteExisting ? (
+                  <CheckSquare className="w-3.5 h-3.5 text-white" />
+                ) : (
+                  <Square className="w-3.5 h-3.5 text-zinc-500" />
+                )}
+                <span>Обновлять повторные</span>
+              </button>
               {alreadyImportedCount > 0 && (
                 <button
                   type="button"
@@ -316,7 +751,7 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
                   }`}
                   title="Скрывать или показывать сессии, которые уже перенесены в Lessgravity"
                 >
-                  <span>Скрывать импортированные ({alreadyImportedCount})</span>
+                  <span>Скрыть импорт. ({alreadyImportedCount})</span>
                 </button>
               )}
               <button
@@ -325,7 +760,7 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer shrink-0"
               >
                 {allVisibleSelected ? (
-                  <CheckSquare className="w-3.5 h-3.5 text-violet-400" />
+                  <CheckSquare className="w-3.5 h-3.5 text-white" />
                 ) : (
                   <Square className="w-3.5 h-3.5 text-zinc-500" />
                 )}
@@ -337,7 +772,7 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
             <div className="flex-1 overflow-y-auto p-4 space-y-1.5">
               {scanning ? (
                 <div className="h-full flex flex-col items-center justify-center gap-2 text-zinc-400">
-                  <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
+                  <Loader2 className="w-6 h-6 animate-spin text-zinc-200" />
                   <span className="text-xs">Сканирование установленных ИИ-приложений...</span>
                 </div>
               ) : flatSessions.length === 0 ? (
@@ -355,28 +790,33 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
                       onClick={() => toggleOne(s.externalKey)}
                       className={`p-2.5 rounded-xl border flex items-start gap-3 cursor-pointer transition ${
                         checked
-                          ? "bg-violet-500/10 border-violet-500/35"
-                          : "bg-[#11131d] border-white/[0.06] hover:border-white/[0.14]"
+                          ? "bg-white/[0.07] border-white/[0.24]"
+                          : "bg-[#0d0e14] border-white/[0.06] hover:border-white/[0.15]"
                       }`}
                     >
                       <div className="pt-0.5 shrink-0">
                         {checked ? (
-                          <CheckSquare className="w-4 h-4 text-violet-400" />
+                          <CheckSquare className="w-4 h-4 text-white" />
                         ) : (
                           <Square className="w-4 h-4 text-zinc-600" />
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-medium text-white truncate max-w-[440px]">
+                          <span className="text-xs font-medium text-white truncate max-w-[420px]">
                             {s.title}
                           </span>
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-zinc-300">
                             {s.sourceAppLabel}
                           </span>
                           {alreadyImported && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-300">
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-[10px] text-emerald-300">
                               Импортировано
+                            </span>
+                          )}
+                          {s.runtime && (
+                            <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10px] font-mono text-zinc-400">
+                              {s.runtime}
                             </span>
                           )}
                           {s.model && (
@@ -387,12 +827,30 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
                         </div>
                         <div className="mt-1 flex items-center gap-3 text-[11px] text-zinc-500 flex-wrap">
                           {s.projectRootPath && (
-                            <span className="inline-flex items-center gap-1 text-cyan-300/80 truncate max-w-[380px]">
-                              <Folder className="w-3 h-3 shrink-0" />
+                            <span className="inline-flex items-center gap-1 text-zinc-300 truncate max-w-[360px]">
+                              <Folder className="w-3 h-3 shrink-0 text-zinc-400" />
                               <span className="truncate">{s.projectRootPath}</span>
                             </span>
                           )}
                           <span>{s.messageCount} сообщ.</span>
+                          {(s.subagentCount || 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 text-zinc-400">
+                              <Bot className="w-3 h-3" />
+                              {s.subagentCount} субаг.
+                            </span>
+                          )}
+                          {s.hasPlan && (
+                            <span className="inline-flex items-center gap-1 text-zinc-400">
+                              <ListChecks className="w-3 h-3" />
+                              План
+                            </span>
+                          )}
+                          {(s.fileCount || 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 text-zinc-400">
+                              <FileText className="w-3 h-3" />
+                              {s.fileCount} файл.
+                            </span>
+                          )}
                           <span>{new Date(s.updatedAt).toLocaleDateString()}</span>
                         </div>
                       </div>
@@ -401,44 +859,51 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
                 })
               )}
             </div>
-
-            {/* Footer */}
-            <div className="px-5 py-3 border-t border-white/[0.07] bg-[#0b0c13] flex items-center justify-between gap-3">
-              <div className="text-xs text-zinc-400">
-                {lastResult ? (
-                  <span className="inline-flex items-center gap-1.5 text-emerald-300">
-                    <Check className="w-3.5 h-3.5" />
-                    Перенесено: {lastResult.importedSessions} сессий, {lastResult.createdProjects} проектов
-                    {lastResult.skippedDuplicates > 0 ? ` (дубликатов пропущено: ${lastResult.skippedDuplicates})` : ""}
-                  </span>
-                ) : (
-                  <span>
-                    Выбрано сессий: <strong className="text-white">{selectedKeys.size}</strong> (дубликаты
-                    пропускаются автоматически)
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
-                >
-                  Закрыть
-                </button>
-                <button
-                  type="button"
-                  disabled={importing || selectedKeys.size === 0}
-                  onClick={handleImport}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
-                >
-                  {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                  <span>Импортировать ({selectedKeys.size})</span>
-                </button>
-              </div>
-            </div>
           </>
         )}
+
+        {/* Footer */}
+        <div className="px-5 py-3 border-t border-white/[0.07] bg-[#06070b] flex items-center justify-between gap-3">
+          <div className="text-xs text-zinc-400 truncate">
+            {importing && progressText ? (
+              <span className="inline-flex items-center gap-1.5 text-zinc-200">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span className="truncate">{progressText}</span>
+              </span>
+            ) : lastResult ? (
+              <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Новых: {lastResult.importedSessions}, обновлено: {lastResult.updatedSessions},
+                  сообщений: {lastResult.importedMessages}, субагентов: {lastResult.importedSubagents}
+                </span>
+              </span>
+            ) : (
+              <span>
+                Выбрано: <strong className="text-white">{totalSelectedCount}</strong>
+                {overwriteExisting ? " (с дозаписью шагов и субагентов)" : " (дубликаты пропускаются)"}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
+            >
+              Закрыть
+            </button>
+            <button
+              type="button"
+              disabled={importing || totalSelectedCount === 0}
+              onClick={handleImport}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black cursor-pointer disabled:opacity-40 transition"
+            >
+              {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+              <span>Импортировать ({totalSelectedCount})</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   )

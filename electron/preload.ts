@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
       filePath: string
       projectRootPath?: string
       sourceWorkspaceDir?: string
+      full?: boolean
     }>
   ) => ipcRenderer.invoke("importer:read-sessions", targets),
   sandboxPrepareDrag: (payload: { cacheKey: string; url: string; authToken: string; fileName: string }) =>

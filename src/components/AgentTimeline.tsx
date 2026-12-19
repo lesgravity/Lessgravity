@@ -231,6 +231,87 @@ function prettyJson(raw: string): string {
   }
 }
 
+const WRITE_TOOL_NAMES = new Set([
+  "sandbox_write_file",
+  "pc_write_file",
+  "pc_copy_to_sandbox",
+  "session_temp_write",
+  "write_file",
+  "write_to_file",
+  "create_file",
+  "Write",
+  "write",
+])
+
+const EDIT_TOOL_NAMES = new Set([
+  "sandbox_edit_file",
+  "pc_edit_file",
+  "edit_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "Edit",
+  "MultiEdit",
+  "edit",
+  "multiedit",
+  "apply_patch",
+  "str_replace",
+  "replace_in_file",
+  "file_change",
+  "replace",
+])
+
+const DELETE_TOOL_NAMES = new Set([
+  "sandbox_delete_file",
+  "pc_delete_file",
+  "delete_file",
+  "rm",
+])
+
+const READ_SEARCH_TOOL_NAMES = new Set([
+  "sandbox_read_file",
+  "pc_read_file",
+  "sandbox_read_files",
+  "pc_read_files",
+  "sandbox_file_outline",
+  "pc_file_outline",
+  "sandbox_grep",
+  "pc_grep",
+  "sandbox_glob",
+  "pc_glob",
+  "sandbox_search_files",
+  "sandbox_list_files",
+  "pc_list_dir",
+  "pc_list_files",
+  "followg_project_inspect",
+  "read_file",
+  "view_file",
+  "view_file_outline",
+  "view_code_item",
+  "Read",
+  "read",
+  "cat",
+  "grep_search",
+  "Grep",
+  "grep",
+  "find_by_name",
+  "Glob",
+  "glob",
+  "list_dir",
+  "LS",
+])
+
+const COMMAND_TOOL_NAMES = new Set([
+  "sandbox_run_command",
+  "pc_run_command",
+  "run_command",
+  "Bash",
+  "bash",
+  "exec",
+  "exec_command",
+  "shell",
+  "execute_command",
+])
+
 /**
  * Extracts old/new file content from a file-modifying tool call so the timeline can render
  * a highlighted line diff (instead of dumping raw JSON args).
@@ -239,8 +320,14 @@ function extractStepDiff(
   argsRaw: string,
   toolName: string
 ): { path: string; old: string; new: string } | null {
-  const name = (toolName || "").toLowerCase()
-  const isFileWrite = /write_file|edit_file|temp_write|write_temp|apply_patch|str_replace|replace_in_file/.test(name)
+  const name = (toolName || "").trim()
+  const lower = name.toLowerCase()
+  const isFileWrite =
+    WRITE_TOOL_NAMES.has(name) ||
+    EDIT_TOOL_NAMES.has(name) ||
+    /write_file|write_to_file|create_file|edit_file|replace_file_content|multi_replace_file_content|temp_write|write_temp|apply_patch|str_replace|replace_in_file/.test(
+      lower
+    )
   if (!isFileWrite) return null
   const args = safeParseJson(argsRaw)
   if (!args) return null
@@ -251,9 +338,81 @@ function extractStepDiff(
     }
     return ""
   }
-  const path = pick("path", "file_path", "filename", "file", "target")
-  const oldText = pick("old_string", "oldText", "old_text", "old", "search", "before")
-  const newText = pick("new_string", "newText", "new_text", "new", "replace", "content", "text", "body")
+  const path = pick(
+    "path",
+    "file_path",
+    "filePath",
+    "target_file",
+    "TargetFile",
+    "Path",
+    "filename",
+    "file",
+    "target"
+  )
+
+  const editsArr = Array.isArray(args.Edits)
+    ? args.Edits
+    : Array.isArray(args.edits)
+      ? args.edits
+      : Array.isArray(args.ReplacementChunks)
+        ? args.ReplacementChunks
+        : null
+  if (editsArr && editsArr.length > 0) {
+    const oldParts: string[] = []
+    const newParts: string[] = []
+    for (const item of editsArr) {
+      if (!item || typeof item !== "object") continue
+      const obj = item as Record<string, unknown>
+      const o =
+        (typeof obj.Target === "string" && obj.Target) ||
+        (typeof obj.TargetContent === "string" && obj.TargetContent) ||
+        (typeof obj.old_string === "string" && obj.old_string) ||
+        (typeof obj.oldText === "string" && obj.oldText) ||
+        ""
+      const n =
+        (typeof obj.Replacement === "string" && obj.Replacement) ||
+        (typeof obj.ReplacementContent === "string" && obj.ReplacementContent) ||
+        (typeof obj.new_string === "string" && obj.new_string) ||
+        (typeof obj.newText === "string" && obj.newText) ||
+        ""
+      if (o) oldParts.push(o)
+      if (n) newParts.push(n)
+    }
+    if (oldParts.length > 0 || newParts.length > 0) {
+      return { path, old: oldParts.join("\n...\n"), new: newParts.join("\n...\n") }
+    }
+  }
+
+  const oldText = pick(
+    "old_string",
+    "oldText",
+    "old_text",
+    "old_str",
+    "old",
+    "search",
+    "Target",
+    "TargetContent",
+    "target",
+    "before"
+  )
+  const newText = pick(
+    "new_string",
+    "newText",
+    "new_text",
+    "new_str",
+    "new",
+    "replace",
+    "replacement",
+    "Replacement",
+    "ReplacementContent",
+    "content",
+    "Content",
+    "CodeContent",
+    "text",
+    "body",
+    "patch",
+    "diff"
+  )
   if (!oldText && !newText) return null
   return { path, old: oldText, new: newText || "" }
 }
@@ -300,10 +459,25 @@ function resolveToolDiffStats(
       : null
 
   const src = copiedObj || resData || res
-  const added = Number(src?.addedLines ?? res?.addedLines ?? 0) || 0
-  const removed = Number(src?.removedLines ?? res?.removedLines ?? 0) || 0
+  let added = Number(src?.addedLines ?? res?.addedLines ?? 0) || 0
+  let removed = Number(src?.removedLines ?? res?.removedLines ?? 0) || 0
   const created = Boolean(src?.created ?? res?.created)
+  if (added === 0 && removed === 0) {
+    const diff = extractStepDiff(JSON.stringify(_args || {}), toolName)
+    if (diff) {
+      if (diff.new) added = diff.new.split("\n").length
+      if (diff.old) removed = diff.old.split("\n").length
+    }
+  }
   return { addedLines: added, removedLines: removed, created }
+}
+
+function pickArgStr(args: Record<string, unknown>, ...keys: string[]): string {
+  for (const k of keys) {
+    const v = args[k]
+    if (typeof v === "string" && v.trim()) return v.trim()
+  }
+  return ""
 }
 
 function describeToolAction(
@@ -332,14 +506,21 @@ function describeToolAction(
     case "sandbox_list_files":
     case "pc_list_files":
     case "pc_list_dir":
+    case "list_dir":
+    case "LS":
       title = `${prefix}Просмотр файлов`
-      target = String(args.path || ".")
+      target = pickArgStr(args, "path", "DirectoryPath", "file_path") || "."
       icon = "folder"
       break
     case "sandbox_read_file":
     case "pc_read_file":
+    case "read_file":
+    case "view_file":
+    case "Read":
+    case "read":
+    case "cat":
       title = `${prefix}Чтение файла`
-      target = String(args.path || "")
+      target = pickArgStr(args, "path", "Path", "AbsolutePath", "file_path", "filePath", "target")
       icon = "read"
       break
     case "sandbox_read_files":
@@ -350,25 +531,44 @@ function describeToolAction(
       break
     case "sandbox_file_outline":
     case "pc_file_outline":
+    case "view_file_outline":
+    case "view_code_item":
       title = `${prefix}Структура файла`
-      target = String(args.path || "")
+      target = pickArgStr(args, "path", "Path", "AbsolutePath", "File", "file_path")
       icon = "read"
       break
     case "sandbox_write_file":
     case "pc_write_file":
+    case "write_file":
+    case "write_to_file":
+    case "create_file":
+    case "Write":
+    case "write":
       title = `${prefix}Запись файла`
-      target = String(args.path || "")
+      target = pickArgStr(args, "path", "Path", "TargetFile", "file_path", "filePath")
       icon = "write"
       break
     case "pc_copy_to_sandbox":
       title = "ПК → Песочница"
-      target = String(args.path || "")
+      target = pickArgStr(args, "path", "file_path")
       icon = "write"
       break
     case "sandbox_edit_file":
     case "pc_edit_file":
+    case "edit_file":
+    case "replace_file_content":
+    case "multi_replace_file_content":
+    case "Edit":
+    case "MultiEdit":
+    case "edit":
+    case "multiedit":
+    case "apply_patch":
+    case "str_replace":
+    case "replace_in_file":
+    case "file_change":
+    case "replace":
       title = `${prefix}Редактирование файла`
-      target = String(args.path || "")
+      target = pickArgStr(args, "path", "Path", "TargetFile", "file_path", "filePath", "target")
       icon = "edit"
       break
     case "session_temp_write":
@@ -397,11 +597,39 @@ function describeToolAction(
       icon = "edit"
       break
     case "session_update_plan":
+    case "update_steps":
+    case "TodoWrite":
+    case "TaskCreate":
+    case "TaskUpdate":
+    case "update_plan":
       title = "План выполнения"
-      target = truncateText(String(args.title || ""), 60)
+      target = truncateText(
+        pickArgStr(args, "title", "subject", "explanation") ||
+          (Array.isArray(args.steps)
+            ? `${args.steps.length} шаг.`
+            : Array.isArray(args.todos)
+              ? `${args.todos.length} задач.`
+              : Array.isArray(args.plan)
+                ? `${args.plan.length} шаг.`
+                : ""),
+        60
+      )
+      icon = "plan"
+      break
+    case "update_focus":
+    case "enter_plan_mode":
+    case "exit_plan_mode":
+      title =
+        name === "enter_plan_mode"
+          ? "Режим планирования"
+          : name === "exit_plan_mode"
+            ? "Утверждение плана"
+            : "Фокус работы"
+      target = truncateText(pickArgStr(args, "focus", "reason", "plan"), 64)
       icon = "plan"
       break
     case "session_ask_user":
+    case "ask_question":
       title = "Уточнение у пользователя"
       target = truncateText(
         String(
@@ -431,39 +659,71 @@ function describeToolAction(
       break
     case "sandbox_delete_file":
     case "pc_delete_file":
+    case "delete_file":
+    case "rm":
       title = `${prefix}Удаление файла`
-      target = String(args.path || "")
+      target = pickArgStr(args, "path", "Path", "file_path")
       icon = "delete"
       break
     case "sandbox_run_command":
     case "pc_run_command":
+    case "run_command":
+    case "Bash":
+    case "bash":
+    case "exec":
+    case "exec_command":
+    case "shell":
+    case "execute_command":
       title = `${prefix}Команда`
-      target = truncateText(String(args.command || ""), 70)
+      target = truncateText(
+        pickArgStr(args, "toolSummary", "description", "CommandLine", "command", "cmd", "input"),
+        70
+      )
       icon = "terminal"
       break
     case "sandbox_search":
     case "sandbox_search_files":
     case "sandbox_grep":
     case "sandbox_find":
+    case "grep_search":
+    case "Grep":
+    case "grep":
+    case "find_by_name":
+    case "Glob":
+    case "glob":
       title = "Поиск по коду"
-      target = truncateText(String(args.query || args.pattern || ""), 60)
+      target = truncateText(
+        pickArgStr(args, "query", "Query", "pattern", "Pattern", "SearchPath"),
+        60
+      )
       icon = "search"
       break
     case "pc_fetch_localhost":
     case "pc_http_probe":
-      title = "ПК · Localhost"
-      target = truncateText(String(args.url || ""), 64)
+    case "search_web":
+    case "WebSearch":
+    case "read_url_content":
+    case "WebFetch":
+      title =
+        name === "pc_fetch_localhost" || name === "pc_http_probe"
+          ? "ПК · Localhost"
+          : name === "search_web" || name === "WebSearch"
+            ? "Веб-поиск"
+            : "Чтение страницы"
+      target = truncateText(pickArgStr(args, "query", "url", "Url"), 64)
       icon = "web"
       break
     case "subagent_create":
+    case "define_subagent":
       title = "Создан субагент"
       target = truncateText(
-        [args.role, args.name].filter((x) => typeof x === "string" && x.trim()).join(" · "),
+        [args.role, args.name, args.Name].filter((x) => typeof x === "string" && x.trim()).join(" · "),
         64
       )
       icon = "cpu"
       break
     case "subagent_list":
+    case "manage_subagents":
       title = "Субагенты и модели"
       target = ""
       icon = "cpu"
@@ -474,9 +734,12 @@ function describeToolAction(
       icon = "cpu"
       break
     case "subagent_send_message":
+    case "send_message":
       title = "Сообщение субагенту"
       target = truncateText(
-        [args.to ? `→ ${args.to}` : "", args.message].filter((x) => typeof x === "string" && x.trim()).join(": "),
+        [args.to || args.Recipient ? `→ ${args.to || args.Recipient}` : "", args.message || args.Message]
+          .filter((x) => typeof x === "string" && x.trim())
+          .join(": "),
         68
       )
       icon = "cpu"
@@ -487,9 +750,16 @@ function describeToolAction(
       icon = "cpu"
       break
     case "agent_delegate":
+    case "invoke_subagent":
+    case "Task":
+    case "Agent":
+    case "spawn_agent":
       title = "Субагент"
       target = truncateText(
-        [args.role || args.agent_name || args.task, args.model ? `[${args.model}]` : ""]
+        [
+          args.Role || args.role || args.subagent_type || args.TypeName || args.agent_name || args.description || args.task,
+          args.Model || args.model ? `[${args.Model || args.model}]` : "",
+        ]
           .filter((x) => typeof x === "string" && x.trim())
           .join(" "),
         72
@@ -500,6 +770,11 @@ function describeToolAction(
       title = "Параллельные субагенты"
       target = Array.isArray(args.tasks) ? `${args.tasks.length} задач(и)` : ""
       icon = "cpu"
+      break
+    case "system_error":
+      title = "Системная ошибка"
+      target = ""
+      icon = "terminal"
       break
     default: {
       title = isPc ? `${prefix}${name.slice(3)}` : name
@@ -553,13 +828,7 @@ function describeToolAction(
   if (
     !failed &&
     resultRaw !== null &&
-    (name === "sandbox_edit_file" ||
-      name === "pc_edit_file" ||
-      name === "sandbox_write_file" ||
-      name === "pc_write_file" ||
-      name === "sandbox_delete_file" ||
-      name === "pc_delete_file" ||
-      name === "session_temp_write")
+    (WRITE_TOOL_NAMES.has(name) || EDIT_TOOL_NAMES.has(name) || DELETE_TOOL_NAMES.has(name))
   ) {
     const d = resolveToolDiffStats(name, args, res)
     if (d.addedLines > 0 || d.removedLines > 0) {
@@ -583,41 +852,22 @@ function extractTurnWorkSummary(steps: TimelineStep[]): TurnWorkSummary | null {
     const res = safeParseJson(s.resultRaw)
     const isFailed = s.status === "error" || res?.ok === false
 
-    if (s.toolName === "sandbox_run_command" || s.toolName === "pc_run_command") {
+    if (COMMAND_TOOL_NAMES.has(s.toolName)) {
       commandsRun++
       if (isFailed) commandsFailed++
       continue
     }
 
-    if (
-      s.toolName === "sandbox_read_file" ||
-      s.toolName === "pc_read_file" ||
-      s.toolName === "sandbox_read_files" ||
-      s.toolName === "pc_read_files" ||
-      s.toolName === "sandbox_file_outline" ||
-      s.toolName === "pc_file_outline" ||
-      s.toolName === "sandbox_grep" ||
-      s.toolName === "pc_grep" ||
-      s.toolName === "sandbox_glob" ||
-      s.toolName === "pc_glob" ||
-      s.toolName === "sandbox_search_files" ||
-      s.toolName === "sandbox_list_files" ||
-      s.toolName === "pc_list_dir" ||
-      s.toolName === "followg_project_inspect"
-    ) {
+    if (READ_SEARCH_TOOL_NAMES.has(s.toolName)) {
       if (!isFailed) readsCount++
       continue
     }
 
     if (isFailed) continue
 
-    const isWrite =
-      s.toolName === "sandbox_write_file" ||
-      s.toolName === "pc_write_file" ||
-      s.toolName === "pc_copy_to_sandbox" ||
-      s.toolName === "session_temp_write"
-    const isEdit = s.toolName === "sandbox_edit_file" || s.toolName === "pc_edit_file"
-    const isDelete = s.toolName === "sandbox_delete_file" || s.toolName === "pc_delete_file"
+    const isWrite = WRITE_TOOL_NAMES.has(s.toolName)
+    const isEdit = EDIT_TOOL_NAMES.has(s.toolName)
+    const isDelete = DELETE_TOOL_NAMES.has(s.toolName)
 
     if (!isWrite && !isEdit && !isDelete) continue
 
@@ -636,8 +886,12 @@ function extractTurnWorkSummary(steps: TimelineStep[]): TurnWorkSummary | null {
       rawPath = copiedObj.path
       openPath = copiedObj.path
     } else {
-      rawPath = String(res?.path || args.path || "").trim()
-      openPath = String(args.path || res?.path || "").trim()
+      rawPath =
+        String(res?.path || "").trim() ||
+        pickArgStr(args, "path", "Path", "TargetFile", "file_path", "filePath", "target")
+      openPath =
+        pickArgStr(args, "path", "Path", "TargetFile", "file_path", "filePath", "target") ||
+        String(res?.path || "").trim()
     }
     if (!rawPath) continue
 
@@ -796,7 +1050,8 @@ export function groupSessionMessages(
     const prevUserCreatedAt =
       prevEntry && prevEntry.kind === "user" ? new Date(prevEntry.message.createdAt).getTime() : 0
 
-    for (const am of assistantMsgs) {
+    for (let amIdx = 0; amIdx < assistantMsgs.length; amIdx++) {
+      const am = assistantMsgs[amIdx]
       if (am.model) turnModel = am.model
       const u = (am.usage || {}) as Record<string, unknown>
       inputTokens += Number(u.inputTokens || 0)
@@ -806,6 +1061,8 @@ export function groupSessionMessages(
       sumLatencyMs += Number(u.latencyMs || 0)
       if (typeof u.turnDurationMs === "number" && u.turnDurationMs > 0) {
         turnDurationMs = u.turnDurationMs
+      } else if (typeof u.durationMs === "number" && u.durationMs > 0) {
+        turnDurationMs += u.durationMs
       }
       if (typeof u.accountLabel === "string" && u.accountLabel) accountLabel = u.accountLabel
       if (typeof u.reasoningEffort === "string" && u.reasoningEffort) turnEffort = u.reasoningEffort
@@ -822,6 +1079,7 @@ export function groupSessionMessages(
       }
 
       const isFinalMsg = finalMessage !== null && am.id === finalMessage.id
+      const hasLaterTurnMessages = finalMessage !== null || amIdx < assistantMsgs.length - 1
       const hasToolCalls = Boolean(am.toolCalls && am.toolCalls.length > 0)
 
       if (am.thinking && am.thinking.trim()) {
@@ -861,7 +1119,9 @@ export function groupSessionMessages(
               ? !hasExplicitActiveTools || (tc.id && activeToolIds.has(tc.id))
                 ? "running"
                 : "pending"
-              : "interrupted"
+              : hasLaterTurnMessages
+                ? "done"
+                : "interrupted"
 
           steps.push({
             kind: "tool",
@@ -949,10 +1209,25 @@ export function groupSessionMessages(
               : "Ожидание ответа от API...")
 
     const finalCreatedAt = finalMessage ? new Date(finalMessage.createdAt).getTime() : 0
-    const fallbackDurationMs =
+    const rawWallDelta =
       prevUserCreatedAt > 0 && finalCreatedAt > prevUserCreatedAt
         ? finalCreatedAt - prevUserCreatedAt
         : 0
+    let fallbackDurationMs = 0
+    if (rawWallDelta > 0 && rawWallDelta <= 15 * 60_000) {
+      fallbackDurationMs = rawWallDelta
+    } else {
+      // Bound step gaps to 15 min so multi-day pauses/compactions don't show inflated timers (e.g. 2246m)
+      let prevTs = prevUserCreatedAt > 0 ? prevUserCreatedAt : 0
+      for (const tm of turnMsgs) {
+        const curTs = Date.parse(tm.createdAt || "")
+        if (Number.isFinite(curTs) && prevTs > 0 && curTs > prevTs) {
+          const dt = curTs - prevTs
+          if (dt <= 15 * 60_000) fallbackDurationMs += dt
+        }
+        if (Number.isFinite(curTs) && curTs > 0) prevTs = curTs
+      }
+    }
     const resolvedDurationMs = turnDurationMs || sumLatencyMs || fallbackDurationMs
     const firstMsgTs = firstAssistant?.createdAt ? Date.parse(firstAssistant.createdAt) : 0
     const resolvedCreatedAt =

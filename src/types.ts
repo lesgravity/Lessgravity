@@ -102,6 +102,7 @@ export interface DesktopBridgeApi {
       filePath: string
       projectRootPath?: string
       sourceWorkspaceDir?: string
+      full?: boolean
     }>
   ) => Promise<ExternalSessionImportItem[]>
   sandboxPrepareDrag?: (payload: {
@@ -1181,7 +1182,11 @@ export interface DiscoveredExternalSession {
   projectRootPath: string
   sourceWorkspaceDir?: string
   model: string
+  runtime?: string
   messageCount: number
+  subagentCount?: number
+  hasPlan?: boolean
+  fileCount?: number
   createdAt: string
   updatedAt: string
   filePath: string
@@ -1196,6 +1201,31 @@ export interface DiscoveredAiAppSummary {
   sessions: DiscoveredExternalSession[]
 }
 
+export interface ImportedToolCallPayload {
+  id: string
+  name: string
+  arguments: string
+}
+
+export interface ImportedSubagentRunPayload {
+  subagentId?: string
+  agentName?: string
+  name?: string
+  role?: string
+  model?: string
+  requestedModel?: string
+  toolPreset?: string
+  status?: "running" | "completed" | "error"
+  step?: number
+  maxSteps?: number
+  task?: string
+  summary?: string
+  error?: string
+  startedAt?: string
+  finishedAt?: string
+  transcript?: SubagentTranscriptEntry[]
+}
+
 export interface ExternalSessionImportItem {
   externalKey: string
   sourceApp: string
@@ -1203,16 +1233,32 @@ export interface ExternalSessionImportItem {
   projectName?: string
   projectRootPath?: string
   migratedAppDataDir?: string
-  importedFiles?: Array<{ path: string; encoding: "base64"; data: string }>
+  importedFiles?: Array<{ path: string; encoding?: "base64" | "utf8"; data: string }>
+  importedTempFiles?: Array<{ path: string; encoding?: "base64" | "utf8"; data: string }>
   model?: string
+  runtime?: string
+  harnessSessionId?: string
+  systemPrompt?: string
+  gitRepoUrl?: string
+  gitBranch?: string
+  reasoningEffort?: string
+  permissionMode?: PcPermissionMode
+  plan?: SessionPlan
+  customSubagents?: CustomSubagentDef[]
+  subagents?: ImportedSubagentRunPayload[]
+  subagentMessages?: Array<Partial<SubagentPeerMessage>>
   createdAt?: string
   updatedAt?: string
   messages: Array<{
     role: "user" | "assistant" | "system" | "tool"
     content: string
     thinking?: string
+    toolCalls?: ImportedToolCallPayload[] | null
+    toolCallId?: string | null
+    toolName?: string | null
     model?: string
-    toolName?: string
+    usage?: Record<string, unknown>
+    attachments?: ChatAttachment[]
     createdAt?: string
   }>
 }

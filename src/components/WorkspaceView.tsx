@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   File,
+  FileJson,
   FileText,
   Folder,
   FolderOpen,
@@ -23,7 +24,7 @@ import {
 import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency, type EngineApiClient } from "../api"
 import { readLocalUiPreferences, type UiPreferences } from "../theme"
 import { toast } from "../toast"
-import { downloadBlob } from "../utils/format"
+import { downloadBlob, downloadTextFile } from "../utils/format"
 import {
   copyImageFromSrc,
   copyText,
@@ -965,7 +966,9 @@ export function WorkspaceView({
         toggleSandboxPane(!showSandboxPane)
       } else if (detail.type === "export_markdown" && activeSession) {
         exportSessionToMarkdown(activeSession, activeProject, messages)
-      } else if (detail.type === "open_session_import" && window.lessgravityDesktop) {
+      } else if (detail.type === "export_session_json" && activeSession) {
+        handleExportSessionJson(activeSession.id).catch(() => {})
+      } else if (detail.type === "open_session_import") {
         setImportModalOpen(true)
       }
     }
@@ -1103,6 +1106,93 @@ export function WorkspaceView({
       toast.success("Сессия удалена")
     } catch (err) {
       toast.error(err, "Не удалось удалить сессию")
+    }
+  }
+
+  async function handleBatchDeleteSessions(sessionIds: string[]) {
+    const cleanIds = Array.from(new Set(sessionIds.filter(Boolean)))
+    if (cleanIds.length === 0) return
+    try {
+      const res = await client.post<{ deletedCount: number; deletedIds: string[] }>(
+        "/api/sessions/batch-delete",
+        { sessionIds: cleanIds }
+      )
+      const deletedSet = new Set(res.deletedIds?.length ? res.deletedIds : cleanIds)
+      const remaining = sessions.filter((s) => !deletedSet.has(s.id))
+      setSessions(remaining)
+      if (activeSessionId && deletedSet.has(activeSessionId)) {
+        sessionLoadSeqRef.current += 1
+        setActiveSessionId(remaining[0]?.id ?? null)
+        setMessages([])
+        setActiveTempDir(null)
+        setContextStatus(null)
+        setActivePlan(null)
+        setTerminals([])
+        setPendingQuestion(null)
+        setQueuedMessages([])
+        setSandboxFiles([])
+      }
+      scheduleSessionsRefresh(150)
+      toast.success(`Удалено сессий: ${res.deletedCount ?? deletedSet.size}`)
+    } catch (err) {
+      toast.error(err, "Не удалось удалить выбранные сессии")
+    }
+  }
+
+  async function handleBatchMoveSessions(sessionIds: string[], projectId: string | null) {
+    const cleanIds = Array.from(new Set(sessionIds.filter(Boolean)))
+    if (cleanIds.length === 0) return
+    try {
+      const res = await client.post<{
+        movedCount: number
+        movedIds: string[]
+        projectId: string | null
+      }>("/api/sessions/batch-move", { sessionIds: cleanIds, projectId })
+      const movedSet = new Set(res.movedIds?.length ? res.movedIds : cleanIds)
+      const targetProj = projectId ? projects.find((p) => p.id === projectId) : null
+      setSessions((prev) =>
+        prev.map((s) =>
+          movedSet.has(s.id)
+            ? {
+                ...s,
+                projectId: projectId ?? null,
+                ...(targetProj ? { workingDir: targetProj.rootPath } : {}),
+              }
+            : s
+        )
+      )
+      scheduleSessionsRefresh(120)
+      if (activeSessionId && movedSet.has(activeSessionId)) {
+        loadSessionDetails(activeSessionId).catch(() => {})
+      }
+      toast.success(
+        targetProj
+          ? `Перемещено в проект «${targetProj.name}»: ${res.movedCount ?? movedSet.size}`
+          : `Перемещено в общие сессии: ${res.movedCount ?? movedSet.size}`
+      )
+    } catch (err) {
+      toast.error(err, "Не удалось переместить выбранные сессии")
+    }
+  }
+
+  async function handleExportSessionJson(targetId?: string) {
+    const sid = targetId || activeSessionId
+    if (!sid) return
+    try {
+      const bundle = await client.get<{
+        format: string
+        exportedAt: string
+        item: { title?: string }
+      }>(`/api/sessions/${encodeURIComponent(sid)}/export`)
+      const rawTitle = (bundle.item?.title || activeSession?.title || "session")
+        .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "_")
+        .trim()
+        .slice(0, 64)
+      const filename = `${rawTitle || "session"}.lg-session.json`
+      downloadTextFile(JSON.stringify(bundle, null, 2), filename, "application/json;charset=utf-8")
+      toast.success(`Экспортировано: ${filename}`)
+    } catch (err) {
+      toast.error(err, "Не удалось экспортировать сессию")
     }
   }
 
@@ -1919,7 +2009,12 @@ export function WorkspaceView({
             onDeleteSession={(id) => {
               handleDeleteSession(id).catch(() => {})
             }}
-            onOpenImport={isElectron ? () => setImportModalOpen(true) : undefined}
+            onBatchDeleteSessions={handleBatchDeleteSessions}
+            onBatchMoveSessions={handleBatchMoveSessions}
+            onExportSessionBundle={(id) => {
+              handleExportSessionJson(id).catch(() => {})
+            }}
+            onOpenImport={() => setImportModalOpen(true)}
             onRetry={() => {
               loadSessionsAndModels({ isInitialBoot: true }).catch(() => {})
             }}
@@ -2051,14 +2146,26 @@ export function WorkspaceView({
               </button>
             )}
             {activeSession && messages.length > 0 && (
-              <button
-                type="button"
-                onClick={() => exportSessionToMarkdown(activeSession, activeProject, messages)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition cursor-pointer"
-                title="Экспорт диалога в Markdown (.md)"
-              >
-                <Download className="w-3.5 h-3.5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => exportSessionToMarkdown(activeSession, activeProject, messages)}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition cursor-pointer"
+                  title="Экспорт диалога в Markdown (.md)"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleExportSessionJson(activeSession.id).catch(() => {})
+                  }}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition cursor-pointer"
+                  title="Экспорт полной сессии (.lg-session.json)"
+                >
+                  <FileJson className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
             {activeSession && (
               <button
@@ -2816,16 +2923,14 @@ export function WorkspaceView({
         />
       )}
 
-      {isElectron && (
-        <SessionImportModal
-          open={importModalOpen}
-          client={client}
-          onClose={() => setImportModalOpen(false)}
-          onImported={() => {
-            loadSessionsAndModels().catch(() => {})
-          }}
-        />
-      )}
+      <SessionImportModal
+        open={importModalOpen}
+        client={client}
+        onClose={() => setImportModalOpen(false)}
+        onImported={() => {
+          loadSessionsAndModels().catch(() => {})
+        }}
+      />
 
       {lightboxImage && (
         <div
