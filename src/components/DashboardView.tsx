@@ -13,7 +13,6 @@ import {
   Database,
   Gauge,
   Layers,
-  Loader2,
   MonitorCheck,
   Pause,
   PieChart,
@@ -196,6 +195,7 @@ export function DashboardView({
   const [overview, setOverview] = useState<OverviewData | null>(null)
   const [stats, setStats] = useState<AccountsStatsResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [refreshingAll, setRefreshingAll] = useState(false)
 
   const { currency, setCurrency } = useDisplayCurrency()
@@ -217,9 +217,13 @@ export function DashboardView({
         client.get<OverviewData>(`/api/dashboard/overview${qs}`),
         client.get<AccountsStatsResponse>(`/api/accounts/stats${qs}`),
       ])
+      setLoadError(null)
       setOverview(ov)
       setStats(st)
       if (st?.fxRates?.rates) updateGlobalFxRates(st.fxRates.rates)
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err))
+      throw err
     } finally {
       setLoading(false)
     }
@@ -358,16 +362,79 @@ export function DashboardView({
     })
   }, [stats, accountFilter, accountSort])
 
-  if (loading && !overview && !stats) {
+  if (loading && !overview) {
     return (
-      <div className="h-full flex items-center justify-center gap-2 text-sm text-zinc-400">
-        <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
-        Загрузка телеметрии квот и расходов...
+      <div className={targetUser ? "space-y-5 lg-view-reveal" : "h-full overflow-y-auto p-5 sm:p-6 space-y-5 lg-view-reveal"}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl lg-skeleton shrink-0" />
+            <div className="space-y-1.5">
+              <div className="h-4 w-52 rounded lg-skeleton" />
+              <div className="h-3 w-36 rounded lg-skeleton" />
+            </div>
+          </div>
+          <div className="h-8 w-44 rounded-xl lg-skeleton" />
+        </div>
+
+        <div className="h-40 rounded-2xl border border-white/[0.06] bg-[#10111a] p-5 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-2">
+              <div className="h-3 w-28 rounded lg-skeleton" />
+              <div className="h-7 w-40 rounded lg-skeleton" />
+            </div>
+            <div className="space-y-2">
+              <div className="h-3 w-24 rounded lg-skeleton" />
+              <div className="h-7 w-32 rounded lg-skeleton" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={`sk_dash_kpi_${idx}`} className="h-12 rounded-xl lg-skeleton" />
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 h-56 rounded-2xl border border-white/[0.06] bg-[#10111a] p-5 space-y-3">
+            <div className="h-4 w-44 rounded lg-skeleton" />
+            <div className="h-40 w-full rounded-xl lg-skeleton" />
+          </div>
+          <div className="h-56 rounded-2xl border border-white/[0.06] bg-[#10111a] p-5 space-y-3">
+            <div className="h-4 w-36 rounded lg-skeleton" />
+            <div className="h-40 w-full rounded-xl lg-skeleton" />
+          </div>
+        </div>
       </div>
     )
   }
 
-  if (!overview) return null
+  if (!overview) {
+    return (
+      <div className={targetUser ? "py-10 flex items-center justify-center p-6" : "h-full flex items-center justify-center p-6"}>
+        <div className="max-w-md w-full rounded-2xl border border-white/[0.08] bg-[#101016] p-5 space-y-3 text-center">
+          <div className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/[0.05] border border-white/[0.08] mx-auto">
+            <AlertTriangle className="w-4 h-4 text-zinc-300" />
+          </div>
+          <div className="text-sm font-semibold text-white">
+            Не удалось загрузить телеметрию квот
+          </div>
+          {loadError && (
+            <div className="text-xs font-mono text-zinc-400 break-words">{loadError}</div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              load().catch(() => {})
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-xs font-medium text-white transition cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Повторить
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   const autoEnabled = stats?.settings.autoQuotaRefreshEnabled ?? true
   const intervalSec = stats?.settings.quotaPollIntervalSec ?? 300
@@ -1157,7 +1224,7 @@ export function DashboardView({
               <span>
                 sing-box:{" "}
                 <strong className={overview.singbox.running ? "text-zinc-100" : "text-zinc-400"}>
-                  {overview.singbox.running ? `${overview.singbox.activeNodes.length} активных нод` : "ожидание"}
+                  {overview.singbox.running ? `${overview.singbox.activeNodes?.length ?? 0} активных нод` : "ожидание"}
                 </strong>
               </span>
             )}

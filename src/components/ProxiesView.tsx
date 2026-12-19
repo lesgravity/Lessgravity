@@ -71,6 +71,7 @@ export function ProxiesView({
   canManageOwnProxies?: boolean
 }) {
   const [proxies, setProxies] = useState<SanitizedProxy[]>([])
+  const [loading, setLoading] = useState(true)
   const [subscriptions, setSubscriptions] = useState<SubscriptionInfo[]>([])
   const [rules, setRules] = useState<BypassRule[]>([])
   const [singbox, setSingbox] = useState<SingboxInfo | null>(null)
@@ -127,20 +128,24 @@ export function ProxiesView({
   }, [proxies, proxySearch, proxyHealthFilter, proxySort, proxySortDir])
 
   async function load() {
-    const res = await client.get<{
-      proxies: SanitizedProxy[]
-      subscriptions: SubscriptionInfo[]
-      bypassRules: BypassRule[]
-      singbox: SingboxInfo
-      subscriptionHwid?: string
-    }>("/api/proxies")
-    setProxies(res.proxies || [])
-    setSubscriptions(res.subscriptions || [])
-    setRules(res.bypassRules || [])
-    setSingbox(res.singbox || null)
-    const nextHwid = typeof res.subscriptionHwid === "string" ? res.subscriptionHwid : ""
-    setSubscriptionHwid(nextHwid)
-    setHwidDraft(nextHwid)
+    try {
+      const res = await client.get<{
+        proxies: SanitizedProxy[]
+        subscriptions: SubscriptionInfo[]
+        bypassRules: BypassRule[]
+        singbox: SingboxInfo
+        subscriptionHwid?: string
+      }>("/api/proxies")
+      setProxies(res.proxies || [])
+      setSubscriptions(res.subscriptions || [])
+      setRules(res.bypassRules || [])
+      setSingbox(res.singbox || null)
+      const nextHwid = typeof res.subscriptionHwid === "string" ? res.subscriptionHwid : ""
+      setSubscriptionHwid(nextHwid)
+      setHwidDraft(nextHwid)
+    } finally {
+      setLoading(false)
+    }
   }
 
   async function handleSaveHwid() {
@@ -379,7 +384,7 @@ export function ProxiesView({
                     : "bg-amber-500/15 text-amber-300"
               }`}
             >
-              {singbox?.running ? `Running (${singbox.activeNodes.length} nodes)` : singbox?.available ? "Standby" : "Docker Ready"}
+              {singbox?.running ? `Running (${singbox.activeNodes?.length ?? 0} nodes)` : singbox?.available ? "Standby" : "Docker Ready"}
             </span>
           }
         >
@@ -658,7 +663,23 @@ export function ProxiesView({
           ) : undefined
         }
       >
-        {proxies.length === 0 ? (
+        {loading && proxies.length === 0 ? (
+          <div className="space-y-2.5 lg-view-reveal">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={`sk_prx_${idx}`}
+                className="rounded-xl border border-white/[0.06] bg-[#0b0c12] p-3.5 space-y-2"
+              >
+                <div className="flex items-center gap-2">
+                  <div className="h-4 w-44 rounded lg-skeleton" />
+                  <div className="h-4 w-14 rounded lg-skeleton" />
+                  <div className="h-4 w-16 rounded lg-skeleton" />
+                </div>
+                <div className="h-2.5 w-56 rounded lg-skeleton" />
+              </div>
+            ))}
+          </div>
+        ) : proxies.length === 0 ? (
           <div className="py-8 text-center text-xs text-zinc-500">
             Прокси не добавлены (работа напрямую)
           </div>
@@ -698,9 +719,9 @@ export function ProxiesView({
                     )}
                   </div>
                   <div className="text-[11px] font-mono text-zinc-500 truncate">{p.maskedUri}</div>
-                  {Object.keys(p.verifiedDomains).length > 0 && (
+                  {Object.keys(p.verifiedDomains ?? {}).length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {Object.entries(p.verifiedDomains).map(([dom, v]) => (
+                      {Object.entries(p.verifiedDomains ?? {}).map(([dom, v]) => (
                         <span
                           key={dom}
                           className={`text-[10px] font-mono px-2 py-0.5 rounded border ${

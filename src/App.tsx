@@ -38,6 +38,7 @@ import { AdminView } from "./components/AdminView"
 import { CommandPalette, ShortcutsModal, type CommandPaletteItem } from "./components/CommandPalette"
 import { ConnectScreen } from "./components/ConnectScreen"
 import { DashboardView } from "./components/DashboardView"
+import { ErrorBoundary } from "./components/ErrorBoundary"
 import { GatewayView } from "./components/GatewayView"
 import { LessgravityLogo } from "./components/Logo"
 import { MonitorView } from "./components/MonitorView"
@@ -68,6 +69,46 @@ const PROFILES_STORAGE_KEY = "lessgravity:profiles:v1"
 const LAST_PROFILE_ID_KEY = "lg:lastProfileId"
 const MANUAL_DISCONNECT_KEY = "lg:manualDisconnect"
 
+interface BootSplashProps {
+  title: string
+  subtitle: string
+  fading?: boolean
+  overlay?: boolean
+  onCancelAutoConnect?: () => void
+}
+
+function BootSplash({ title, subtitle, fading = false, overlay = false, onCancelAutoConnect }: BootSplashProps) {
+  return (
+    <div
+      className={`${
+        overlay
+          ? "fixed inset-0 z-[100] transition-opacity duration-200 ease-out"
+          : "h-screen w-screen"
+      } ${fading ? "opacity-0 pointer-events-none" : "opacity-100"} bg-[#09090d] text-zinc-100 flex flex-col items-center justify-center gap-4 select-none`}
+    >
+      <div className="p-2.5 rounded-[18px] bg-[radial-gradient(circle_at_50%_0%,rgba(255,255,255,0.06),transparent_70%)] shadow-[0_14px_40px_rgba(0,0,0,0.65)]">
+        <LessgravityLogo size={44} />
+      </div>
+      <div className="text-center space-y-1">
+        <div className="text-sm font-semibold tracking-tight text-white">{title}</div>
+        <div className="text-xs text-zinc-500">{subtitle}</div>
+      </div>
+      <div className="lg-boot-track">
+        <div className="lg-boot-bar" />
+      </div>
+      {onCancelAutoConnect && (
+        <button
+          type="button"
+          onClick={onCancelAutoConnect}
+          className="mt-1 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer"
+        >
+          Выбрать другой сервер
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function App() {
   const { t, lang } = useI18n()
   const [profiles, setProfiles] = useState<ServerProfile[]>([])
@@ -77,6 +118,8 @@ export function App() {
   const [auth, setAuth] = useState<AuthMeResponse | null>(null)
   const [autoConnectingName, setAutoConnectingName] = useState<string | null>(null)
   const [booting, setBooting] = useState(true)
+  const [workspaceReady, setWorkspaceReady] = useState(false)
+  const [bootOverlayMounted, setBootOverlayMounted] = useState(true)
   const [tab, setTab] = useState<NavTab>("workspace")
   // Keep every visited page mounted so switching tabs NEVER resets scroll, prompts, filters or open state!
   const [mountedTabs, setMountedTabs] = useState<Record<NavTab, boolean>>({
@@ -1088,6 +1131,8 @@ export function App() {
     }
     localStorage.setItem(LAST_PROFILE_ID_KEY, enriched.id)
     localStorage.removeItem(MANUAL_DISCONNECT_KEY)
+    setWorkspaceReady(false)
+    setBootOverlayMounted(true)
     setActiveProfile(enriched)
     setAuth(authInfo)
 
@@ -1121,6 +1166,8 @@ export function App() {
     }
     setActiveProfile(null)
     setAuth(null)
+    setWorkspaceReady(false)
+    setBootOverlayMounted(true)
     setTab("workspace")
     setMountedTabs({
       workspace: true,
@@ -1151,33 +1198,36 @@ export function App() {
     }
   }
 
+  useEffect(() => {
+    if (!activeProfile || !auth || !client) return
+    if (workspaceReady) {
+      const unmountTimer = setTimeout(() => setBootOverlayMounted(false), 220)
+      return () => clearTimeout(unmountTimer)
+    }
+    const failSafeTimer = setTimeout(() => setWorkspaceReady(true), 4000)
+    return () => clearTimeout(failSafeTimer)
+  }, [activeProfile?.id, Boolean(auth), Boolean(client), workspaceReady])
+
   if (!activeProfile || !auth || !client) {
     if (booting) {
       return (
-        <div className="h-screen w-screen bg-[#09090d] text-zinc-100 flex flex-col items-center justify-center gap-4">
-          <LessgravityLogo size={42} />
-          <div className="text-center space-y-1">
-            <div className="text-sm font-semibold text-white">
-              {autoConnectingName ? `Подключение к ${autoConnectingName}...` : "Загрузка Lessgravity..."}
-            </div>
-            <div className="text-xs text-zinc-500">
-              {autoConnectingName ? "Восстанавливаем последний сервер" : "Инициализация рабочего пространства"}
-            </div>
-          </div>
-          {autoConnectingName && (
-            <button
-              type="button"
-              onClick={() => {
-                localStorage.setItem(MANUAL_DISCONNECT_KEY, "1")
-                setAutoConnectingName(null)
-                setBooting(false)
-              }}
-              className="mt-1 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer"
-            >
-              Выбрать другой сервер
-            </button>
-          )}
-        </div>
+        <BootSplash
+          title={autoConnectingName ? `Подключение к ${autoConnectingName}...` : "Lessgravity"}
+          subtitle={
+            autoConnectingName
+              ? "Восстанавливаем подключение к серверу..."
+              : "Инициализация рабочего пространства..."
+          }
+          onCancelAutoConnect={
+            autoConnectingName
+              ? () => {
+                  localStorage.setItem(MANUAL_DISCONNECT_KEY, "1")
+                  setAutoConnectingName(null)
+                  setBooting(false)
+                }
+              : undefined
+          }
+        />
       )
     }
     return (
@@ -1930,80 +1980,97 @@ export function App() {
         <div className="flex-1 min-h-0 relative overflow-hidden">
         {mountedTabs.workspace && (
           <div className={tab === "workspace" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <WorkspaceView
-              client={client}
-              isAdmin={isAdmin}
-              quotas={auth.user.quotas}
-              pcBridgeState={pcBridgeState}
-              serverPcOnline={effectivePcOnline}
-              onTogglePcBridge={handleTogglePcBridge}
-              onGoToAccounts={() => switchTab("accounts")}
-              onGoToPlugins={() => switchTab("plugins")}
-            />
+            <ErrorBoundary sectionName="Агент">
+              <WorkspaceView
+                client={client}
+                isAdmin={isAdmin}
+                quotas={auth.user.quotas}
+                pcBridgeState={pcBridgeState}
+                serverPcOnline={effectivePcOnline}
+                onTogglePcBridge={handleTogglePcBridge}
+                onGoToAccounts={() => switchTab("accounts")}
+                onGoToPlugins={() => switchTab("plugins")}
+                onInitialReady={() => setWorkspaceReady(true)}
+              />
+            </ErrorBoundary>
           </div>
         )}
         {mountedTabs.dashboard && (
           <div className={tab === "dashboard" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <DashboardView client={client} isAdmin={isAdmin} onNavigate={(next) => switchTab(next)} />
+            <ErrorBoundary sectionName="Обзор квот">
+              <DashboardView client={client} isAdmin={isAdmin} onNavigate={(next) => switchTab(next)} />
+            </ErrorBoundary>
           </div>
         )}
         {mountedTabs.accounts && (
           <div className={tab === "accounts" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <AccountsView
-              client={client}
-              isAdmin={isAdmin}
-              currentUserId={auth.user.id}
-              quotas={auth.user.quotas}
-            />
+            <ErrorBoundary sectionName="Аккаунты">
+              <AccountsView
+                client={client}
+                isAdmin={isAdmin}
+                currentUserId={auth.user.id}
+                quotas={auth.user.quotas}
+              />
+            </ErrorBoundary>
           </div>
         )}
         {mountedTabs.proxies && canManageProxies && (
           <div className={tab === "proxies" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ProxiesView
-              client={client}
-              isAdmin={isAdmin}
-              canManageOwnProxies={canManageProxies}
-            />
+            <ErrorBoundary sectionName="Прокси">
+              <ProxiesView
+                client={client}
+                isAdmin={isAdmin}
+                canManageOwnProxies={canManageProxies}
+              />
+            </ErrorBoundary>
           </div>
         )}
         {mountedTabs.gateway && (
           <div className={tab === "gateway" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <GatewayView
-              client={client}
-              isAdmin={isAdmin}
-              currentUserId={auth.user.id}
-              onGoToAccounts={() => switchTab("accounts")}
-            />
+            <ErrorBoundary sectionName="API Шлюз">
+              <GatewayView
+                client={client}
+                isAdmin={isAdmin}
+                currentUserId={auth.user.id}
+                onGoToAccounts={() => switchTab("accounts")}
+              />
+            </ErrorBoundary>
           </div>
         )}
         {mountedTabs.monitor && (
           <div className={tab === "monitor" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <MonitorView client={client} isAdmin={isAdmin} />
+            <ErrorBoundary sectionName="Мониторинг">
+              <MonitorView client={client} isAdmin={isAdmin} />
+            </ErrorBoundary>
           </div>
         )}
         {mountedTabs.plugins && (
           <div className={tab === "plugins" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <PluginsView
-              client={client}
-              isAdmin={isAdmin}
-              currentUserId={auth.user.id}
-              quotas={auth.user.quotas}
-              onOpenPluginSettings={(pluginId) =>
-                setSettingsState({ open: true, section: `plugin:${pluginId}` })
-              }
-              onOpenAgentSettings={() =>
-                setSettingsState({ open: true, section: "agent" })
-              }
-            />
+            <ErrorBoundary sectionName="Плагины">
+              <PluginsView
+                client={client}
+                isAdmin={isAdmin}
+                currentUserId={auth.user.id}
+                quotas={auth.user.quotas}
+                onOpenPluginSettings={(pluginId) =>
+                  setSettingsState({ open: true, section: `plugin:${pluginId}` })
+                }
+                onOpenAgentSettings={() =>
+                  setSettingsState({ open: true, section: "agent" })
+                }
+              />
+            </ErrorBoundary>
           </div>
         )}
         {mountedTabs.admin && isAdmin && (
           <div className={tab === "admin" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <AdminView
-              client={client}
-              isLocalDeploy={Boolean(activeProfile.isLocalDocker || auth.server.isLocalDeploy)}
-              onNavigate={(next) => switchTab(next)}
-            />
+            <ErrorBoundary sectionName="Админка">
+              <AdminView
+                client={client}
+                isLocalDeploy={Boolean(activeProfile.isLocalDocker || auth.server.isLocalDeploy)}
+                onNavigate={(next) => switchTab(next)}
+              />
+            </ErrorBoundary>
           </div>
         )}
         </div>
@@ -2021,29 +2088,42 @@ export function App() {
         anchorLeftPx={navCollapsed ? 62 : mainSidebar.width}
         onClose={() => setNotificationsOpen(false)}
       />
-      <SettingsModal
-        open={settingsState.open}
-        initialSection={settingsState.section}
-        client={client}
-        auth={auth}
-        isAdmin={isAdmin}
-        isLocalDocker={isLocalDockerServer}
-        pcBridgeState={pcBridgeState}
-        updateStatus={updateStatus}
-        runtimeClientVersion={runtimeClientVersion}
-        clientUpdateProgress={clientUpdateProgress}
-        dockerUpdateProgress={dockerUpdateProgress}
-        serverSelfUpdateProgress={serverSelfUpdateProgress}
-        onTriggerServerSelfUpdate={triggerServerSelfUpdate}
-        onTogglePcBridge={handleTogglePcBridge}
-        onOpenSessionImport={() => {
-          setSettingsState((prev) => ({ ...prev, open: false }))
-          switchTab("workspace")
-          setTimeout(() => dispatchWorkspaceAction("open_session_import"), 60)
-        }}
-        onRefreshUpdateStatus={refreshUpdateStatus}
-        onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
-      />
+      <ErrorBoundary
+        sectionName="Настройки"
+        onReset={() => setSettingsState((prev) => ({ ...prev, open: false }))}
+      >
+        <SettingsModal
+          open={settingsState.open}
+          initialSection={settingsState.section}
+          client={client}
+          auth={auth}
+          isAdmin={isAdmin}
+          isLocalDocker={isLocalDockerServer}
+          pcBridgeState={pcBridgeState}
+          updateStatus={updateStatus}
+          runtimeClientVersion={runtimeClientVersion}
+          clientUpdateProgress={clientUpdateProgress}
+          dockerUpdateProgress={dockerUpdateProgress}
+          serverSelfUpdateProgress={serverSelfUpdateProgress}
+          onTriggerServerSelfUpdate={triggerServerSelfUpdate}
+          onTogglePcBridge={handleTogglePcBridge}
+          onOpenSessionImport={() => {
+            setSettingsState((prev) => ({ ...prev, open: false }))
+            switchTab("workspace")
+            setTimeout(() => dispatchWorkspaceAction("open_session_import"), 60)
+          }}
+          onRefreshUpdateStatus={refreshUpdateStatus}
+          onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
+        />
+      </ErrorBoundary>
+      {bootOverlayMounted && (
+        <BootSplash
+          overlay
+          fading={workspaceReady}
+          title={activeProfile.name || "Lessgravity"}
+          subtitle="Загрузка проектов, сессий и истории..."
+        />
+      )}
     </div>
   )
 }

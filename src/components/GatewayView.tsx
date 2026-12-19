@@ -361,6 +361,7 @@ export function GatewayView({
 }) {
   const [routes, setRoutes] = useState<ModelRouteRule[]>([])
   const [liveModels, setLiveModels] = useState<UnifiedModel[]>([])
+  const [loading, setLoading] = useState(true)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   // Orchestrator Schema Constructor State
@@ -396,23 +397,27 @@ export function GatewayView({
   const [catalogSortDir, setCatalogSortDir] = useState<"asc" | "desc">("desc")
 
   async function load() {
-    const [rtRes, mRes] = await Promise.all([
-      client.get<{ routes: ModelRouteRule[] }>("/api/model-routes"),
-      client.get<{ data: UnifiedModel[] }>("/v1/models"),
-    ])
-    setRoutes(rtRes.routes || [])
-    const live = mRes.data || []
-    setLiveModels(live)
-    const realOnly = live.filter((m) => m.family !== "router")
-    if (realOnly.length > 0) {
-      setRoles((prev) => {
-        if (prev.worker.model) return prev
-        return createDefaultRoles(realOnly[0].id, realOnly[1]?.id || "")
-      })
-      setGraphDraft((prev) => {
-        const hasAnyModel = prev.nodes.some((n) => Boolean(n.model))
-        return hasAnyModel ? prev : buildGraphTemplate("smart_balanced", realOnly)
-      })
+    try {
+      const [rtRes, mRes] = await Promise.all([
+        client.get<{ routes: ModelRouteRule[] }>("/api/model-routes"),
+        client.get<{ data: UnifiedModel[] }>("/v1/models"),
+      ])
+      setRoutes(rtRes.routes || [])
+      const live = mRes.data || []
+      setLiveModels(live)
+      const realOnly = live.filter((m) => m.family !== "router")
+      if (realOnly.length > 0) {
+        setRoles((prev) => {
+          if (prev.worker.model) return prev
+          return createDefaultRoles(realOnly[0].id, realOnly[1]?.id || "")
+        })
+        setGraphDraft((prev) => {
+          const hasAnyModel = prev.nodes.some((n) => Boolean(n.model))
+          return hasAnyModel ? prev : buildGraphTemplate("smart_balanced", realOnly)
+        })
+      }
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -1000,7 +1005,21 @@ export function GatewayView({
           </div>
         )}
 
-        {realModels.length === 0 ? (
+        {loading && realModels.length === 0 ? (
+          <div className="space-y-2 lg-view-reveal">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={`sk_gw_${idx}`}
+                className="flex items-center justify-between gap-3 rounded-lg bg-[#0b0c12] px-3 py-2.5"
+              >
+                <div className="h-3.5 w-40 rounded lg-skeleton" />
+                <div className="h-4 w-24 rounded lg-skeleton" />
+                <div className="h-3 w-12 rounded lg-skeleton" />
+                <div className="h-3 w-10 rounded lg-skeleton" />
+              </div>
+            ))}
+          </div>
+        ) : realModels.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0b0c12] p-8 text-center space-y-3">
             <KeyRound className="w-7 h-7 text-zinc-500 mx-auto" />
             <div className="text-sm font-medium text-zinc-200">Нет подключённых моделей</div>
@@ -1615,7 +1634,21 @@ export function GatewayView({
           ) : undefined
         }
       >
-        {realModels.length === 0 ? (
+        {loading && realModels.length === 0 ? (
+          <div className="space-y-2 lg-view-reveal">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={`sk_gw_${idx}`}
+                className="flex items-center justify-between gap-3 rounded-lg bg-[#0b0c12] px-3 py-2.5"
+              >
+                <div className="h-3.5 w-40 rounded lg-skeleton" />
+                <div className="h-4 w-24 rounded lg-skeleton" />
+                <div className="h-3 w-12 rounded lg-skeleton" />
+                <div className="h-3 w-10 rounded lg-skeleton" />
+              </div>
+            ))}
+          </div>
+        ) : realModels.length === 0 ? (
           <div className="py-8 text-center text-xs text-zinc-500">
             Список пуст — подключите хотя бы один аккаунт во вкладке «Аккаунты».
           </div>

@@ -105,7 +105,10 @@ interface WorkspaceViewProps {
   onTogglePcBridge: (enabled: boolean) => void
   onGoToAccounts?: () => void
   onGoToPlugins?: () => void
+  onInitialReady?: () => void
 }
+
+const LAST_SESSION_ID_KEY = "lg:lastSessionId"
 
 export function WorkspaceView({
   client,
@@ -116,6 +119,7 @@ export function WorkspaceView({
   onTogglePcBridge,
   onGoToAccounts,
   onGoToPlugins,
+  onInitialReady,
 }: WorkspaceViewProps) {
   useDisplayCurrency()
   const canUsePcBridge = isAdmin || (quotas ? quotas.canUsePcBridge : true)
@@ -131,6 +135,15 @@ export function WorkspaceView({
   const [projects, setProjects] = useState<AgentProject[]>([])
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [initialLoading, setInitialLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [sessionLoading, setSessionLoading] = useState(false)
+  const activeSessionIdRef = useRef<string | null>(null)
+  activeSessionIdRef.current = activeSessionId
+  const skipNextSessionEffectIdRef = useRef<string | null>(null)
+  const initialReadyFiredRef = useRef(false)
+  const onInitialReadyRef = useRef(onInitialReady)
+  onInitialReadyRef.current = onInitialReady
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({})
   const [projectModalState, setProjectModalState] = useState<{
     open: boolean
@@ -358,98 +371,148 @@ export function WorkspaceView({
     ]
   )
 
-  async function loadSessionsAndModels() {
-    const [sessRes, modelsRes, appRes, harnessesRes] = await Promise.all([
-      client.get<{ sessions: AgentSession[]; projects?: AgentProject[] }>("/api/sessions"),
-      client.get<{ data: UnifiedModel[] }>("/v1/models"),
-      client.get<{ approvals: PcApproval[] }>("/api/pc-approvals?status=pending"),
-      client.get<{ harnesses: HarnessRecord[] }>("/api/harnesses").catch(() => ({ harnesses: [] })),
-    ])
-    setSessions(sessRes.sessions)
-    if (Array.isArray(sessRes.projects)) setProjects(sessRes.projects)
-    setModels(modelsRes.data || [])
-    setApprovals(appRes.approvals || [])
-    if (Array.isArray(harnessesRes.harnesses)) setHarnesses(harnessesRes.harnesses)
-    if (!activeSessionId && sessRes.sessions.length > 0) {
-      setActiveSessionId(sessRes.sessions[0].id)
-      setSelectedModel(sessRes.sessions[0].model || "auto")
-      setSelectedHarness(normalizeClientHarnessId(sessRes.sessions[0].runtime))
-      setSelectedHarnessTarget(
-        sessRes.sessions[0].metadata?.harnessTarget === "pc" ? "pc" : "sandbox"
-      )
+  async function loadSessionsAndModels(opts?: { isInitialBoot?: boolean }) {
+    if (opts?.isInitialBoot) {
+      setInitialLoading(true)
+      setLoadError(null)
+    }
+    try {
+      const modelsPromise = client.get<{ data: UnifiedModel[] }>("/v1/models").catch(() => ({ data: [] }))
+      const approvalsPromise = client
+        .get<{ approvals: PcApproval[] }>("/api/pc-approvals?status=pending")
+        .catch(() => ({ approvals: [] }))
+      const harnessesPromise = client
+        .get<{ harnesses: HarnessRecord[] }>("/api/harnesses")
+        .catch(() => ({ harnesses: [] }))
+
+      const sessRes = await client.get<{ sessions: AgentSession[]; projects?: AgentProject[] }>("/api/sessions")
+      setSessions(sessRes.sessions)
+      if (Array.isArray(sessRes.projects)) setProjects(sessRes.projects)
+      setLoadError(null)
+
+      let bootDetailsPromise: Promise<void> | null = null
+      if (!activeSessionIdRef.current && sessRes.sessions.length > 0) {
+        const savedId = localStorage.getItem(LAST_SESSION_ID_KEY)
+        const preferredSession =
+          (savedId ? sessRes.sessions.find((s) => s.id === savedId) : undefined) || sessRes.sessions[0]
+        skipNextSessionEffectIdRef.current = preferredSession.id
+        setSessionLoading(true)
+        setActiveSessionId(preferredSession.id)
+        localStorage.setItem(LAST_SESSION_ID_KEY, preferredSession.id)
+        setSelectedModel(preferredSession.model || "auto")
+        setSelectedHarness(normalizeClientHarnessId(preferredSession.runtime))
+        setSelectedHarnessTarget(
+          preferredSession.metadata?.harnessTarget === "pc" ? "pc" : "sandbox"
+        )
+        bootDetailsPromise = loadSessionDetails(preferredSession.id).catch(() => {})
+      }
+
+      const [modelsRes, appRes, harnessesRes] = await Promise.all([
+        modelsPromise,
+        approvalsPromise,
+        harnessesPromise,
+        bootDetailsPromise ?? Promise.resolve(),
+      ])
+      if (Array.isArray(modelsRes.data) && modelsRes.data.length > 0) {
+        setModels(modelsRes.data)
+      }
+      setApprovals(appRes.approvals || [])
+      if (Array.isArray(harnessesRes.harnesses) && harnessesRes.harnesses.length > 0) {
+        setHarnesses(harnessesRes.harnesses)
+      }
+    } catch (err) {
+      if (opts?.isInitialBoot) {
+        setLoadError(err instanceof Error ? err.message : "Не удалось загрузить сессии")
+      }
+      throw err
+    } finally {
+      if (opts?.isInitialBoot) {
+        setInitialLoading(false)
+        setSessionLoading(false)
+        if (!initialReadyFiredRef.current) {
+          initialReadyFiredRef.current = true
+          onInitialReadyRef.current?.()
+        }
+      }
     }
   }
 
   async function loadSessionDetails(sessionId: string) {
     const loadSeq = ++sessionLoadSeqRef.current
-    const [detail, filesRes] = await Promise.all([
-      client.get<{
-        session: AgentSession
-        messages: SessionMessage[]
-        pendingApprovals: PcApproval[]
-        pendingQuestion?: AgentQuestionPrompt | null
-        queue?: QueuedSessionMessage[]
-        terminals?: SessionTerminalInfo[]
-        tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
-        context?: SessionContextStatus
-        subagents?: SessionSubagentsSnapshot
-      }>(`/api/sessions/${sessionId}`),
-      client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`).catch(() => ({
-        files: [],
-      })),
-    ])
-    // Guard against stale responses when the user switches sessions rapidly
-    if (sessionLoadSeqRef.current !== loadSeq) return
-    setMessages(detail.messages || [])
-    setTerminals(Array.isArray(detail.terminals) ? detail.terminals : [])
-    setContextStatus(detail.context || null)
-    setActiveTempDir(detail.tempDir || null)
-    setPendingQuestion(detail.pendingQuestion || null)
-    const loadedSubagents = Array.isArray(detail.subagents?.runs) ? detail.subagents!.runs : []
-    setSubagentRuns(loadedSubagents)
-    setSubagentPeerMessages(
-      Array.isArray(detail.subagents?.peerMessages) ? detail.subagents!.peerMessages : []
-    )
-    setSelectedSubagentId((prev) =>
-      prev && loadedSubagents.some((r) => r.subagentId === prev)
-        ? prev
-        : loadedSubagents[loadedSubagents.length - 1]?.subagentId || null
-    )
-    setQueuedMessages(
-      Array.isArray(detail.queue)
-        ? detail.queue
-        : Array.isArray(detail.session.metadata?.queuedMessages)
-          ? detail.session.metadata!.queuedMessages!
-          : []
-    )
-    const loadedPlan = detail.session.metadata?.plan
-    setActivePlan(
-      loadedPlan && Array.isArray(loadedPlan.steps) && loadedPlan.steps.length > 0
-        ? loadedPlan
-        : null
-    )
-    setSessions((prev) => prev.map((s) => (s.id === detail.session.id ? detail.session : s)))
-    if (detail.session.status === "idle" || detail.session.status === "error") {
-      setLiveStage(null)
-      setRunStartedAt(null)
-    } else if (
-      detail.session.status === "running" ||
-      detail.session.status === "awaiting_pc_approval"
-    ) {
-      const lastUser = [...(detail.messages || [])].reverse().find((m) => m.role === "user")
-      const fallbackTs = lastUser?.createdAt ? Date.parse(lastUser.createdAt) : Date.now()
-      setRunStartedAt((prev) => prev ?? (Number.isFinite(fallbackTs) ? fallbackTs : Date.now()))
+    try {
+      const [detail, filesRes] = await Promise.all([
+        client.get<{
+          session: AgentSession
+          messages: SessionMessage[]
+          pendingApprovals: PcApproval[]
+          pendingQuestion?: AgentQuestionPrompt | null
+          queue?: QueuedSessionMessage[]
+          terminals?: SessionTerminalInfo[]
+          tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
+          context?: SessionContextStatus
+          subagents?: SessionSubagentsSnapshot
+        }>(`/api/sessions/${sessionId}`),
+        client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`).catch(() => ({
+          files: [],
+        })),
+      ])
+      // Guard against stale responses when the user switches sessions rapidly
+      if (sessionLoadSeqRef.current !== loadSeq) return
+      setMessages(detail.messages || [])
+      setTerminals(Array.isArray(detail.terminals) ? detail.terminals : [])
+      setContextStatus(detail.context || null)
+      setActiveTempDir(detail.tempDir || null)
+      setPendingQuestion(detail.pendingQuestion || null)
+      const loadedSubagents = Array.isArray(detail.subagents?.runs) ? detail.subagents!.runs : []
+      setSubagentRuns(loadedSubagents)
+      setSubagentPeerMessages(
+        Array.isArray(detail.subagents?.peerMessages) ? detail.subagents!.peerMessages : []
+      )
+      setSelectedSubagentId((prev) =>
+        prev && loadedSubagents.some((r) => r.subagentId === prev)
+          ? prev
+          : loadedSubagents[loadedSubagents.length - 1]?.subagentId || null
+      )
+      setQueuedMessages(
+        Array.isArray(detail.queue)
+          ? detail.queue
+          : Array.isArray(detail.session.metadata?.queuedMessages)
+            ? detail.session.metadata!.queuedMessages!
+            : []
+      )
+      const loadedPlan = detail.session.metadata?.plan
+      setActivePlan(
+        loadedPlan && Array.isArray(loadedPlan.steps) && loadedPlan.steps.length > 0
+          ? loadedPlan
+          : null
+      )
+      setSessions((prev) => prev.map((s) => (s.id === detail.session.id ? detail.session : s)))
+      if (detail.session.status === "idle" || detail.session.status === "error") {
+        setLiveStage(null)
+        setRunStartedAt(null)
+      } else if (
+        detail.session.status === "running" ||
+        detail.session.status === "awaiting_pc_approval"
+      ) {
+        const lastUser = [...(detail.messages || [])].reverse().find((m) => m.role === "user")
+        const fallbackTs = lastUser?.createdAt ? Date.parse(lastUser.createdAt) : Date.now()
+        setRunStartedAt((prev) => prev ?? (Number.isFinite(fallbackTs) ? fallbackTs : Date.now()))
+      }
+      setSelectedModel(detail.session.model || "auto")
+      setSelectedHarness(normalizeClientHarnessId(detail.session.runtime))
+      setSelectedHarnessTarget(detail.session.metadata?.harnessTarget === "pc" ? "pc" : "sandbox")
+      if (detail.session.metadata?.permissionMode) {
+        setPermissionMode(detail.session.metadata.permissionMode)
+      }
+      if (detail.session.metadata?.reasoningEffort) {
+        setSelectedEffort(detail.session.metadata.reasoningEffort)
+      }
+      setSandboxFiles(filesRes.files || [])
+    } finally {
+      if (sessionLoadSeqRef.current === loadSeq) {
+        setSessionLoading(false)
+      }
     }
-    setSelectedModel(detail.session.model || "auto")
-    setSelectedHarness(normalizeClientHarnessId(detail.session.runtime))
-    setSelectedHarnessTarget(detail.session.metadata?.harnessTarget === "pc" ? "pc" : "sandbox")
-    if (detail.session.metadata?.permissionMode) {
-      setPermissionMode(detail.session.metadata.permissionMode)
-    }
-    if (detail.session.metadata?.reasoningEffort) {
-      setSelectedEffort(detail.session.metadata.reasoningEffort)
-    }
-    setSandboxFiles(filesRes.files || [])
   }
 
   async function refreshSandboxFiles(sessionId: string) {
@@ -498,7 +561,8 @@ export function WorkspaceView({
   }
 
   useEffect(() => {
-    loadSessionsAndModels().catch(() => {})
+    initialReadyFiredRef.current = false
+    loadSessionsAndModels({ isInitialBoot: true }).catch(() => {})
     client
       .get<{ settings: Partial<ServerSettings> }>("/api/settings")
       .then((r) => {
@@ -549,7 +613,14 @@ export function WorkspaceView({
 
   useEffect(() => {
     if (activeSessionId) {
+      localStorage.setItem(LAST_SESSION_ID_KEY, activeSessionId)
+      if (skipNextSessionEffectIdRef.current === activeSessionId) {
+        skipNextSessionEffectIdRef.current = null
+        return
+      }
       resetStreamingBuffers()
+      setMessages([])
+      setSessionLoading(true)
       setActiveTools({})
       setLiveStage(null)
       setActivePlan(null)
@@ -565,6 +636,7 @@ export function WorkspaceView({
       setSubagentLiveBuffers({})
       loadSessionDetails(activeSessionId).catch(() => {})
     } else {
+      setSessionLoading(false)
       setActivePlan(null)
       setQueuedMessages([])
       setPendingQuestion(null)
@@ -1823,6 +1895,8 @@ export function WorkspaceView({
         <>
           <SessionsSidebar
             width={sessionsPanel.width}
+            loading={initialLoading}
+            error={loadError}
             projects={projects}
             sessions={sessions}
             filteredSessions={filteredSortedSessions}
@@ -1846,6 +1920,9 @@ export function WorkspaceView({
               handleDeleteSession(id).catch(() => {})
             }}
             onOpenImport={isElectron ? () => setImportModalOpen(true) : undefined}
+            onRetry={() => {
+              loadSessionsAndModels({ isInitialBoot: true }).catch(() => {})
+            }}
             onClose={() => setShowSessionsPane(false)}
           />
           <ResizeHandle
@@ -1951,6 +2028,8 @@ export function WorkspaceView({
                   </span>
                 )}
               </div>
+            ) : initialLoading ? (
+              <div className="h-3.5 w-36 rounded-md lg-skeleton" />
             ) : (
               <span className="text-xs text-zinc-500">Новая сессия</span>
             )}
@@ -2095,7 +2174,9 @@ export function WorkspaceView({
           <div
             data-lg-chat-feed="1"
             className={`w-full mx-auto ${
-              timelineEntries.length === 0 ? "h-full" : "space-y-4 pt-3 pb-5"
+              !initialLoading && !sessionLoading && timelineEntries.length === 0
+                ? "h-full"
+                : "space-y-4 pt-3 pb-5"
             } ${
               uiPrefs.chatWidth === "compact"
                 ? "max-w-3xl"
@@ -2106,7 +2187,27 @@ export function WorkspaceView({
                     : "max-w-5xl"
             }`}
           >
-          {timelineEntries.length === 0 ? (
+          {initialLoading || (sessionLoading && messages.length === 0) ? (
+            <div className="space-y-5 pt-4 pb-6 lg-view-reveal">
+              <div className="flex justify-end">
+                <div className="w-56 sm:w-72 rounded-2xl rounded-br-sm border border-white/[0.06] bg-[#14151c] p-3.5 space-y-2">
+                  <div className="h-3 w-4/5 rounded lg-skeleton ml-auto" />
+                  <div className="h-3 w-1/2 rounded lg-skeleton ml-auto" />
+                </div>
+              </div>
+              <div className="max-w-2xl rounded-2xl rounded-bl-sm border border-white/[0.06] bg-[#0e0f15] p-4 space-y-2.5">
+                <div className="h-3 w-3/4 rounded lg-skeleton" />
+                <div className="h-3 w-full rounded lg-skeleton" />
+                <div className="h-3 w-5/6 rounded lg-skeleton" />
+                <div className="h-2.5 w-32 rounded lg-skeleton pt-1" />
+              </div>
+              <div className="max-w-xl rounded-2xl rounded-bl-sm border border-white/[0.05] bg-[#0e0f15]/80 p-4 space-y-2">
+                <div className="h-3 w-2/3 rounded lg-skeleton" />
+                <div className="h-3 w-11/12 rounded lg-skeleton" />
+              </div>
+              <div className="text-center text-[11px] text-zinc-500 pt-1">Загрузка диалога...</div>
+            </div>
+          ) : timelineEntries.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4 lg-fade-up">
               <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-600/25 to-cyan-500/20 border border-violet-500/30 flex items-center justify-center shadow-lg shadow-violet-950/30">
                 <Bot className="w-7 h-7 text-violet-300" />

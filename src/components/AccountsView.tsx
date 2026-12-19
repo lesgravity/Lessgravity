@@ -95,6 +95,7 @@ export function AccountsView({
   const [refreshingAll, setRefreshingAll] = useState(false)
   const [refreshingQuotas, setRefreshingQuotas] = useState(false)
   const [stats, setStats] = useState<AccountsStatsResponse | null>(null)
+  const [accountsLoading, setAccountsLoading] = useState(true)
   const [statsLoading, setStatsLoading] = useState(true)
   const [statsOpen, setStatsOpen] = useState(false)
   const [editingAccount, setEditingAccount] = useState<SanitizedAccount | null>(null)
@@ -134,14 +135,18 @@ export function AccountsView({
   }
 
   async function load() {
-    const [accRes, prxRes] = await Promise.all([
-      client.get<{ accounts: SanitizedAccount[]; recommendedId: string | null }>("/api/accounts"),
-      client.get<{ proxies: SanitizedProxy[]; subscriptions?: ProxySubscriptionSummary[] }>("/api/proxies"),
-    ])
-    setAccounts(accRes.accounts || [])
-    setRecommendedId(accRes.recommendedId)
-    setProxies(prxRes.proxies || [])
-    setSubscriptions(prxRes.subscriptions || [])
+    try {
+      const [accRes, prxRes] = await Promise.all([
+        client.get<{ accounts: SanitizedAccount[]; recommendedId: string | null }>("/api/accounts"),
+        client.get<{ proxies: SanitizedProxy[]; subscriptions?: ProxySubscriptionSummary[] }>("/api/proxies"),
+      ])
+      setAccounts(accRes.accounts || [])
+      setRecommendedId(accRes.recommendedId)
+      setProxies(prxRes.proxies || [])
+      setSubscriptions(prxRes.subscriptions || [])
+    } finally {
+      setAccountsLoading(false)
+    }
   }
 
   async function loadStats() {
@@ -572,7 +577,27 @@ export function AccountsView({
       )}
 
       {/* Accounts Grid/List or Empty State */}
-      {accounts.length === 0 ? (
+      {accountsLoading && accounts.length === 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 lg-view-reveal">
+          {[0, 1, 2].map((idx) => (
+            <div
+              key={`sk_acc_${idx}`}
+              className="rounded-2xl border border-white/[0.06] bg-[#101118] p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="h-4 w-32 rounded lg-skeleton" />
+                <div className="h-5 w-16 rounded-md lg-skeleton" />
+              </div>
+              <div className="h-2.5 w-44 rounded lg-skeleton" />
+              <div className="h-2 w-full rounded-full lg-skeleton" />
+              <div className="flex justify-between pt-1">
+                <div className="h-3 w-20 rounded lg-skeleton" />
+                <div className="h-3 w-24 rounded lg-skeleton" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : accounts.length === 0 ? (
         <PanelCard title="Подписки">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-5">
             {PROVIDER_CARDS.filter((c) => c.category === "subscription").map((card) => (
