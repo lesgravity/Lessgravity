@@ -2115,9 +2115,10 @@ export function App() {
           onTriggerServerSelfUpdate={triggerServerSelfUpdate}
           onTogglePcBridge={handleTogglePcBridge}
           onOpenSessionImport={() => {
-            setSettingsState((prev) => ({ ...prev, open: false }))
-            switchTab("workspace")
-            setTimeout(() => dispatchWorkspaceAction("open_session_import"), 60)
+            setSettingsState({ open: true, section: "import" })
+          }}
+          onSessionsImported={() => {
+            dispatchWorkspaceAction("refresh_sessions")
           }}
           onRefreshUpdateStatus={refreshUpdateStatus}
           onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}

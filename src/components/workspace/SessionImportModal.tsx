@@ -24,6 +24,13 @@ import type {
   ExternalSessionImportItem,
 } from "../../types"
 
+interface SessionImportPanelProps {
+  client: EngineApiClient
+  embedded?: boolean
+  onClose?: () => void
+  onImported: () => void
+}
+
 interface SessionImportModalProps {
   open: boolean
   client: EngineApiClient
@@ -111,7 +118,12 @@ function parseBundleJsonPayload(rawText: string, fileName: string): ExternalSess
   return results
 }
 
-export function SessionImportModal({ open, client, onClose, onImported }: SessionImportModalProps) {
+export function SessionImportPanel({
+  client,
+  embedded = false,
+  onClose,
+  onImported,
+}: SessionImportPanelProps) {
   const [scanning, setScanning] = useState(false)
   const [importing, setImporting] = useState(false)
   const [apps, setApps] = useState<DiscoveredAiAppSummary[]>([])
@@ -170,10 +182,10 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
   }
 
   useEffect(() => {
-    if (open && isElectron) {
+    if (isElectron) {
       scanPc()
     }
-  }, [open])
+  }, [isElectron])
 
   const appVisibleCounts = useMemo(() => {
     const map = new Map<string, number>()
@@ -541,67 +553,58 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
     }
   }
 
-  if (!open) return null
-
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 lg-fade-in"
-      onClick={onClose}
-    >
-      <div
-        data-lg-no-spotlight="1"
-        className="w-full max-w-4xl h-[82vh] rounded-2xl border border-white/[0.1] bg-[#090a0f] shadow-2xl flex flex-col overflow-hidden lg-modal-panel"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".json,.lg-session.json"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            handleBundleFilesPicked(e.target.files)
-            e.target.value = ""
-          }}
-        />
+    <div className={embedded ? "flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-[#090a0f]" : "w-full h-full flex flex-col overflow-hidden"}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,.lg-session.json"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          handleBundleFilesPicked(e.target.files)
+          e.target.value = ""
+        }}
+      />
 
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-white/[0.08] bg-[#06070b] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center text-zinc-200 shrink-0">
-              <Download className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-white truncate">
-                Импорт сессий и проектов
-              </h2>
-              <p className="text-[11px] text-zinc-500 truncate">
-                Полный перенос истории, шагов, субагентов, планов, статистики и файлов
-              </p>
-            </div>
+      {/* Header */}
+      <div className="px-5 py-3.5 border-b border-white/[0.08] bg-[#06070b] flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center text-zinc-200 shrink-0">
+            <Download className="w-4 h-4" />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-white truncate">
+              Импорт сессий и проектов
+            </h2>
+            <p className="text-[11px] text-zinc-500 truncate">
+              Полный перенос истории, шагов, субагентов, планов, статистики и файлов
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={importing}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
+            title="Импортировать файл формата .lg-session.json"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Файл (.lg-session.json)</span>
+          </button>
+          {isElectron && (
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={importing}
+              onClick={scanPc}
+              disabled={scanning || importing}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
-              title="Импортировать файл формата .lg-session.json"
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Файл (.lg-session.json)</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
+              <span>Сканировать</span>
             </button>
-            {isElectron && (
-              <button
-                type="button"
-                onClick={scanPc}
-                disabled={scanning || importing}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
-                <span>Сканировать</span>
-              </button>
-            )}
+          )}
+          {!embedded && onClose && (
             <button
               type="button"
               onClick={onClose}
@@ -609,8 +612,9 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
             >
               <X className="w-4 h-4" />
             </button>
-          </div>
+          )}
         </div>
+      </div>
 
         {/* Loaded .lg-session.json Bundles (both Desktop & Web UI) */}
         {loadedBundles.length > 0 && (
@@ -886,13 +890,15 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
-            >
-              Закрыть
-            </button>
+            {!embedded && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
+              >
+                Закрыть
+              </button>
+            )}
             <button
               type="button"
               disabled={importing || totalSelectedCount === 0}
@@ -904,6 +910,23 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
             </button>
           </div>
         </div>
+    </div>
+  )
+}
+
+export function SessionImportModal({ open, client, onClose, onImported }: SessionImportModalProps) {
+  if (!open) return null
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 lg-fade-in"
+      onClick={onClose}
+    >
+      <div
+        data-lg-no-spotlight="1"
+        className="w-full max-w-4xl h-[82vh] rounded-2xl border border-white/[0.1] bg-[#090a0f] shadow-2xl flex flex-col overflow-hidden lg-modal-panel"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <SessionImportPanel client={client} onClose={onClose} onImported={onImported} />
       </div>
     </div>
   )

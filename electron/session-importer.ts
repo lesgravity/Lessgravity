@@ -522,11 +522,50 @@ function collectBoundedDirFiles(
   return { files, count: files.length }
 }
 
+function stripUnsafeUtf8Chars(s: string): string {
+  if (!s) return s
+  let out = s.includes("\u0000") ? s.replace(/\u0000/g, "") : s
+  if (/[\uD800-\uDFFF]/.test(out)) {
+    let fixed = ""
+    for (let i = 0; i < out.length; i++) {
+      const code = out.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = i + 1 < out.length ? out.charCodeAt(i + 1) : 0
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          fixed += out[i] + out[i + 1]
+          i++
+        } else {
+          fixed += "\uFFFD"
+        }
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        fixed += "\uFFFD"
+      } else {
+        fixed += out[i]
+      }
+    }
+    out = fixed
+  }
+  return out
+}
+
+function sanitizeJsonStringsDeep<T>(value: T): T {
+  if (typeof value === "string") return stripUnsafeUtf8Chars(value) as unknown as T
+  if (Array.isArray(value)) return value.map((v) => sanitizeJsonStringsDeep(v)) as unknown as T
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeJsonStringsDeep(v)
+    }
+    return out as T
+  }
+  return value
+}
+
 function safeReadText(filePath: string, maxBytes = 64 * 1024 * 1024): string | null {
   try {
     const st = statSync(filePath)
     if (!st.isFile() || st.size > maxBytes) return null
-    return readFileSync(filePath, "utf8")
+    return stripUnsafeUtf8Chars(readFileSync(filePath, "utf8"))
   } catch {
     return null
   }
@@ -3706,30 +3745,32 @@ export function readExternalSessionsForImport(
         ? migrateEphemeralWorkspaceFiles(legacyWorkspaceDir, userDataDir, t.externalKey)
         : {}
 
-    out.push({
-      externalKey: t.externalKey,
-      sourceApp: APP_LABELS[t.sourceApp] || t.sourceApp,
-      title: parsed.title,
-      projectName: realProjectRoot ? basename(realProjectRoot) : undefined,
-      projectRootPath: realProjectRoot || undefined,
-      ...(migrated.migratedAppDataDir ? { migratedAppDataDir: migrated.migratedAppDataDir } : {}),
-      ...(migrated.importedFiles ? { importedFiles: migrated.importedFiles } : {}),
-      ...(parsed.importedTempFiles ? { importedTempFiles: parsed.importedTempFiles } : {}),
-      model: parsed.model || undefined,
-      ...(parsed.runtime ? { runtime: parsed.runtime } : {}),
-      ...(parsed.harnessSessionId ? { harnessSessionId: parsed.harnessSessionId } : {}),
-      ...(parsed.systemPrompt ? { systemPrompt: parsed.systemPrompt } : {}),
-      ...(parsed.gitRepoUrl ? { gitRepoUrl: parsed.gitRepoUrl } : {}),
-      ...(parsed.gitBranch ? { gitBranch: parsed.gitBranch } : {}),
-      ...(parsed.reasoningEffort ? { reasoningEffort: parsed.reasoningEffort } : {}),
-      ...(parsed.permissionMode ? { permissionMode: parsed.permissionMode } : {}),
-      ...(parsed.plan ? { plan: parsed.plan } : {}),
-      ...(parsed.subagents ? { subagents: parsed.subagents } : {}),
-      ...(parsed.subagentMessages ? { subagentMessages: parsed.subagentMessages } : {}),
-      createdAt: parsed.createdAt,
-      updatedAt: parsed.updatedAt,
-      messages: parsed.messages,
-    })
+    out.push(
+      sanitizeJsonStringsDeep({
+        externalKey: t.externalKey,
+        sourceApp: APP_LABELS[t.sourceApp] || t.sourceApp,
+        title: parsed.title,
+        projectName: realProjectRoot ? basename(realProjectRoot) : undefined,
+        projectRootPath: realProjectRoot || undefined,
+        ...(migrated.migratedAppDataDir ? { migratedAppDataDir: migrated.migratedAppDataDir } : {}),
+        ...(migrated.importedFiles ? { importedFiles: migrated.importedFiles } : {}),
+        ...(parsed.importedTempFiles ? { importedTempFiles: parsed.importedTempFiles } : {}),
+        model: parsed.model || undefined,
+        ...(parsed.runtime ? { runtime: parsed.runtime } : {}),
+        ...(parsed.harnessSessionId ? { harnessSessionId: parsed.harnessSessionId } : {}),
+        ...(parsed.systemPrompt ? { systemPrompt: parsed.systemPrompt } : {}),
+        ...(parsed.gitRepoUrl ? { gitRepoUrl: parsed.gitRepoUrl } : {}),
+        ...(parsed.gitBranch ? { gitBranch: parsed.gitBranch } : {}),
+        ...(parsed.reasoningEffort ? { reasoningEffort: parsed.reasoningEffort } : {}),
+        ...(parsed.permissionMode ? { permissionMode: parsed.permissionMode } : {}),
+        ...(parsed.plan ? { plan: parsed.plan } : {}),
+        ...(parsed.subagents ? { subagents: parsed.subagents } : {}),
+        ...(parsed.subagentMessages ? { subagentMessages: parsed.subagentMessages } : {}),
+        createdAt: parsed.createdAt,
+        updatedAt: parsed.updatedAt,
+        messages: parsed.messages,
+      })
+    )
   }
   return out
 }

@@ -510,6 +510,16 @@ export function PromptComposer({
                     </div>
                   </div>
                   <div className="overflow-y-auto p-1.5 space-y-1">
+                    {selectedHarness === "claude-code" &&
+                      filteredModels.some(
+                        (m) =>
+                          m.providers.length > 0 &&
+                          m.providers.every((p) => p === "antigravity")
+                      ) && (
+                        <div className="mx-1 mb-1 px-2.5 py-1.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] text-[10px] text-amber-200/90 leading-snug">
+                          Для <strong>Claude Code</strong> используйте <strong>Авто</strong> или модели не из Antigravity (Copilot, OpenAI, Anthropic, Local). Серверы Google Antigravity блокируют CLI Claude Code.
+                        </div>
+                      )}
                     {filteredModels.length === 0 ? (
                       <div className="p-4 text-center space-y-2.5">
                         <div className="text-xs text-zinc-400">
@@ -533,6 +543,10 @@ export function PromptComposer({
                     ) : (
                       filteredModels.map((m) => {
                         const isOrch = Boolean(m.isOrchestrator || m.isProfile)
+                        const isAntigravityOnlyForClaude =
+                          selectedHarness === "claude-code" &&
+                          m.providers.length > 0 &&
+                          m.providers.every((p) => p === "antigravity")
                         return (
                           <button
                             key={m.id}
@@ -541,10 +555,17 @@ export function PromptComposer({
                               onSelectModel(m)
                               onOpenPickerChange(null)
                             }}
+                            title={
+                              isAntigravityOnlyForClaude
+                                ? "Серверы Google Antigravity отклоняют запросы от Claude Code CLI — используйте оболочку Vanilla"
+                                : undefined
+                            }
                             className={`w-full text-left px-3 py-2 rounded-xl transition cursor-pointer ${
                               selectedModel === m.id
                                 ? "bg-violet-600/20 border border-violet-500/40"
-                                : "hover:bg-white/[0.05] border border-transparent"
+                                : isAntigravityOnlyForClaude
+                                  ? "opacity-60 hover:opacity-90 hover:bg-white/[0.04] border border-transparent"
+                                  : "hover:bg-white/[0.05] border border-transparent"
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -555,6 +576,11 @@ export function PromptComposer({
                                 <span className="text-xs font-semibold text-zinc-100 truncate">
                                   {m.displayName}
                                 </span>
+                                {isAntigravityOnlyForClaude && (
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                                    Только Vanilla
+                                  </span>
+                                )}
                                 {isOrch && (
                                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/35 shrink-0">
                                     Оркестратор

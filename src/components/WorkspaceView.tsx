@@ -970,6 +970,8 @@ export function WorkspaceView({
         handleExportSessionJson(activeSession.id).catch(() => {})
       } else if (detail.type === "open_session_import") {
         setImportModalOpen(true)
+      } else if (detail.type === "refresh_sessions") {
+        loadSessionsAndModels().catch(() => {})
       }
     }
     const onEsc = (e: KeyboardEvent) => {
@@ -1498,6 +1500,8 @@ export function WorkspaceView({
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
       await client.post(`/api/sessions/${activeSessionId}/continue`, {
         model: selectedModel,
+        runtime: selectedHarness,
+        harnessTarget: selectedHarnessTarget,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       })
@@ -1924,8 +1928,16 @@ export function WorkspaceView({
     }
     const metaInt = activeSession.metadata?.interrupted
     const lastMsg = messages[messages.length - 1]
+    const lastUsage = (lastMsg.usage || {}) as Record<string, unknown>
     const lastIsError =
-      lastMsg.role === "assistant" && lastMsg.content.startsWith("Error during agent execution:")
+      lastMsg.role === "assistant" &&
+      (lastUsage.isError === true ||
+        lastUsage.error === true ||
+        lastMsg.content.startsWith("Error during agent execution:") ||
+        lastMsg.content.startsWith("Ошибка выполнения:") ||
+        lastMsg.content.startsWith("API Error:") ||
+        lastMsg.content.startsWith("Google Antigravity отклонил") ||
+        /^(?:Claude Code|Codex|OpenCode|Gemini CLI)\s+завершил/i.test(lastMsg.content.trim()))
     const lastMsgAgeMs = lastMsg.createdAt ? Date.now() - Date.parse(lastMsg.createdAt) : Infinity
     const staleUnansweredUser =
       lastMsg.role === "user" && (!Number.isFinite(lastMsgAgeMs) || lastMsgAgeMs > 8_000)
@@ -2715,7 +2727,7 @@ export function WorkspaceView({
               onClick={() => {
                 handleContinue().catch(() => {})
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer shadow-md shadow-emerald-950/40 shrink-0 transition"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-zinc-200 disabled:opacity-40 text-xs font-semibold text-black cursor-pointer shadow-md shadow-black/40 shrink-0 transition"
             >
               <Play className="w-3.5 h-3.5 fill-current" /> Продолжить работу
             </button>

@@ -1194,7 +1194,15 @@ export function groupSessionMessages(
     }
 
     const finalText = finalMessage?.content || ""
-    const isErrorFinal = finalText.startsWith("Error during agent execution:")
+    const finalUsage = (finalMessage?.usage || {}) as Record<string, unknown>
+    const isErrorFinal =
+      finalUsage.isError === true ||
+      finalUsage.error === true ||
+      finalText.startsWith("Error during agent execution:") ||
+      finalText.startsWith("Ошибка выполнения:") ||
+      finalText.startsWith("API Error:") ||
+      finalText.startsWith("Google Antigravity отклонил") ||
+      /^(?:Claude Code|Codex|OpenCode|Gemini CLI)\s+завершил/i.test(finalText.trim())
     const runningTool = [...steps].reverse().find((s) => s.kind === "tool" && s.status === "running")
     const liveStatusLabel =
       live.liveStage?.label ||
