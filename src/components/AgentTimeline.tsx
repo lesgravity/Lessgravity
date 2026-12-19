@@ -18,6 +18,7 @@ import {
   Layers,
   ListTodo,
   Loader2,
+  MessageSquareText,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -28,6 +29,7 @@ import {
   XCircle,
 } from "lucide-react"
 import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency } from "../api"
+import { readLocalUiPreferences, type UiPreferences } from "../theme"
 import type { SessionMessage } from "../types"
 import { copyText, downloadFromSrc, openContextMenu } from "./ContextMenu"
 import { MarkdownContent } from "./MarkdownContent"
@@ -1127,6 +1129,7 @@ interface AgentTurnCardProps {
   onRegenerate: (msg: SessionMessage) => void
   onRevert: (msg: SessionMessage) => void
   onOpenFile?: (path: string, isPc?: boolean) => void
+  onInspectSubagent?: (subagentId: string) => void
 }
 
 function StageIcon({ phase }: { phase?: string }) {
@@ -1162,17 +1165,27 @@ export function AgentTurnCard({
   onRegenerate,
   onRevert,
   onOpenFile,
+  onInspectSubagent,
 }: AgentTurnCardProps) {
   useDisplayCurrency()
+  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => readLocalUiPreferences())
+  useEffect(() => {
+    const sync = () => setUiPrefs(readLocalUiPreferences())
+    window.addEventListener("lg:ui-prefs-changed", sync)
+    return () => window.removeEventListener("lg:ui-prefs-changed", sync)
+  }, [])
   const hasToolSteps = turn.steps.some((s) => s.kind === "tool" || s.kind === "note")
   const hasThinkingOnly = turn.steps.length > 0 && !hasToolSteps
-  // Expanded while actively running; ALWAYS auto-collapsed once finished (user can click to expand anytime)
-  const [timelineOpen, setTimelineOpen] = useState<boolean>(() => turn.isLive)
+  const [timelineOpen, setTimelineOpen] = useState<boolean>(
+    () => turn.isLive || (uiPrefs.autoExpandThinking && hasThinkingOnly)
+  )
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
   const [stageElapsedMs, setStageElapsedMs] = useState<number>(0)
   const [liveTurnElapsedMs, setLiveTurnElapsedMs] = useState<number>(0)
   const liveTurnMountAnchorRef = useRef<number>(Date.now())
   const timelineCardRef = useRef<HTMLDivElement>(null)
+  const stickySentinelRef = useRef<HTMLDivElement>(null)
+  const [isHeaderStuck, setIsHeaderStuck] = useState(false)
 
   const prevIsLiveRef = useRef(turn.isLive)
   useEffect(() => {
@@ -1220,6 +1233,29 @@ export function AgentTurnCard({
   const showTimeline = turn.steps.length > 0 || turn.isLive
   const canToggleBody = turn.steps.length > 0
   const isExpanded = timelineOpen && turn.steps.length > 0
+
+  useEffect(() => {
+    if (!isExpanded) {
+      setIsHeaderStuck(false)
+      return
+    }
+    const sentinel = stickySentinelRef.current
+    if (!sentinel || typeof IntersectionObserver === "undefined") return
+    const rootEl = sentinel.closest<HTMLElement>('[data-lg-chat-scroll="1"]') || null
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0]
+        if (!entry) return
+        const stuck =
+          !entry.isIntersecting &&
+          entry.boundingClientRect.top <= (entry.rootBounds?.top ?? 0) + 2
+        setIsHeaderStuck(stuck)
+      },
+      { root: rootEl, threshold: [0, 1] }
+    )
+    obs.observe(sentinel)
+    return () => obs.disconnect()
+  }, [isExpanded])
 
   const summaryHeaderText = (() => {
     if (turn.isLive) return turn.liveStage?.label || turn.liveStatusLabel
@@ -1490,6 +1526,7 @@ export function AgentTurnCard({
               : "border-white/[0.08] bg-[#10111c]/90"
           }`}
         >
+          <div ref={stickySentinelRef} className="h-px w-full pointer-events-none" />
           <button
             type="button"
             disabled={!canToggleBody}
@@ -1508,13 +1545,17 @@ export function AgentTurnCard({
                 return next
               })
             }}
-            className={`sticky top-0 z-20 w-full px-3 py-2 flex items-center justify-between gap-2 text-xs transition ${
+            className={`lg-sticky-timeline-bar sticky -top-px z-30 -mt-px w-full px-3 py-2 flex items-center justify-between gap-2 text-xs transition-[background-color,border-color,box-shadow] ${
               isExpanded
-                ? turn.isLive
-                  ? turn.liveStage?.phase === "awaiting_approval"
-                    ? "rounded-t-xl border-b border-amber-400/45 shadow-[0_6px_18px_rgba(0,0,0,0.75)]"
-                    : "rounded-t-xl border-b border-violet-400/40 shadow-[0_6px_18px_rgba(0,0,0,0.75)]"
-                  : "rounded-t-xl border-b border-white/[0.18] shadow-[0_6px_18px_rgba(0,0,0,0.7)]"
+                ? isHeaderStuck
+                  ? turn.isLive
+                    ? "rounded-none border-b border-white/[0.22] shadow-[0_10px_24px_-4px_rgba(0,0,0,0.96)]"
+                    : "rounded-none border-b border-white/[0.2] shadow-[0_10px_24px_-4px_rgba(0,0,0,0.94)]"
+                  : turn.isLive
+                    ? turn.liveStage?.phase === "awaiting_approval"
+                      ? "rounded-t-xl border-b border-amber-400/45 shadow-[0_6px_18px_rgba(0,0,0,0.75)]"
+                      : "rounded-t-xl border-b border-violet-400/40 shadow-[0_6px_18px_rgba(0,0,0,0.75)]"
+                    : "rounded-t-xl border-b border-white/[0.18] shadow-[0_6px_18px_rgba(0,0,0,0.7)]"
                 : "rounded-xl"
             } ${
               turn.isLive
@@ -1775,6 +1816,20 @@ export function AgentTurnCard({
                                           {parsed.toolPreset}
                                         </span>
                                       )}
+                                      {typeof parsed.subagentId === "string" &&
+                                        parsed.subagentId &&
+                                        onInspectSubagent && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onInspectSubagent(String(parsed.subagentId))
+                                            }
+                                            className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-white/[0.12] bg-white/[0.05] hover:bg-white/[0.12] text-[10px] text-zinc-100 cursor-pointer"
+                                          >
+                                            <MessageSquareText className="w-3 h-3" />
+                                            Чат сабагента →
+                                          </button>
+                                        )}
                                     </div>
                                     <div className="text-xs text-zinc-200 max-h-64 overflow-y-auto">
                                       <MarkdownContent content={parsed.report} compact />
@@ -1804,6 +1859,20 @@ export function AgentTurnCard({
                                             {typeof r.steps === "number" ? ` · ${r.steps} ш.` : ""}
                                           </span>
                                         </div>
+                                        {typeof r.subagentId === "string" &&
+                                          r.subagentId &&
+                                          onInspectSubagent && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onInspectSubagent(String(r.subagentId))
+                                              }
+                                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-white/[0.12] bg-white/[0.05] hover:bg-white/[0.12] text-[10px] text-zinc-100 cursor-pointer"
+                                            >
+                                              <MessageSquareText className="w-3 h-3" />
+                                              Открыть чат →
+                                            </button>
+                                          )}
                                         <div className="text-xs text-zinc-200 max-h-48 overflow-y-auto">
                                           <MarkdownContent
                                             content={String(r.report || r.error || "(пусто)")}
@@ -1945,7 +2014,7 @@ export function AgentTurnCard({
                 { title: "Ответ модели", subtitle: `${displayAnswer.length} симв.` }
               )
             }
-            className="rounded-2xl rounded-bl-sm border border-white/[0.08] bg-[#12131e] px-4 py-3 text-sm text-zinc-100 leading-relaxed min-w-0 break-words"
+            className="lg-chat-bubble rounded-2xl rounded-bl-sm border border-white/[0.08] bg-[#12131e] px-4 py-3 text-sm text-zinc-100 leading-relaxed min-w-0 break-words"
           >
             <MarkdownContent content={displayAnswer} />
             {turn.isLive && turn.liveText && (
@@ -2076,7 +2145,7 @@ export function AgentTurnCard({
             {turn.liveStage?.label || turn.liveStatusLabel}
           </span>
         </div>
-      ) : (
+      ) : uiPrefs.showMessageFooters ? (
         <div className="flex flex-wrap items-center justify-between gap-2 pl-1 pr-0.5 text-[10px] text-zinc-500">
           {/* Execution metadata for EVERY completed response */}
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono min-w-0">
@@ -2128,7 +2197,7 @@ export function AgentTurnCard({
             )}
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   )
 }

@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react"
 import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency, type EngineApiClient } from "../api"
+import { readLocalUiPreferences, type UiPreferences } from "../theme"
 import { toast } from "../toast"
 import { downloadBlob } from "../utils/format"
 import {
@@ -53,6 +54,7 @@ import {
 import { SessionImportModal } from "./workspace/SessionImportModal"
 import { SessionsSidebar } from "./workspace/SessionsSidebar"
 import { SessionResourcesModal } from "./workspace/SessionResourcesModal"
+import type { SubagentLiveBuffer } from "./workspace/SubagentsPanel"
 import {
   EFFORT_META,
   exportSessionToMarkdown,
@@ -81,14 +83,23 @@ import type {
   PcBridgeState,
   PcPermissionMode,
   QueuedSessionMessage,
+  ServerSettings,
   SessionMessage,
   SessionPlan,
+  SessionSubagentsSnapshot,
   SessionTerminalInfo,
+  SubagentPeerMessage,
+  SubagentRunDetail,
+  SubagentRunSummary,
+  SubagentTranscriptEntry,
   UnifiedModel,
+  UserQuotas,
 } from "../types"
 
 interface WorkspaceViewProps {
   client: EngineApiClient
+  isAdmin?: boolean
+  quotas?: UserQuotas
   pcBridgeState: PcBridgeState | null
   serverPcOnline: boolean
   onTogglePcBridge: (enabled: boolean) => void
@@ -98,6 +109,8 @@ interface WorkspaceViewProps {
 
 export function WorkspaceView({
   client,
+  isAdmin = true,
+  quotas,
   pcBridgeState,
   serverPcOnline,
   onTogglePcBridge,
@@ -105,6 +118,16 @@ export function WorkspaceView({
   onGoToPlugins,
 }: WorkspaceViewProps) {
   useDisplayCurrency()
+  const canUsePcBridge = isAdmin || (quotas ? quotas.canUsePcBridge : true)
+  const canUseSandbox = isAdmin || (quotas ? quotas.canUseSandbox : true)
+  const [allowUserHarnesses, setAllowUserHarnesses] = useState(false)
+  const allowExternalHarnesses = isAdmin || allowUserHarnesses
+  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => readLocalUiPreferences())
+  useEffect(() => {
+    const sync = () => setUiPrefs(readLocalUiPreferences())
+    window.addEventListener("lg:ui-prefs-changed", sync)
+    return () => window.removeEventListener("lg:ui-prefs-changed", sync)
+  }, [])
   const [projects, setProjects] = useState<AgentProject[]>([])
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
@@ -140,13 +163,13 @@ export function WorkspaceView({
   const [selectedHarness, setSelectedHarness] = useState<HarnessId>("vanilla")
   const [selectedHarnessTarget, setSelectedHarnessTarget] = useState<HarnessExecutionTarget>("sandbox")
   const [selectedEffort, setSelectedEffort] = useState<EffortLevel>(() => {
-    const saved = localStorage.getItem("lg:reasoningEffort") as EffortLevel | null
-    return saved && saved in EFFORT_META ? saved : "medium"
+    const saved = (localStorage.getItem("lg:reasoningEffort") || readLocalUiPreferences().defaultReasoningEffort) as EffortLevel | ""
+    return saved && saved in EFFORT_META ? (saved as EffortLevel) : "medium"
   })
   const [queuedMessages, setQueuedMessages] = useState<QueuedSessionMessage[]>([])
   const [pendingQuestion, setPendingQuestion] = useState<AgentQuestionPrompt | null>(null)
   const [permissionMode, setPermissionMode] = useState<PcPermissionMode>(() => {
-    const saved = localStorage.getItem("lg:permissionMode")
+    const saved = localStorage.getItem("lg:permissionMode") || readLocalUiPreferences().defaultPermissionMode
     return saved === "ask_always" || saved === "ask_smart" || saved === "full_access"
       ? saved
       : "ask_always"
@@ -173,7 +196,16 @@ export function WorkspaceView({
     () => localStorage.getItem("lg:panel:showSandbox") === "true"
   )
   const sessionsPanel = useResizableWidth("lg:panel:sessionsWidth", 256, 190, 440)
-  const sandboxPanel = useResizableWidth("lg:panel:sandboxWidth", 320, 230, 580)
+  const sandboxPanel = useResizableWidth("lg:panel:sandboxWidth", 340, 280, 620)
+  const [rightPanelTab, setRightPanelTab] = useState<"files" | "terminals" | "subagents">(
+    canUseSandbox ? "files" : "subagents"
+  )
+  const [subagentRuns, setSubagentRuns] = useState<SubagentRunSummary[]>([])
+  const [subagentPeerMessages, setSubagentPeerMessages] = useState<SubagentPeerMessage[]>([])
+  const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null)
+  const [selectedSubagentDetail, setSelectedSubagentDetail] = useState<SubagentRunDetail | null>(null)
+  const [loadingSubagentDetail, setLoadingSubagentDetail] = useState(false)
+  const [subagentLiveBuffers, setSubagentLiveBuffers] = useState<Record<string, SubagentLiveBuffer>>({})
 
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
   const [editingText, setEditingText] = useState("")
@@ -360,8 +392,11 @@ export function WorkspaceView({
         terminals?: SessionTerminalInfo[]
         tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
         context?: SessionContextStatus
+        subagents?: SessionSubagentsSnapshot
       }>(`/api/sessions/${sessionId}`),
-      client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`),
+      client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`).catch(() => ({
+        files: [],
+      })),
     ])
     // Guard against stale responses when the user switches sessions rapidly
     if (sessionLoadSeqRef.current !== loadSeq) return
@@ -370,6 +405,16 @@ export function WorkspaceView({
     setContextStatus(detail.context || null)
     setActiveTempDir(detail.tempDir || null)
     setPendingQuestion(detail.pendingQuestion || null)
+    const loadedSubagents = Array.isArray(detail.subagents?.runs) ? detail.subagents!.runs : []
+    setSubagentRuns(loadedSubagents)
+    setSubagentPeerMessages(
+      Array.isArray(detail.subagents?.peerMessages) ? detail.subagents!.peerMessages : []
+    )
+    setSelectedSubagentId((prev) =>
+      prev && loadedSubagents.some((r) => r.subagentId === prev)
+        ? prev
+        : loadedSubagents[loadedSubagents.length - 1]?.subagentId || null
+    )
     setQueuedMessages(
       Array.isArray(detail.queue)
         ? detail.queue
@@ -454,12 +499,53 @@ export function WorkspaceView({
 
   useEffect(() => {
     loadSessionsAndModels().catch(() => {})
+    client
+      .get<{ settings: Partial<ServerSettings> }>("/api/settings")
+      .then((r) => {
+        if (typeof r?.settings?.allowUserHarnesses === "boolean") {
+          setAllowUserHarnesses(r.settings.allowUserHarnesses)
+        }
+      })
+      .catch(() => {})
     return () => {
       if (streamRafRef.current !== null) cancelAnimationFrame(streamRafRef.current)
       if (sessionsRefreshTimerRef.current) clearTimeout(sessionsRefreshTimerRef.current)
       if (sandboxRefreshTimerRef.current) clearTimeout(sandboxRefreshTimerRef.current)
     }
   }, [client])
+
+  useEffect(() => {
+    if (!activeSessionId || !selectedSubagentId) {
+      setSelectedSubagentDetail(null)
+      return
+    }
+    let cancelled = false
+    setLoadingSubagentDetail(true)
+    client
+      .get<{ run: SubagentRunDetail; peerMessages?: SubagentPeerMessage[] }>(
+        `/api/sessions/${activeSessionId}/subagents/${selectedSubagentId}`
+      )
+      .then((res) => {
+        if (cancelled) return
+        if (res.run) setSelectedSubagentDetail(res.run)
+        if (Array.isArray(res.peerMessages) && res.peerMessages.length > 0) {
+          setSubagentPeerMessages((prev) => {
+            const byId = new Map(prev.map((m) => [m.id, m]))
+            for (const pm of res.peerMessages!) byId.set(pm.id, pm)
+            return Array.from(byId.values())
+          })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSelectedSubagentDetail(null)
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSubagentDetail(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [client, activeSessionId, selectedSubagentId])
 
   useEffect(() => {
     if (activeSessionId) {
@@ -472,6 +558,11 @@ export function WorkspaceView({
       replacePreviewFile(null)
       setContextStatus(null)
       setTerminals([])
+      setSubagentRuns([])
+      setSubagentPeerMessages([])
+      setSelectedSubagentId(null)
+      setSelectedSubagentDetail(null)
+      setSubagentLiveBuffers({})
       loadSessionDetails(activeSessionId).catch(() => {})
     } else {
       setActivePlan(null)
@@ -479,6 +570,11 @@ export function WorkspaceView({
       setPendingQuestion(null)
       setContextStatus(null)
       setTerminals([])
+      setSubagentRuns([])
+      setSubagentPeerMessages([])
+      setSelectedSubagentId(null)
+      setSelectedSubagentDetail(null)
+      setSubagentLiveBuffers({})
     }
   }, [activeSessionId])
 
@@ -623,6 +719,119 @@ export function WorkspaceView({
         }
       } else if (event.type === "account.updated" || event.type === "routes.updated") {
         scheduleSessionsRefresh(350)
+      } else if (event.type === "session.subagent" && event.sessionId === activeSessionId) {
+        const p = (event.payload || {}) as Record<string, unknown>
+        const subId = String(p.subagentId || "")
+        if (!subId) return
+        const st = String(p.status || "")
+        if (st === "delta") {
+          if (readLocalUiPreferences().subagentLiveStream === false) return
+          const textDelta = typeof p.textDelta === "string" ? p.textDelta : ""
+          const thinkingDelta = typeof p.thinkingDelta === "string" ? p.thinkingDelta : ""
+          if (textDelta || thinkingDelta) {
+            setSubagentLiveBuffers((prev) => {
+              const cur = prev[subId] || { text: "", thinking: "" }
+              return {
+                ...prev,
+                [subId]: {
+                  text: cur.text + textDelta,
+                  thinking: cur.thinking + thinkingDelta,
+                },
+              }
+            })
+          }
+          return
+        }
+        if (st === "entry" && p.entry && typeof p.entry === "object") {
+          const entry = p.entry as SubagentTranscriptEntry
+          setSubagentLiveBuffers((prev) => {
+            if (!(subId in prev)) return prev
+            const next = { ...prev }
+            delete next[subId]
+            return next
+          })
+          setSelectedSubagentDetail((prev) => {
+            if (!prev || prev.subagentId !== subId) return prev
+            if (prev.transcript.some((e) => e.index === entry.index)) return prev
+            return { ...prev, transcript: [...prev.transcript, entry] }
+          })
+          setSubagentRuns((prev) =>
+            prev.map((r) =>
+              r.subagentId === subId ? { ...r, messageCount: r.messageCount + 1 } : r
+            )
+          )
+          return
+        }
+        if (st === "message" && p.peerMessage && typeof p.peerMessage === "object") {
+          const pm = p.peerMessage as SubagentPeerMessage
+          setSubagentPeerMessages((prev) => (prev.some((x) => x.id === pm.id) ? prev : [...prev, pm]))
+          return
+        }
+        const normalizedStatus: SubagentRunSummary["status"] =
+          st === "completed" ? "completed" : st === "error" ? "error" : "running"
+        setSubagentRuns((prev) => {
+          const idx = prev.findIndex((r) => r.subagentId === subId)
+          const nowIso = new Date().toISOString()
+          const base: SubagentRunSummary =
+            idx >= 0
+              ? { ...prev[idx] }
+              : {
+                  subagentId: subId,
+                  name: String(p.agent || "subagent"),
+                  role: String(p.role || "Subagent"),
+                  model: String(p.model || selectedModel),
+                  toolPreset: String(p.toolPreset || "research"),
+                  status: normalizedStatus,
+                  step: Number(p.step || 0),
+                  maxSteps: Number(p.maxSteps || 15),
+                  taskPreview: String(p.taskPreview || ""),
+                  messageCount: 0,
+                  startedAt: nowIso,
+                }
+          if (typeof p.agent === "string" && p.agent) base.name = p.agent
+          if (typeof p.role === "string" && p.role) base.role = p.role
+          if (typeof p.model === "string" && p.model) base.model = p.model
+          if (typeof p.toolPreset === "string" && p.toolPreset) base.toolPreset = p.toolPreset
+          if (typeof p.step === "number") base.step = p.step
+          if (typeof p.maxSteps === "number") base.maxSteps = p.maxSteps
+          if (typeof p.taskPreview === "string" && p.taskPreview) base.taskPreview = p.taskPreview
+          if (typeof p.reportPreview === "string") base.summaryPreview = p.reportPreview
+          if (typeof p.error === "string") base.error = p.error
+          if (typeof p.finishedAt === "string") base.finishedAt = p.finishedAt
+          base.status = normalizedStatus
+          if (idx >= 0) {
+            const copy = [...prev]
+            copy[idx] = base
+            return copy
+          }
+          return [...prev, base]
+        })
+        if (st === "started") {
+          setSelectedSubagentId((prev) => prev || subId)
+        }
+        if (st === "completed" || st === "error") {
+          setSubagentLiveBuffers((prev) => {
+            if (!(subId in prev)) return prev
+            const next = { ...prev }
+            delete next[subId]
+            return next
+          })
+          client
+            .get<{ run: SubagentRunDetail }>(`/api/sessions/${activeSessionId}/subagents/${subId}`)
+            .then((res) => {
+              if (res.run) {
+                setSelectedSubagentDetail((cur) =>
+                  cur && cur.subagentId === subId ? res.run : cur
+                )
+              }
+            })
+            .catch(() => {})
+        }
+      } else if (event.type === "settings.updated") {
+        const s = event.payload?.settings as Partial<ServerSettings> | undefined
+        if (s && typeof s.allowUserHarnesses === "boolean") {
+          setAllowUserHarnesses(s.allowUserHarnesses)
+        }
       } else if (event.type === "harnesses.updated" || event.type === "pc_bridge.status") {
         client
           .get<{ harnesses: HarnessRecord[] }>("/api/harnesses")
@@ -643,13 +852,31 @@ export function WorkspaceView({
   const isActivelyStreaming = Boolean(streamingText || streamingThinking)
   useEffect(() => {
     const el = scrollRef.current
-    if (!isNearBottomRef.current || !el) return
+    if (!uiPrefs.autoScroll || !isNearBottomRef.current || !el) return
     if (isActivelyStreaming) {
       el.scrollTop = el.scrollHeight
     } else {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
     }
-  }, [messages, streamingText, streamingThinking, activeTools, liveStage, approvals, isActivelyStreaming])
+  }, [
+    messages,
+    streamingText,
+    streamingThinking,
+    activeTools,
+    liveStage,
+    approvals,
+    isActivelyStreaming,
+    uiPrefs.autoScroll,
+  ])
+
+  async function handleStopSubagent(subagentId: string) {
+    if (!activeSessionId) return
+    try {
+      await client.post(`/api/sessions/${activeSessionId}/subagents/${subagentId}/stop`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Не удалось остановить сабагента")
+    }
+  }
 
   // Global actions from Command Palette & keyboard shortcuts (⌘N, ⌘B, ⌘\, Esc)
   useEffect(() => {
@@ -1769,13 +1996,22 @@ export function WorkspaceView({
                 type="button"
                 onClick={() => toggleSandboxPane(true)}
                 className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer"
-                title="Открыть песочницу"
+                title={canUseSandbox ? "Открыть песочницу и сабагентов" : "Открыть панель сабагентов"}
               >
-                <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Песочница</span>
-                {sandboxFileCount > 0 && (
+                {canUseSandbox ? (
+                  <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
+                ) : (
+                  <Bot className="w-3.5 h-3.5 text-zinc-300" />
+                )}
+                <span>{canUseSandbox ? "Песочница" : "Сабагенты"}</span>
+                {canUseSandbox && sandboxFileCount > 0 && (
                   <span className="px-1 rounded bg-cyan-500/20 text-cyan-300 font-mono text-[10px]">
                     {sandboxFileCount}
+                  </span>
+                )}
+                {subagentRuns.filter((r) => r.status === "running").length > 0 && (
+                  <span className="px-1 rounded bg-white/[0.1] text-zinc-100 font-mono text-[10px] animate-pulse">
+                    {subagentRuns.filter((r) => r.status === "running").length}
                   </span>
                 )}
                 <PanelRightOpen className="w-3.5 h-3.5 text-zinc-400" />
@@ -1836,18 +2072,17 @@ export function WorkspaceView({
           </div>
         )}
 
-        {/* Docked Plan Tracker Bar (flush beneath the Top Session Bar with crisp bottom contrast border) */}
-        {activePlan && (
-          <PlanTrackerWidget
-            plan={activePlan}
-            isRunning={activeSession?.status === "running"}
-          />
-        )}
-
-        {/* Messages Feed */}
+        {/* Messages Feed (+ Floating Top-Right Collapsible Plan Island) */}
         <div className="flex-1 min-h-0 relative z-0 isolate flex flex-col">
+          {activePlan && (
+            <PlanTrackerWidget
+              plan={activePlan}
+              isRunning={activeSession?.status === "running"}
+            />
+          )}
           <div
             ref={scrollRef}
+            data-lg-chat-scroll="1"
             onScroll={() => {
               const el = scrollRef.current
               if (!el) return
@@ -1855,7 +2090,18 @@ export function WorkspaceView({
               isNearBottomRef.current = near
               setShowScrollBottom(!near && messages.length > 2)
             }}
-            className="flex-1 overflow-y-auto px-6 pt-3 pb-5 space-y-4 relative min-w-0"
+            className="flex-1 overflow-y-auto px-6 pt-3 pb-5 relative min-w-0"
+          >
+          <div
+            className={`space-y-4 w-full mx-auto ${
+              uiPrefs.chatWidth === "compact"
+                ? "max-w-3xl"
+                : uiPrefs.chatWidth === "wide"
+                  ? "max-w-7xl"
+                  : uiPrefs.chatWidth === "full"
+                    ? "max-w-none"
+                    : "max-w-5xl"
+            }`}
           >
           {timelineEntries.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4 lg-fade-up">
@@ -2057,7 +2303,7 @@ export function WorkspaceView({
                                 { title: "Сообщение", subtitle: `${m.content.length} симв.` }
                               )
                             }
-                            className="max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border border-violet-500/35 px-4 py-3 text-sm text-zinc-100 space-y-2"
+                            className="lg-chat-bubble max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border border-violet-500/35 px-4 py-3 text-sm text-zinc-100 space-y-2"
                           >
                             {m.attachments && m.attachments.length > 0 && (
                               <div className="flex flex-wrap gap-2">
@@ -2136,53 +2382,55 @@ export function WorkspaceView({
                               </div>
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 pr-1 w-full">
-                            {userMetaItems.length > 0 && (
-                              <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[10px] font-mono text-zinc-500 min-w-0">
-                                {userMetaItems.map((item, idx) => (
-                                  <span key={item.key} className="inline-flex items-center gap-1.5 min-w-0">
-                                    {idx > 0 && <span className="text-zinc-600 select-none">·</span>}
-                                    {item.node}
-                                  </span>
-                                ))}
+                          {uiPrefs.showMessageFooters && (
+                            <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 pr-1 w-full">
+                              {userMetaItems.length > 0 && (
+                                <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[10px] font-mono text-zinc-500 min-w-0">
+                                  {userMetaItems.map((item, idx) => (
+                                    <span key={item.key} className="inline-flex items-center gap-1.5 min-w-0">
+                                      {idx > 0 && <span className="text-zinc-600 select-none">·</span>}
+                                      {item.node}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition text-zinc-400 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyText(m.id, m.content)}
+                                  className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                                  title={copiedMsgId === m.id ? "Скопировано" : "Копировать сообщение"}
+                                >
+                                  {copiedMsgId === m.id ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={actionBusyId === m.id}
+                                  onClick={() => {
+                                    setEditingMsgId(m.id)
+                                    setEditingText(m.content)
+                                  }}
+                                  className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                                  title="Изменить запрос и перезапустить отсюда"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={actionBusyId === m.id}
+                                  onClick={() => handleRevertMessage(m, true)}
+                                  className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
+                                  title="Отменить этот шаг и откатить изменения файлов в песочнице"
+                                >
+                                  <Undo2 className="w-3.5 h-3.5" />
+                                </button>
                               </div>
-                            )}
-                            <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition text-zinc-400 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleCopyText(m.id, m.content)}
-                                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                                title={copiedMsgId === m.id ? "Скопировано" : "Копировать сообщение"}
-                              >
-                                {copiedMsgId === m.id ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={actionBusyId === m.id}
-                                onClick={() => {
-                                  setEditingMsgId(m.id)
-                                  setEditingText(m.content)
-                                }}
-                                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                                title="Изменить запрос и перезапустить отсюда"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={actionBusyId === m.id}
-                                onClick={() => handleRevertMessage(m, true)}
-                                className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
-                                title="Отменить этот шаг и откатить изменения файлов в песочнице"
-                              >
-                                <Undo2 className="w-3.5 h-3.5" />
-                              </button>
                             </div>
-                          </div>
+                          )}
                         </>
                       )}
                     </div>
@@ -2202,11 +2450,17 @@ export function WorkspaceView({
                     onOpenFile={(p) => {
                       handleOpenFileFromTimeline(p).catch(() => {})
                     }}
+                    onInspectSubagent={(subId) => {
+                      toggleSandboxPane(true)
+                      setRightPanelTab("subagents")
+                      setSelectedSubagentId(subId)
+                    }}
                   />
                 </div>
               )
             })
           )}
+          </div>
           </div>
 
           {/* Scroll-to-bottom button — clean bottom-right inside the messages feed */}
@@ -2352,6 +2606,8 @@ export function WorkspaceView({
           onCompactContext={() => {
             handleCompactContext().catch(() => {})
           }}
+          allowExternalHarnesses={allowExternalHarnesses}
+          canUsePcBridge={canUsePcBridge}
         />
       </div>
 
@@ -2359,7 +2615,7 @@ export function WorkspaceView({
         <>
           <ResizeHandle
             side="left"
-            onDelta={(dx) => sandboxPanel.setWidth((w) => Math.max(230, Math.min(580, w + dx)))}
+            onDelta={(dx) => sandboxPanel.setWidth((w) => Math.max(280, Math.min(620, w + dx)))}
             onReset={sandboxPanel.reset}
           />
           <SandboxInspector
@@ -2369,6 +2625,19 @@ export function WorkspaceView({
             sandboxFiles={sandboxFiles}
             terminals={terminals}
             pcOnline={serverPcOnline}
+            canUseSandbox={canUseSandbox}
+            activeTab={rightPanelTab}
+            onActiveTabChange={setRightPanelTab}
+            subagents={subagentRuns}
+            subagentPeerMessages={subagentPeerMessages}
+            selectedSubagentId={selectedSubagentId}
+            selectedSubagentDetail={selectedSubagentDetail}
+            loadingSubagentDetail={loadingSubagentDetail}
+            subagentLiveBuffers={subagentLiveBuffers}
+            onSelectSubagent={setSelectedSubagentId}
+            onStopSubagent={(subId) => {
+              handleStopSubagent(subId).catch(() => {})
+            }}
             previewFile={previewFile}
             editableDraft={editableDraft}
             savingDraft={savingDraft}

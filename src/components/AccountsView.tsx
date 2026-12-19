@@ -28,7 +28,7 @@ import {
 } from "../api"
 import { toast } from "../toast"
 import { downloadBlob } from "../utils/format"
-import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy } from "../types"
+import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy, UserQuotas } from "../types"
 import {
   AccountApiBillingView,
   AccountLocalServerView,
@@ -67,10 +67,18 @@ import {
 export function AccountsView({
   client,
   isAdmin,
+  currentUserId,
+  quotas,
 }: {
   client: EngineApiClient
   isAdmin: boolean
+  currentUserId?: string
+  quotas?: UserQuotas
 }) {
+  const canAddAccounts = isAdmin || !quotas || quotas.canAddOwnAccounts
+  const canManageProxies = isAdmin || !quotas || quotas.canManageOwnProxies
+  const canModifyAccount = (acc: SanitizedAccount) =>
+    isAdmin || (Boolean(currentUserId) && acc.ownerUserId === currentUserId)
   useDisplayCurrency()
   const [accounts, setAccounts] = useState<SanitizedAccount[]>([])
   const [recommendedId, setRecommendedId] = useState<string | null>(null)
@@ -428,45 +436,53 @@ export function AccountsView({
               <List className="w-4 h-4" />
             </button>
           </div>
-          <button
-            type="button"
-            disabled={refreshingAll || accounts.length === 0}
-            onClick={handleRefreshAll}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 disabled:opacity-45 border border-violet-500/35 text-xs font-medium text-violet-200 cursor-pointer transition"
-            title="Обновить все аккаунты"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? "animate-spin" : ""}`} />
-            {refreshingAll ? "Обновление..." : "Обновить все"}
-          </button>
-          <button
-            type="button"
-            onClick={handleExport}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" /> Экспорт
-          </button>
-          <button
-            type="button"
-            onClick={() => setAddModal({ tab: "import" })}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" /> Импорт JSON
-          </button>
-          <button
-            type="button"
-            onClick={() => setAddModal({ tab: "local" })}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-200 cursor-pointer transition"
-            title="Автоматически найти запущенные локальные API (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM и др.) и подключить в 1 клик"
-          >
-            <Cpu className="w-3.5 h-3.5" /> Локальные API
-          </button>
-          <button
-            type="button"
-            onClick={() => setAddModal({ tab: "quick" })}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-xs font-semibold text-white cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" /> Войти в аккаунт
-          </button>
+          {(isAdmin || accounts.some((a) => currentUserId && a.ownerUserId === currentUserId)) && (
+            <>
+              <button
+                type="button"
+                disabled={refreshingAll || accounts.length === 0}
+                onClick={handleRefreshAll}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 disabled:opacity-45 border border-violet-500/35 text-xs font-medium text-violet-200 cursor-pointer transition"
+                title="Обновить все аккаунты"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? "animate-spin" : ""}`} />
+                {refreshingAll ? "Обновление..." : "Обновить все"}
+              </button>
+              <button
+                type="button"
+                onClick={handleExport}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Экспорт
+              </button>
+            </>
+          )}
+          {canAddAccounts && (
+            <>
+              <button
+                type="button"
+                onClick={() => setAddModal({ tab: "import" })}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" /> Импорт JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddModal({ tab: "local" })}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-200 cursor-pointer transition"
+                title="Автоматически найти запущенные локальные API (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM и др.) и подключить в 1 клик"
+              >
+                <Cpu className="w-3.5 h-3.5" /> Локальные API
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddModal({ tab: "quick" })}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Войти в аккаунт
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -474,6 +490,7 @@ export function AccountsView({
         stats={stats}
         loading={statsLoading}
         refreshing={refreshingQuotas}
+        isAdmin={isAdmin}
         onRefreshNow={handleRefreshQuotas}
         onOpenDetails={() => setStatsOpen(true)}
         onToggleAutoRefresh={handleToggleAutoQuotaRefresh}
@@ -680,8 +697,12 @@ export function AccountsView({
                   return (
                     <tr
                       key={acc.id}
-                      onClick={() => setEditingAccount(acc)}
-                      className={`hover:bg-white/[0.03] transition cursor-pointer ${!acc.enabled ? "opacity-50" : ""}`}
+                      onClick={() => {
+                        if (canModifyAccount(acc)) setEditingAccount(acc)
+                      }}
+                      className={`hover:bg-white/[0.03] transition ${
+                        canModifyAccount(acc) ? "cursor-pointer" : "cursor-default"
+                      } ${!acc.enabled ? "opacity-50" : ""}`}
                     >
                       <td className="py-2.5 pl-4 pr-3 max-w-[220px]">
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -778,29 +799,37 @@ export function AccountsView({
                       </td>
 
                       <td className="py-2.5 px-3 max-w-[190px]" onClick={(e) => e.stopPropagation()}>
-                        <ProxyRouteSelect
-                          compact
-                          value={accountToProxyRouteValue(acc)}
-                          proxies={proxies}
-                          subscriptions={subscriptions}
-                          onChange={(val) => handleBindProxy(acc, val)}
-                          className="w-full max-w-[175px] rounded-lg bg-[#0b0c12] border border-white/[0.08] px-2 py-1 text-[11px] text-zinc-200 focus:outline-none"
-                        />
-                        {acc.proxyMode !== "direct" && (acc.stickyProxyName || acc.stickyCountry) && (
-                          <div className="flex items-center gap-1 text-[10px] text-cyan-300/80 mt-0.5 min-w-0">
-                            <span className="truncate">
-                              {acc.stickyProxyName || `Страна: ${acc.stickyCountry}`}
-                              {acc.stickyProxyName && acc.stickyCountry ? ` (${acc.stickyCountry})` : ""}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleResetSticky(acc)}
-                              className="p-0.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white shrink-0 cursor-pointer"
-                              title="Сбросить прикрепление прокси и страны"
-                            >
-                              <X className="w-2.5 h-2.5" />
-                            </button>
-                          </div>
+                        {canModifyAccount(acc) && canManageProxies ? (
+                          <>
+                            <ProxyRouteSelect
+                              compact
+                              value={accountToProxyRouteValue(acc)}
+                              proxies={proxies}
+                              subscriptions={subscriptions}
+                              onChange={(val) => handleBindProxy(acc, val)}
+                              className="w-full max-w-[175px] rounded-lg bg-[#0b0c12] border border-white/[0.08] px-2 py-1 text-[11px] text-zinc-200 focus:outline-none"
+                            />
+                            {acc.proxyMode !== "direct" && (acc.stickyProxyName || acc.stickyCountry) && (
+                              <div className="flex items-center gap-1 text-[10px] text-cyan-300/80 mt-0.5 min-w-0">
+                                <span className="truncate">
+                                  {acc.stickyProxyName || `Страна: ${acc.stickyCountry}`}
+                                  {acc.stickyProxyName && acc.stickyCountry ? ` (${acc.stickyCountry})` : ""}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetSticky(acc)}
+                                  className="p-0.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white shrink-0 cursor-pointer"
+                                  title="Сбросить прикрепление прокси и страны"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[10px] text-zinc-400">
+                            {acc.proxyMode === "direct" ? "Прямо" : acc.stickyCountry || "Общий пул"}
+                          </span>
                         )}
                       </td>
 
@@ -810,48 +839,54 @@ export function AccountsView({
                       </td>
 
                       <td className="py-2.5 pl-3 pr-4 whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setEditingAccount(acc)}
-                            className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                            title="Настройки"
-                          >
-                            <Settings2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={refreshingId === acc.id}
-                            onClick={() => handleRefresh(acc.id)}
-                            className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                            title={
-                              isLocal
-                                ? "Проверить сервер и модели"
-                                : isApi
-                                  ? "Обновить баланс и модели"
-                                  : "Обновить квоты и модели"
-                            }
-                          >
-                            <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleEnabled(acc)}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-medium cursor-pointer ${
-                              acc.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-700/40 text-zinc-400"
-                            }`}
-                          >
-                            {acc.enabled ? "ON" : "OFF"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(acc.id)}
-                            className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                            title="Удалить"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {canModifyAccount(acc) ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setEditingAccount(acc)}
+                              className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
+                              title="Настройки"
+                            >
+                              <Settings2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={refreshingId === acc.id}
+                              onClick={() => handleRefresh(acc.id)}
+                              className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
+                              title={
+                                isLocal
+                                  ? "Проверить сервер и модели"
+                                  : isApi
+                                    ? "Обновить баланс и модели"
+                                    : "Обновить квоты и модели"
+                              }
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleEnabled(acc)}
+                              className={`px-2 py-1 rounded-lg text-[10px] font-medium cursor-pointer ${
+                                acc.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-700/40 text-zinc-400"
+                              }`}
+                            >
+                              {acc.enabled ? "ON" : "OFF"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(acc.id)}
+                              className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                              title="Удалить"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-[10px] text-zinc-500">
+                            Общий · {acc.enabled ? "ON" : "OFF"}
+                          </span>
+                        )}
                       </td>
                     </tr>
                   )
@@ -914,8 +949,12 @@ export function AccountsView({
                     return (
                       <div
                         key={acc.id}
-                        onClick={() => setEditingAccount(acc)}
-                        className={`rounded-2xl border p-4 bg-[#11121b] transition cursor-pointer ${
+                        onClick={() => {
+                          if (canModifyAccount(acc)) setEditingAccount(acc)
+                        }}
+                        className={`rounded-2xl border p-4 bg-[#11121b] transition ${
+                          canModifyAccount(acc) ? "cursor-pointer" : "cursor-default"
+                        } ${
                           isBest
                             ? "border-violet-500/45 shadow-lg shadow-violet-950/30 hover:border-violet-400/70"
                             : "border-white/[0.08] hover:border-violet-500/35"
@@ -1041,7 +1080,7 @@ export function AccountsView({
                           </div>
                         )}
 
-                        {acc.proxyMode !== "direct" && (acc.stickyProxyName || acc.stickyCountry) && (
+                        {canModifyAccount(acc) && canManageProxies && acc.proxyMode !== "direct" && (acc.stickyProxyName || acc.stickyCountry) && (
                           <div className="mt-2 flex items-center justify-between gap-1.5 rounded-lg border border-cyan-500/20 bg-cyan-500/[0.06] px-2.5 py-1 text-[10px] text-cyan-200/90">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <Globe className="w-3 h-3 text-cyan-400 shrink-0" />
@@ -1076,58 +1115,70 @@ export function AccountsView({
                         >
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
                             <Shield className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                            <ProxyRouteSelect
-                              compact
-                              value={accountToProxyRouteValue(acc)}
-                              proxies={proxies}
-                              subscriptions={subscriptions}
-                              onChange={(val) => handleBindProxy(acc, val)}
-                              className="w-full rounded-lg bg-[#0b0c12] border border-white/[0.08] px-2 py-1 text-[11px] text-zinc-200 focus:outline-none"
-                            />
+                            {canModifyAccount(acc) && canManageProxies ? (
+                              <ProxyRouteSelect
+                                compact
+                                value={accountToProxyRouteValue(acc)}
+                                proxies={proxies}
+                                subscriptions={subscriptions}
+                                onChange={(val) => handleBindProxy(acc, val)}
+                                className="w-full rounded-lg bg-[#0b0c12] border border-white/[0.08] px-2 py-1 text-[11px] text-zinc-200 focus:outline-none"
+                              />
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[10px] text-zinc-400 truncate">
+                                {acc.proxyMode === "direct" ? "Прямой маршрут" : acc.stickyCountry || "Общий пул прокси"}
+                              </span>
+                            )}
                           </div>
 
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setEditingAccount(acc)}
-                              className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                              title="Настройки аккаунта / API"
-                            >
-                              <Settings2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={refreshingId === acc.id}
-                              onClick={() => handleRefresh(acc.id)}
-                              className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                              title={
-                              isLocal
-                                ? "Проверить сервер и модели"
-                                : isApi
-                                  ? "Обновить баланс и модели"
-                                  : "Обновить квоты и модели"
-                            }
-                            >
-                              <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleEnabled(acc)}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
-                                acc.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-700/40 text-zinc-400"
-                              }`}
-                            >
-                              {acc.enabled ? "ON" : "OFF"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(acc.id)}
-                              className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                              title="Удалить аккаунт"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                          {canModifyAccount(acc) ? (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setEditingAccount(acc)}
+                                className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
+                                title="Настройки аккаунта / API"
+                              >
+                                <Settings2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={refreshingId === acc.id}
+                                onClick={() => handleRefresh(acc.id)}
+                                className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
+                                title={
+                                isLocal
+                                  ? "Проверить сервер и модели"
+                                  : isApi
+                                    ? "Обновить баланс и модели"
+                                    : "Обновить квоты и модели"
+                              }
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleEnabled(acc)}
+                                className={`px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+                                  acc.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-700/40 text-zinc-400"
+                                }`}
+                              >
+                                {acc.enabled ? "ON" : "OFF"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(acc.id)}
+                                className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                title="Удалить аккаунт"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-[10px] text-zinc-500 shrink-0">
+                              Общий · {acc.enabled ? "ON" : "OFF"}
+                            </span>
+                          )}
                         </div>
 
                         <div className="mt-2 flex items-center justify-between text-[10px] font-mono text-zinc-500">
@@ -1150,7 +1201,7 @@ export function AccountsView({
         <AddAccountModal
           client={client}
           isAdmin={isAdmin}
-          proxies={proxies}
+          proxies={canManageProxies ? proxies : []}
           initialTab={addModal.tab}
           initialProvider={addModal.provider}
           autoStartOAuth={addModal.autoStart}
@@ -1164,7 +1215,8 @@ export function AccountsView({
           account={editingAccount}
           client={client}
           isAdmin={isAdmin}
-          proxies={proxies}
+          canManageOwnProxies={canManageProxies}
+          proxies={canManageProxies ? proxies : []}
           subscriptions={subscriptions}
           refreshing={refreshingId === editingAccount.id}
           onClose={() => setEditingAccount(null)}
@@ -1178,6 +1230,7 @@ export function AccountsView({
         <QuotaStatsModal
           stats={stats}
           loading={statsLoading}
+          isAdmin={isAdmin}
           refreshing={refreshingQuotas}
           onRefreshNow={handleRefreshQuotas}
           onClose={() => setStatsOpen(false)}

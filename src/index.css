@@ -900,12 +900,17 @@ aside > div.border-t {
     background-color 220ms ease;
 }
 
-/* Interactive grid cards lift regally on hover (without background flicker) */
+/* Interactive grid cards lift quietly on hover, EXCEPT inside Settings/modals (prevents flicker) */
 .grid > div.rounded-2xl.border:hover,
 .grid > button.rounded-xl.border:hover {
   border-color: rgba(255, 255, 255, 0.145) !important;
   box-shadow: var(--lg-shadow-card-hover);
   transform: translateY(-2px);
+}
+.lg-modal-panel .grid > div.rounded-2xl.border:hover,
+.lg-modal-panel .grid > button.rounded-xl.border:hover {
+  transform: none !important;
+  box-shadow: var(--lg-shadow-card) !important;
 }
 
 /* Project folder rows in SessionsSidebar */
@@ -942,9 +947,9 @@ aside > div.border-t {
   box-shadow: var(--lg-shadow-float) !important;
 }
 
-/* Recessed inputs, search fields & selects */
-input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-select {
+/* Recessed inputs, search fields & selects (skip `.bg-transparent` inputs & selects) */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.bg-transparent),
+select:not(.bg-transparent) {
   background-color: #070709 !important;
   background-image: linear-gradient(180deg, #060608 0%, #0d0d11 100%) !important;
   box-shadow: var(--lg-shadow-inset);
@@ -954,11 +959,15 @@ select {
     background-color 200ms ease;
 }
 
-/* Keep transparent inputs inside CommandPalette / modal search clean */
-input.bg-transparent {
+/* Keep transparent inputs & selects inside CommandPalette / model pickers / toolbars borderless & crisp */
+input.bg-transparent,
+select.bg-transparent,
+input.bg-transparent:focus,
+select.bg-transparent:focus {
   background-color: transparent !important;
   background-image: none !important;
   box-shadow: none !important;
+  border-color: transparent !important;
 }
 
 /* Strip legacy neon status glows */
@@ -1454,8 +1463,8 @@ a {
     opacity 180ms ease;
 }
 
-/* Crisp mechanical press compression on EVERY interactive control */
-button:active:not(:disabled),
+/* Crisp mechanical press compression on EVERY interactive control (except sticky headers) */
+button:active:not(:disabled):not(.lg-sticky-timeline-bar),
 [role="button"]:active:not([aria-disabled="true"]),
 [role="menuitem"]:active:not(:disabled) {
   transform: translateY(1px) scale(0.968) !important;
@@ -1570,13 +1579,14 @@ button:hover:not(:disabled) svg.lucide-panel-right-close {
  * CLEAN MONOCHROME FOCUS RINGS
  * ===================================================================== */
 
-:is(input, textarea, select):focus {
+:is(input, textarea, select):not(.bg-transparent):focus {
   border-color: rgba(255, 255, 255, 0.28) !important;
   box-shadow: var(--lg-shadow-inset), 0 0 0 2px rgba(255, 255, 255, 0.06);
   outline: none;
 }
 
-textarea:focus {
+textarea:focus,
+:is(input, select).bg-transparent:focus {
   box-shadow: none !important;
 }
 
@@ -1667,4 +1677,85 @@ textarea:focus {
 .katex {
   color: #f4f4f6;
   font-size: 1.02em;
+}
+
+/* =====================================================================
+ * DUAL-SLOT MONOCHROME CURSOR SPOTLIGHT (Zero Flicker, Modals Excluded)
+ * Uses background-image layers directly so ::before/::after stay free for indicators.
+ * ===================================================================== */
+
+html:not(.lg-no-spotlight) button[data-lg-lit="1"]:not(.lg-toggle-track):not(.lg-sticky-timeline-bar):not([class*="bg-violet-600"]):not([class*="bg-emerald-600"]):not([class*="bg-rose-600"]):not(.bg-gradient-to-r):not(.from-violet-600\/25),
+html:not(.lg-no-spotlight) [role="button"][data-lg-lit="1"]:not(.lg-modal-panel) {
+  background-image:
+    radial-gradient(140px circle at var(--lg-mx, 50%) var(--lg-my, 50%), rgba(255, 255, 255, 0.095), transparent 64%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0%, rgba(255, 255, 255, 0.008) 100%) !important;
+}
+
+html:not(.lg-no-spotlight) button.from-violet-600\/25[data-lg-lit="1"],
+html:not(.lg-no-spotlight) button.rounded-md.bg-violet-600\/25[data-lg-lit="1"],
+html:not(.lg-no-spotlight) button.bg-violet-600\/30[data-lg-lit="1"],
+html:not(.lg-no-spotlight) button.bg-violet-600\/35[data-lg-lit="1"],
+html:not(.lg-no-spotlight) button.bg-violet-500\/18[data-lg-lit="1"],
+html:not(.lg-no-spotlight) button.bg-violet-500\/20[data-lg-lit="1"] {
+  background-image:
+    radial-gradient(150px circle at var(--lg-mx, 50%) var(--lg-my, 50%), rgba(255, 255, 255, 0.12), transparent 64%),
+    linear-gradient(180deg, #2b2b32 0%, #1c1c22 100%) !important;
+}
+
+html:not(.lg-no-spotlight) .grid > div.rounded-2xl.border[data-lg-card-lit="1"],
+html:not(.lg-no-spotlight) .lg-spotlight-card[data-lg-card-lit="1"] {
+  background-image:
+    radial-gradient(280px circle at var(--lg-cmx, 50%) var(--lg-cmy, 50%), rgba(255, 255, 255, 0.075), transparent 60%),
+    var(--lg-grad-card) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+html:not(.lg-no-spotlight) .lg-chat-bubble.rounded-br-sm[data-lg-card-lit="1"] {
+  background-image:
+    radial-gradient(280px circle at var(--lg-cmx, 50%) var(--lg-cmy, 50%), rgba(255, 255, 255, 0.085), transparent 62%),
+    linear-gradient(158deg, #2d2d34 0%, #202026 52%, #16161b 100%) !important;
+}
+
+html:not(.lg-no-spotlight) .lg-chat-bubble.rounded-bl-sm[data-lg-card-lit="1"] {
+  background-image:
+    radial-gradient(300px circle at var(--lg-cmx, 50%) var(--lg-cmy, 50%), rgba(255, 255, 255, 0.065), transparent 62%),
+    linear-gradient(176deg, #1c1c21 0%, #131317 55%, #0c0c0f 100%) !important;
+}
+
+html:not(.lg-no-spotlight) .lg-composer-shell[data-lg-card-lit="1"] {
+  background-image:
+    radial-gradient(340px circle at var(--lg-cmx, 50%) var(--lg-cmy, 50%), rgba(255, 255, 255, 0.06), transparent 65%),
+    linear-gradient(180deg, #232329 0%, #16161b 46%, #0e0e12 100%) !important;
+}
+
+html:not(.lg-no-spotlight) .lg-panel-left .group.rounded-xl.cursor-pointer[data-lg-card-lit="1"] {
+  background-image:
+    radial-gradient(210px circle at var(--lg-cmx, 50%) var(--lg-cmy, 50%), rgba(255, 255, 255, 0.075), transparent 64%),
+    linear-gradient(96deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.01) 100%) !important;
+}
+
+html:not(.lg-no-spotlight) .lg-panel-left div.rounded-xl.cursor-pointer.border[data-lg-card-lit="1"] {
+  background-image:
+    radial-gradient(210px circle at var(--lg-cmx, 50%) var(--lg-cmy, 50%), rgba(255, 255, 255, 0.08), transparent 64%),
+    linear-gradient(170deg, #24242b 0%, #19191f 55%, #121216 100%) !important;
+}
+
+/* User Accessibility & Density Preferences */
+html.lg-reduce-motion *,
+html.lg-reduce-motion *::before,
+html.lg-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+html.lg-compact [data-lg-chat-scroll="1"] {
+  padding-top: 0.5rem !important;
+  padding-bottom: 0.75rem !important;
+}
+html.lg-compact [data-lg-chat-scroll="1"] > * + * {
+  margin-top: 0.5rem !important;
+}
+html.lg-compact .lg-chat-bubble {
+  padding: 0.5rem 0.75rem !important;
 }

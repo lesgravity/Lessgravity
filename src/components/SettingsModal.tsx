@@ -39,16 +39,20 @@ import {
   type EngineApiClient,
 } from "../api"
 import { detectSystemLanguage, useI18n, type AppLanguageSetting } from "../i18n"
+import { readLocalUiPreferences, saveLocalUiPreferences, type UiPreferences } from "../theme"
 import { toast } from "../toast"
 import type {
   AuthMeResponse,
   AutoUpdatePolicy,
+  ChatWidthMode,
   ClientUpdateProgress,
   ClientUpdaterConfig,
   DesktopPluginAssetsStatus,
   DockerUpdateProgress,
+  EffortLevel,
   InstalledPlugin,
   PcBridgeState,
+  PcPermissionMode,
   PluginRuntimeLogEntry,
   PluginRuntimeStatus,
   PluginRuntimeTarget,
@@ -56,6 +60,7 @@ import type {
   ServerSelfUpdateProgress,
   ServerSettings,
   UpdateStatusResponse,
+  UserAgentPreferences,
 } from "../types"
 import { areVersionsCompatible, CLIENT_VERSION, formatTwoDigitVersion } from "../version"
 
@@ -68,6 +73,7 @@ const RUNTIME_BADGE_META: Record<PluginRuntimeTarget, { label: string; cls: stri
 
 export type SettingsSectionId =
   | "app"
+  | "interface"
   | "general"
   | "agent"
   | "sandbox"
@@ -100,6 +106,7 @@ const CORE_SECTIONS: Array<{
   id: Exclude<SettingsSectionId, `plugin:${string}` | "general">
   labelKey:
     | "settings.section.app"
+    | "settings.section.interface"
     | "settings.section.agent"
     | "settings.section.sandbox"
     | "settings.section.import"
@@ -114,10 +121,16 @@ const CORE_SECTIONS: Array<{
     keywords: "приложение app язык language валюта обновления плагины автообновление bridge",
     icon: Sliders,
   },
-  { id: "agent", labelKey: "settings.section.agent", keywords: "контекст сжатие ротация модели системный промпт effort", icon: Bot },
-  { id: "sandbox", labelKey: "settings.section.sandbox", keywords: "песочница изоляция терминалы cli токены bridge безопасность", icon: Terminal },
+  {
+    id: "interface",
+    labelKey: "settings.section.interface",
+    keywords: "интерфейс чат свечение курсор spotlight компактность анимации ширина enter скролл размышления",
+    icon: Sparkles,
+  },
+  { id: "agent", labelKey: "settings.section.agent", keywords: "контекст сжатие ротация модели сабагенты системный промпт effort", icon: Bot },
+  { id: "sandbox", labelKey: "settings.section.sandbox", keywords: "песочница изоляция терминалы харнессы плагины cli токены bridge безопасность", icon: Terminal },
   { id: "import", labelKey: "settings.section.import", keywords: "импорт claude codex antigravity gemini copilot zcode сессии проекты", icon: Download },
-  { id: "gateway", labelKey: "settings.section.gateway", keywords: "postgresql бд база прокси doh ipv4 квоты логи", icon: Database },
+  { id: "gateway", labelKey: "settings.section.gateway", keywords: "postgresql бд база прокси автороутер auto-router smart-dns doh ipv4 квоты логи", icon: Database },
   { id: "updates", labelKey: "settings.section.updates", keywords: "версия автообновление docker клиент сервер релиз update version", icon: ArrowUpCircle },
 ]
 
@@ -168,7 +181,8 @@ export function SettingsModal({
     location?: string
   } | null>(auth.server.database || null)
 
-  // Local client preferences
+  // Local client & UI preferences
+  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => readLocalUiPreferences())
   const { currency, setCurrency } = useDisplayCurrency()
   const [defaultEffort, setDefaultEffort] = useState<string>(
     () => localStorage.getItem("lg:reasoningEffort") || "medium"
@@ -221,7 +235,7 @@ export function SettingsModal({
   const visibleCoreSections = useMemo(
     () =>
       CORE_SECTIONS.filter((s) => {
-        if (s.id === "app" || s.id === "agent") return true
+        if (s.id === "app" || s.id === "interface" || s.id === "agent") return true
         if (s.id === "import") return isElectron
         if (s.id === "updates") return canManageUpdates
         // "sandbox", "gateway" are server-wide admin configurations
@@ -267,6 +281,7 @@ export function SettingsModal({
           .catch(() => null),
         client
           .get<{
+            preferences?: Partial<UserAgentPreferences>
             effective?: {
               autoCompactEnabled: boolean
               autoCompactAtPct: number
@@ -286,6 +301,34 @@ export function SettingsModal({
       if (cancelled) return
       if (setRes?.settings) setServerSettings(setRes.settings)
       if (setRes?.database) setDbInfo(setRes.database)
+      if (prefRes?.preferences) {
+        const p = prefRes.preferences
+        const synced = saveLocalUiPreferences({
+          ...(typeof p.cursorSpotlight === "boolean" ? { cursorSpotlight: p.cursorSpotlight } : {}),
+          ...(typeof p.reduceMotion === "boolean" ? { reduceMotion: p.reduceMotion } : {}),
+          ...(typeof p.compactUi === "boolean" ? { compactUi: p.compactUi } : {}),
+          ...(p.chatWidth ? { chatWidth: p.chatWidth } : {}),
+          ...(typeof p.autoScroll === "boolean" ? { autoScroll: p.autoScroll } : {}),
+          ...(typeof p.autoExpandThinking === "boolean"
+            ? { autoExpandThinking: p.autoExpandThinking }
+            : {}),
+          ...(typeof p.showMessageFooters === "boolean"
+            ? { showMessageFooters: p.showMessageFooters }
+            : {}),
+          ...(typeof p.sendOnEnter === "boolean" ? { sendOnEnter: p.sendOnEnter } : {}),
+          ...(typeof p.soundEffects === "boolean" ? { soundEffects: p.soundEffects } : {}),
+          ...(typeof p.subagentLiveStream === "boolean"
+            ? { subagentLiveStream: p.subagentLiveStream }
+            : {}),
+          ...(p.defaultReasoningEffort !== undefined
+            ? { defaultReasoningEffort: p.defaultReasoningEffort }
+            : {}),
+          ...(p.defaultPermissionMode !== undefined
+            ? { defaultPermissionMode: p.defaultPermissionMode }
+            : {}),
+        })
+        setUiPrefs(synced)
+      }
       if (prefRes?.effective) {
         setUserAgentPrefs({
           ...prefRes.effective,
@@ -345,15 +388,24 @@ export function SettingsModal({
   }, [search, visibleCoreSections, lang])
 
   const filteredPlugins = useMemo(() => {
+    const editablePlugins = plugins.filter(
+      (p) => isAdmin || p.ownerUserId === auth.user.id || p.canEdit === true
+    )
     const q = search.trim().toLowerCase()
-    if (!q) return plugins
-    return plugins.filter(
+    if (!q) return editablePlugins
+    return editablePlugins.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.slug.toLowerCase().includes(q) ||
         p.settingsSchema.some((f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q))
     )
-  }, [plugins, search])
+  }, [plugins, search, isAdmin, auth.user.id])
+
+  function updateUiPref<K extends keyof UiPreferences>(key: K, value: UiPreferences[K]) {
+    const next = saveLocalUiPreferences({ [key]: value })
+    setUiPrefs(next)
+    client.patch("/api/user/preferences", { [key]: value }).catch(() => {})
+  }
 
   function patchServerField<K extends keyof ServerSettings>(key: K, value: ServerSettings[K]) {
     setServerSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
@@ -1163,6 +1215,7 @@ export function SettingsModal({
       onClick={onClose}
     >
       <div
+        data-lg-no-spotlight="1"
         className="w-full max-w-5xl h-[84vh] rounded-2xl border border-white/[0.1] bg-[#0d0f17] shadow-2xl flex overflow-hidden lg-modal-panel"
         onClick={(e) => e.stopPropagation()}
       >
@@ -1610,8 +1663,8 @@ export function SettingsModal({
                       )}
                     </div>
 
-                    {/* 1E. Desktop PC Bridge Quick Control */}
-                    {isElectron && (
+                    {/* 1E. Desktop PC Bridge Quick Control (gated on permission) */}
+                    {isElectron && (isAdmin || auth.user.quotas.canUsePcBridge) && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                         <div className="flex items-center gap-2 text-xs font-semibold text-white">
                           <Laptop className="w-3.5 h-3.5 text-cyan-400" />
@@ -1629,6 +1682,95 @@ export function SettingsModal({
                         />
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* 1B. INTERFACE & CHAT PREFERENCES (ALL users) */}
+                {section === "interface" && (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-white mb-1">
+                        <Sparkles className="w-4 h-4 text-zinc-300" />
+                        <span>Визуальные эффекты и плотность</span>
+                      </div>
+                      <ToggleRow
+                        label="Подсветка элементов за курсором"
+                        desc="Мягкий монохромный блик на кнопках, карточках, пузырях чата и сайдбаре"
+                        checked={uiPrefs.cursorSpotlight}
+                        onChange={(v) => updateUiPref("cursorSpotlight", v)}
+                      />
+                      <ToggleRow
+                        label="Компактный режим чата"
+                        desc="Уменьшенные отступы между сообщениями и карточками"
+                        checked={uiPrefs.compactUi}
+                        onChange={(v) => updateUiPref("compactUi", v)}
+                      />
+                      <ToggleRow
+                        label="Уменьшить анимации интерфейса"
+                        desc="Отключает плавные переходы и импульс кликов для мгновенного отклика"
+                        checked={uiPrefs.reduceMotion}
+                        onChange={(v) => updateUiPref("reduceMotion", v)}
+                      />
+                      <ToggleRow
+                        label="Звуковые эффекты"
+                        desc="Тихий звуковой сигнал при завершении длинных задач"
+                        checked={uiPrefs.soundEffects}
+                        onChange={(v) => updateUiPref("soundEffects", v)}
+                      />
+                    </div>
+
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-white mb-1">
+                        <Bot className="w-4 h-4 text-zinc-300" />
+                        <span>Лента чата и сабагенты</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div>
+                          <div className="text-xs font-medium text-zinc-100">Ширина ленты чата</div>
+                          <div className="text-[11px] text-zinc-500 mt-0.5">
+                            Максимальная ширина сообщений в рабочей области
+                          </div>
+                        </div>
+                        <select
+                          value={uiPrefs.chatWidth}
+                          onChange={(e) => updateUiPref("chatWidth", e.target.value as ChatWidthMode)}
+                          className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
+                        >
+                          <option value="compact">Узкая</option>
+                          <option value="standard">Стандартная</option>
+                          <option value="wide">Широкая</option>
+                          <option value="full">На весь экран</option>
+                        </select>
+                      </div>
+                      <ToggleRow
+                        label="Отправка сообщений по Enter"
+                        desc="Когда выключено, Enter переносит строку, а отправка — по ⌘/Ctrl + Enter"
+                        checked={uiPrefs.sendOnEnter}
+                        onChange={(v) => updateUiPref("sendOnEnter", v)}
+                      />
+                      <ToggleRow
+                        label="Автопрокрутка во время ответа"
+                        checked={uiPrefs.autoScroll}
+                        onChange={(v) => updateUiPref("autoScroll", v)}
+                      />
+                      <ToggleRow
+                        label="Автоматически раскрывать размышления"
+                        checked={uiPrefs.autoExpandThinking}
+                        onChange={(v) => updateUiPref("autoExpandThinking", v)}
+                      />
+                      <ToggleRow
+                        label="Показывать метрики и действия под сообщениями"
+                        desc="Время, токены, стоимость, модель и кнопки копирования/отката"
+                        checked={uiPrefs.showMessageFooters}
+                        onChange={(v) => updateUiPref("showMessageFooters", v)}
+                      />
+                      <ToggleRow
+                        label="Стримить чат сабагентов в реальном времени"
+                        desc="Показывать живой поток текста и мыслей во вкладке «Сабагенты»"
+                        checked={uiPrefs.subagentLiveStream}
+                        onChange={(v) => updateUiPref("subagentLiveStream", v)}
+                      />
+                    </div>
                   </div>
                 )}
 
@@ -1693,6 +1835,97 @@ export function SettingsModal({
                         />
                       </div>
                     </div>
+
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="text-xs font-semibold text-white mb-1">
+                        Персональные настройки новых сессий
+                      </div>
+                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                        <div className="text-xs font-medium text-zinc-100">Глубина размышлений по умолчанию</div>
+                        <select
+                          value={uiPrefs.defaultReasoningEffort || defaultEffort}
+                          onChange={(e) => {
+                            const val = e.target.value as EffortLevel | ""
+                            if (val) {
+                              setDefaultEffort(val)
+                              localStorage.setItem("lg:reasoningEffort", val)
+                            }
+                            updateUiPref("defaultReasoningEffort", val)
+                          }}
+                          className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
+                        >
+                          <option value="">По настройке модели</option>
+                          <option value="minimal">Minimal</option>
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                          <option value="xhigh">XHigh</option>
+                          <option value="max">Max</option>
+                        </select>
+                      </div>
+                      <div className="flex items-center justify-between gap-4 py-2">
+                        <div className="text-xs font-medium text-zinc-100">Режим разрешений по умолчанию</div>
+                        <select
+                          value={uiPrefs.defaultPermissionMode}
+                          onChange={(e) => {
+                            const val = e.target.value as PcPermissionMode | ""
+                            if (val) localStorage.setItem("lg:permissionMode", val)
+                            updateUiPref("defaultPermissionMode", val)
+                          }}
+                          className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
+                        >
+                          <option value="">Стандартный (спрашивать)</option>
+                          <option value="ask_always">Спрашивать всегда</option>
+                          <option value="ask_smart">Умный контроль</option>
+                          <option value="full_access">Полный доступ</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {isAdmin && serverSettings && (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                        <div className="text-xs font-semibold text-white mb-1">
+                          Сабагенты и делегирование (глобально)
+                        </div>
+                        <ToggleRow
+                          label="Разрешить запуск сабагентов"
+                          checked={serverSettings.subagentsEnabled !== false}
+                          onChange={(v) => patchServerField("subagentsEnabled", v)}
+                        />
+                        <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                          <div className="text-xs font-medium text-zinc-100">Макс. параллельных сабагентов (1–5)</div>
+                          <input
+                            type="number"
+                            min={1}
+                            max={5}
+                            value={serverSettings.maxSubagentsPerTurn ?? 5}
+                            onChange={(e) =>
+                              patchServerField(
+                                "maxSubagentsPerTurn",
+                                Math.max(1, Math.min(5, Number(e.target.value) || 5))
+                              )
+                            }
+                            className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-4 py-2">
+                          <div className="text-xs font-medium text-zinc-100">Макс. шагов на сабагента (1–25)</div>
+                          <input
+                            type="number"
+                            min={1}
+                            max={25}
+                            value={serverSettings.maxSubagentSteps ?? 15}
+                            onChange={(e) =>
+                              patchServerField(
+                                "maxSubagentSteps",
+                                Math.max(1, Math.min(25, Number(e.target.value) || 15))
+                              )
+                            }
+                            className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono"
+                          />
+                        </div>
+                      </div>
+                    )}
 
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                       <div className="text-xs font-semibold text-white mb-1">Маршрутизация и устойчивость API</div>
@@ -1789,10 +2022,18 @@ export function SettingsModal({
                         onChange={(v) => patchServerField("allowPcBridge", v)}
                       />
                       <ToggleRow
-                        label="Разрешить персональные серверные плагины"
-                        checked={serverSettings.allowUserServerPlugins !== false}
+                        label="Разрешить пользователям серверные плагины"
+                        desc="Если выключено (рекомендуется), обычные пользователи могут ставить только безопасные UI/песочница плагины"
+                        checked={serverSettings.allowUserServerPlugins === true}
                         disabled={!isAdmin}
                         onChange={(v) => patchServerField("allowUserServerPlugins", v)}
+                      />
+                      <ToggleRow
+                        label="Разрешить пользователям внешние харнессы"
+                        desc="Разрешает обычным пользователям выбирать и запускать внешние CLI-оболочки (Claude Code, Codex, OpenCode, Gemini CLI)"
+                        checked={serverSettings.allowUserHarnesses === true}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("allowUserHarnesses", v)}
                       />
                     </div>
                   </div>
@@ -1866,6 +2107,20 @@ export function SettingsModal({
                           className="w-60 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 disabled:opacity-50"
                         />
                       </div>
+                      <ToggleRow
+                        label="Избегать авто-роутеров VPN без указанной страны"
+                        desc="Прокси с автовыбором/балансировкой (Auto/Best/Balance) или без определённой страны пропускаются при наличии серверов с известной страной, чтобы исключить риск скачков IP"
+                        checked={serverSettings.avoidAutoRouterProxies !== false}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("avoidAutoRouterProxies", v)}
+                      />
+                      <ToggleRow
+                        label="Разрешить Smart-DNS обход для гео-заблокированных хостов"
+                        desc="Разрешает fallback на системный DNS-разблокировщик, когда прокси недоступны"
+                        checked={serverSettings.smartDnsBypassEnabled !== false}
+                        disabled={!isAdmin}
+                        onChange={(v) => patchServerField("smartDnsBypassEnabled", v)}
+                      />
                       <ToggleRow
                         label="DNS over HTTPS (DoH)"
                         checked={serverSettings.dohEnabled}

@@ -202,7 +202,7 @@ export interface AuthMeResponse {
       target?: string
       location?: string
     }
-    isLocalDeploy: boolean
+    isLocalDeploy?: boolean
     adminKeySource?: string
     agentCore?: {
       engine: string
@@ -212,7 +212,7 @@ export interface AuthMeResponse {
       autoCompactEnabled: boolean
       autoCompactAtPct: number
     }
-    singbox: { available: boolean; running: boolean }
+    singbox?: { available: boolean; running: boolean }
     pcOnline: boolean
   }
 }
@@ -522,6 +522,7 @@ export interface SanitizedProxy {
   tags: string[]
   subscriptionId: string | null
   localPort: number | null
+  isAutoRouter?: boolean
   enabled: boolean
   healthStatus: "healthy" | "degraded" | "blocked" | "unchecked"
   latencyMs: number | null
@@ -794,11 +795,126 @@ export interface ServerSettings {
   maxTerminalsPerSession?: number
   terminalCompactOutput?: boolean
   allowUserServerPlugins?: boolean
+  allowUserHarnesses?: boolean
+  avoidAutoRouterProxies?: boolean
+  smartDnsBypassEnabled?: boolean
+  subagentsEnabled?: boolean
+  maxSubagentsPerTurn?: number
+  maxSubagentSteps?: number
   serverAutoUpdateEnabled?: boolean
   serverAutoUpdatePolicy?: AutoUpdatePolicy
   pinnedServerVersion?: string
   serverPluginAutoUpdate?: boolean
   pluginUpdateCheckIntervalMin?: number
+}
+
+export type ChatWidthMode = "compact" | "standard" | "wide" | "full"
+
+export interface UserAgentPreferences {
+  defaultModel?: string
+  defaultReasoningEffort?: EffortLevel | ""
+  defaultPermissionMode?: PcPermissionMode | ""
+  autoCompactEnabled?: boolean | null
+  autoCompactAtPct?: number | null
+  customSystemPromptPrefix?: string
+  cursorSpotlight?: boolean
+  reduceMotion?: boolean
+  compactUi?: boolean
+  chatWidth?: ChatWidthMode
+  autoScroll?: boolean
+  autoExpandThinking?: boolean
+  showMessageFooters?: boolean
+  sendOnEnter?: boolean
+  soundEffects?: boolean
+  subagentLiveStream?: boolean
+  displayCurrency?: "USD" | "RUB" | "EUR" | "CNY" | "KZT" | "BYN"
+  appLanguage?: "auto" | "ru" | "en"
+  desktopNotifications?: boolean
+  clientAutoUpdatePolicy?: AutoUpdatePolicy
+  pluginAutoUpdate?: AutoUpdatePolicy
+}
+
+export interface SubagentTranscriptEntry {
+  index: number
+  timestamp: string
+  role: "user" | "assistant" | "tool" | "peer_message"
+  content: string
+  thinking?: string
+  toolName?: string
+  toolCalls?: Array<{ id: string; name: string; argumentsPreview: string }>
+  fromId?: string
+  fromName?: string
+  fromRole?: string
+  peerMessageId?: string
+}
+
+export interface SubagentPeerMessage {
+  id: string
+  sessionId: string
+  fromId: string
+  fromName: string
+  fromRole: string
+  to: string
+  message: string
+  timestamp: string
+  readBy: string[]
+}
+
+export interface CustomSubagentDef {
+  id: string
+  name: string
+  role: string
+  description: string
+  systemPrompt: string
+  model?: string
+  effort?: EffortLevel | ""
+  toolPreset?: "read_only" | "research" | "coding" | "full"
+  allowedTools?: string[]
+  maxSteps?: number
+  createdAt: string
+}
+
+export interface SubagentRunSummary {
+  subagentId: string
+  name: string
+  role: string
+  model: string
+  requestedModel?: string
+  toolPreset: string
+  status: "running" | "completed" | "error"
+  step: number
+  maxSteps: number
+  taskPreview: string
+  summaryPreview?: string
+  error?: string
+  messageCount: number
+  startedAt: string
+  finishedAt?: string
+}
+
+export interface SubagentRunDetail {
+  subagentId: string
+  sessionId: string
+  agentName: string
+  role: string
+  model: string
+  requestedModel?: string
+  toolPreset: string
+  status: "running" | "completed" | "error"
+  step: number
+  maxSteps: number
+  task: string
+  startedAt: string
+  finishedAt?: string
+  summary?: string
+  error?: string
+  transcript: SubagentTranscriptEntry[]
+}
+
+export interface SessionSubagentsSnapshot {
+  runs: SubagentRunSummary[]
+  peerMessages: SubagentPeerMessage[]
+  customSubagents?: CustomSubagentDef[]
 }
 
 export type AutoUpdatePolicy = "always" | "incompatible_only" | "manual"
@@ -1189,12 +1305,12 @@ export interface UpdateStatusResponse {
   clientUpdateAvailable: boolean
   serverUpdateAvailable: boolean
   availableDesktopVersions: DesktopReleaseInfo[]
-  availableEngineVersions: DesktopReleaseInfo[]
-  serverAutoUpdateEnabled: boolean
+  availableEngineVersions?: DesktopReleaseInfo[]
+  serverAutoUpdateEnabled?: boolean
   serverAutoUpdatePolicy?: AutoUpdatePolicy
-  pinnedServerVersion: string
-  dockerImage: string
-  isLocalDeploy: boolean
+  pinnedServerVersion?: string
+  dockerImage?: string
+  isLocalDeploy?: boolean
   selfUpdateSupported?: boolean
   bootId?: string
   serverUpdateProgress?: ServerSelfUpdateProgress

@@ -102,7 +102,7 @@ export interface AccountStatsEntry {
 export interface AccountsStatsResponse {
   generatedAt: string
   fxRates?: FxRatesSnapshot
-  sweep: {
+  sweep?: {
     enabled: boolean
     intervalMs: number
     running: boolean
@@ -294,6 +294,7 @@ export function AccountsStatsStrip({
   stats,
   loading,
   refreshing,
+  isAdmin = true,
   onRefreshNow,
   onOpenDetails,
   onToggleAutoRefresh,
@@ -302,6 +303,7 @@ export function AccountsStatsStrip({
   stats: AccountsStatsResponse | null
   loading: boolean
   refreshing: boolean
+  isAdmin?: boolean
   onRefreshNow: () => void
   onOpenDetails: () => void
   onToggleAutoRefresh: (enabled: boolean) => void
@@ -329,41 +331,45 @@ export function AccountsStatsStrip({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onToggleAutoRefresh(!autoEnabled)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] cursor-pointer transition ${
-              autoEnabled
-                ? "bg-emerald-600/15 border-emerald-500/35 text-emerald-200 hover:bg-emerald-600/25"
-                : "bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:bg-white/[0.08]"
-            }`}
-            title="Автоматически перечитывать квоты всех аккаунтов в фоне"
-          >
-            {autoEnabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-            {autoEnabled ? "Автообновление вкл" : "Автообновление выкл"}
-          </button>
-          <select
-            value={intervalSec}
-            onChange={(event) => onChangeInterval(Number(event.target.value))}
-            className="px-2 py-1.5 rounded-xl bg-[#0c0d14] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer"
-            title="Интервал автообновления квот"
-          >
-            <option value={60}>каждую минуту</option>
-            <option value={120}>каждые 2 минуты</option>
-            <option value={300}>каждые 5 минут</option>
-            <option value={600}>каждые 10 минут</option>
-            <option value={1800}>каждые 30 минут</option>
-          </select>
-          <button
-            type="button"
-            onClick={onRefreshNow}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 disabled:opacity-45 border border-violet-500/35 text-[11px] text-violet-200 cursor-pointer transition"
-            title="Перечитать квоты всех аккаунтов прямо сейчас"
-          >
-            <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
-            {refreshing ? "Читаю квоты…" : "Обновить квоты"}
-          </button>
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => onToggleAutoRefresh(!autoEnabled)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] cursor-pointer transition ${
+                  autoEnabled
+                    ? "bg-emerald-600/15 border-emerald-500/35 text-emerald-200 hover:bg-emerald-600/25"
+                    : "bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:bg-white/[0.08]"
+                }`}
+                title="Автоматически перечитывать квоты всех аккаунтов в фоне"
+              >
+                {autoEnabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                {autoEnabled ? "Автообновление вкл" : "Автообновление выкл"}
+              </button>
+              <select
+                value={intervalSec}
+                onChange={(event) => onChangeInterval(Number(event.target.value))}
+                className="px-2 py-1.5 rounded-xl bg-[#0c0d14] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer"
+                title="Интервал автообновления квот"
+              >
+                <option value={60}>каждую минуту</option>
+                <option value={120}>каждые 2 минуты</option>
+                <option value={300}>каждые 5 минут</option>
+                <option value={600}>каждые 10 минут</option>
+                <option value={1800}>каждые 30 минут</option>
+              </select>
+              <button
+                type="button"
+                onClick={onRefreshNow}
+                disabled={refreshing}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 disabled:opacity-45 border border-violet-500/35 text-[11px] text-violet-200 cursor-pointer transition"
+                title="Перечитать квоты всех аккаунтов прямо сейчас"
+              >
+                <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
+                {refreshing ? "Читаю квоты…" : "Обновить квоты"}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={onOpenDetails}
@@ -426,9 +432,11 @@ export function AccountsStatsStrip({
             label="Автообновление"
             value={autoEnabled ? `каждые ${Math.round(intervalSec / 60)} мин` : "выключено"}
             hint={
-              stats?.sweep.running
+              stats?.sweep?.running
                 ? "идёт проверка…"
-                : `старт ${formatRelativeTime(stats?.sweep.nextSweepAt ?? null)}`
+                : stats?.sweep
+                  ? `старт ${formatRelativeTime(stats.sweep.nextSweepAt ?? null)}`
+                  : `посл. проверка ${formatRelativeTime(lastCheck)}`
             }
             tone={autoEnabled ? "cyan" : "amber"}
           />
@@ -442,12 +450,14 @@ export function AccountsStatsStrip({
 export function QuotaStatsModal({
   stats,
   loading,
+  isAdmin = true,
   onClose,
   onRefreshNow,
   refreshing,
 }: {
   stats: AccountsStatsResponse | null
   loading: boolean
+  isAdmin?: boolean
   onClose: () => void
   onRefreshNow: () => void
   refreshing: boolean
@@ -513,15 +523,17 @@ export function QuotaStatsModal({
               <option value="usage">по расходу</option>
               <option value="name">по названию</option>
             </select>
-            <button
-              type="button"
-              onClick={onRefreshNow}
-              disabled={refreshing}
-              className="p-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-40 text-zinc-300 cursor-pointer transition"
-              title="Перечитать квоты"
-            >
-              <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={onRefreshNow}
+                disabled={refreshing}
+                className="p-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-40 text-zinc-300 cursor-pointer transition"
+                title="Перечитать квоты"
+              >
+                <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}

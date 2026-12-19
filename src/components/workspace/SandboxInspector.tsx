@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import {
+  Bot,
   Braces,
   ChevronDown,
   ChevronRight,
@@ -34,9 +35,15 @@ import {
   X,
 } from "lucide-react"
 import type { EngineApiClient } from "../../api"
-import type { SessionTerminalInfo } from "../../types"
+import type {
+  SessionTerminalInfo,
+  SubagentPeerMessage,
+  SubagentRunDetail,
+  SubagentRunSummary,
+} from "../../types"
 import { formatAttachmentSize, type SandboxFileItem } from "./workspace-utils"
 import { CodeLines } from "./CodeView"
+import { SubagentsPanel, type SubagentLiveBuffer } from "./SubagentsPanel"
 import { TerminalPanel } from "./TerminalPanel"
 import { MarkdownContent } from "../MarkdownContent"
 import { copyText, openContextMenu } from "../ContextMenu"
@@ -246,6 +253,17 @@ interface SandboxInspectorProps {
   onEditableDraftChange: (val: string) => void
   onSaveEditableDraft: () => void
   onClosePreview: () => void
+  activeTab?: "files" | "terminals" | "subagents"
+  onActiveTabChange?: (tab: "files" | "terminals" | "subagents") => void
+  canUseSandbox?: boolean
+  subagents?: SubagentRunSummary[]
+  subagentPeerMessages?: SubagentPeerMessage[]
+  selectedSubagentId?: string | null
+  selectedSubagentDetail?: SubagentRunDetail | null
+  loadingSubagentDetail?: boolean
+  subagentLiveBuffers?: Record<string, SubagentLiveBuffer>
+  onSelectSubagent?: (subagentId: string) => void
+  onStopSubagent?: (subagentId: string) => void
 }
 
 export function SandboxInspector({
@@ -272,8 +290,27 @@ export function SandboxInspector({
   onEditableDraftChange,
   onSaveEditableDraft,
   onClosePreview,
+  activeTab: controlledTab,
+  onActiveTabChange,
+  canUseSandbox = true,
+  subagents = [],
+  subagentPeerMessages = [],
+  selectedSubagentId = null,
+  selectedSubagentDetail = null,
+  loadingSubagentDetail = false,
+  subagentLiveBuffers = {},
+  onSelectSubagent,
+  onStopSubagent,
 }: SandboxInspectorProps) {
-  const [activeTab, setActiveTab] = useState<"files" | "terminals">("files")
+  const [internalTab, setInternalTab] = useState<"files" | "terminals" | "subagents">(
+    canUseSandbox ? "files" : "subagents"
+  )
+  const rawActiveTab = controlledTab ?? internalTab
+  const activeTab = !canUseSandbox ? "subagents" : rawActiveTab
+  const setActiveTab = (next: "files" | "terminals" | "subagents") => {
+    setInternalTab(next)
+    onActiveTabChange?.(next)
+  }
   const [search, setSearch] = useState("")
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
   const [mdMode, setMdMode] = useState<"rendered" | "code">("rendered")
@@ -282,6 +319,10 @@ export function SandboxInspector({
   const activeTerminalCount = useMemo(
     () => terminals.filter((t) => t.status !== "closed").length,
     [terminals]
+  )
+  const runningSubagentCount = useMemo(
+    () => subagents.filter((s) => s.status === "running").length,
+    [subagents]
   )
 
   const fullTree = useMemo(() => buildFileTree(sandboxFiles), [sandboxFiles])
@@ -623,42 +664,72 @@ export function SandboxInspector({
       style={{ width }}
       className="shrink-0 border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0 lg-panel-right"
     >
-      {/* Header with Files / Terminals switcher (balanced compact pills so labels never clip) */}
+      {/* Header with Files / Terminals / Subagents switcher (balanced compact pills so labels never clip) */}
       <div className="px-2 py-2 border-b border-white/[0.06] flex items-center justify-between gap-1 min-w-0">
         <div className="flex-1 min-w-0 flex items-center gap-0.5 p-0.5 rounded-lg bg-[#090a10] border border-white/[0.06]">
+          {canUseSandbox && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab("files")}
+                title={`Файлы (${fileCount})`}
+                className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
+                  activeTab === "files"
+                    ? "bg-violet-600/25 text-white border border-violet-500/35"
+                    : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+                }`}
+              >
+                <FileCode2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span>Файлы</span>
+                {fileCount > 0 && (
+                  <span className="px-1 rounded bg-cyan-500/15 text-cyan-300 text-[9px] font-mono tabular-nums shrink-0">
+                    {fileCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("terminals")}
+                title={activeTerminalCount > 0 ? `Терминалы (${activeTerminalCount})` : "Терминалы"}
+                className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
+                  activeTab === "terminals"
+                    ? "bg-violet-600/25 text-white border border-violet-500/35"
+                    : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+                }`}
+              >
+                <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>Терминалы</span>
+                {activeTerminalCount > 0 && (
+                  <span className="px-1 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono tabular-nums shrink-0">
+                    {activeTerminalCount}
+                  </span>
+                )}
+              </button>
+            </>
+          )}
           <button
             type="button"
-            onClick={() => setActiveTab("files")}
-            title={`Файлы (${fileCount})`}
+            onClick={() => setActiveTab("subagents")}
+            title={
+              runningSubagentCount > 0
+                ? `Сабагенты (${runningSubagentCount} активн. / всего ${subagents.length})`
+                : `Сабагенты (${subagents.length})`
+            }
             className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
-              activeTab === "files"
+              activeTab === "subagents"
                 ? "bg-violet-600/25 text-white border border-violet-500/35"
                 : "text-zinc-400 hover:text-zinc-200 border border-transparent"
             }`}
           >
-            <FileCode2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span>Файлы</span>
-            {fileCount > 0 && (
-              <span className="px-1 rounded bg-cyan-500/15 text-cyan-300 text-[9px] font-mono tabular-nums shrink-0">
-                {fileCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("terminals")}
-            title={activeTerminalCount > 0 ? `Терминалы (${activeTerminalCount})` : "Терминалы"}
-            className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
-              activeTab === "terminals"
-                ? "bg-violet-600/25 text-white border border-violet-500/35"
-                : "text-zinc-400 hover:text-zinc-200 border border-transparent"
-            }`}
-          >
-            <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>Терминалы</span>
-            {activeTerminalCount > 0 && (
-              <span className="px-1 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono tabular-nums shrink-0">
-                {activeTerminalCount}
+            <Bot
+              className={`w-3.5 h-3.5 shrink-0 ${
+                runningSubagentCount > 0 ? "text-zinc-100 animate-pulse" : "text-zinc-400"
+              }`}
+            />
+            <span>Сабагенты</span>
+            {(runningSubagentCount > 0 || subagents.length > 0) && (
+              <span className="px-1 rounded bg-white/[0.08] text-zinc-200 text-[9px] font-mono tabular-nums shrink-0">
+                {runningSubagentCount > 0 ? runningSubagentCount : subagents.length}
               </span>
             )}
           </button>
@@ -667,13 +738,13 @@ export function SandboxInspector({
           type="button"
           onClick={onClose}
           className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
-          title="Скрыть панель песочницы"
+          title="Скрыть правую панель"
         >
           <PanelRightClose className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      {activeTab === "terminals" ? (
+      {activeTab === "terminals" && canUseSandbox ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
           <TerminalPanel
             client={client}
@@ -681,6 +752,19 @@ export function SandboxInspector({
             terminals={terminals}
             pcOnline={pcOnline}
             onTerminalsChange={onTerminalsChange}
+          />
+        </div>
+      ) : activeTab === "subagents" || !canUseSandbox ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
+          <SubagentsPanel
+            runs={subagents}
+            peerMessages={subagentPeerMessages}
+            selectedSubagentId={selectedSubagentId}
+            selectedDetail={selectedSubagentDetail}
+            loadingDetail={loadingSubagentDetail}
+            liveBuffers={subagentLiveBuffers}
+            onSelectSubagent={(id) => onSelectSubagent?.(id)}
+            onStopSubagent={onStopSubagent}
           />
         </div>
       ) : (

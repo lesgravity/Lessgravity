@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangle,
   Box,
@@ -41,6 +41,7 @@ import type {
 } from "../../types"
 import { ProviderBadge, QuotaBar } from "../Logo"
 import { openTextEditingMenu } from "../ContextMenu"
+import { readLocalUiPreferences } from "../../theme"
 import {
   EFFORT_META,
   contextTone,
@@ -99,6 +100,8 @@ interface PromptComposerProps {
   context?: SessionContextStatus | null
   compacting?: boolean
   onCompactContext?: () => void
+  allowExternalHarnesses?: boolean
+  canUsePcBridge?: boolean
 }
 
 export function PromptComposer({
@@ -143,6 +146,8 @@ export function PromptComposer({
   queuedCount = 0,
   onStop,
   onSend,
+  allowExternalHarnesses = true,
+  canUsePcBridge = true,
   context,
   compacting,
   onCompactContext,
@@ -155,6 +160,13 @@ export function PromptComposer({
   })
   const [resizingHeight, setResizingHeight] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [sendOnEnter, setSendOnEnter] = useState<boolean>(() => readLocalUiPreferences().sendOnEnter)
+
+  useEffect(() => {
+    const sync = () => setSendOnEnter(readLocalUiPreferences().sendOnEnter)
+    window.addEventListener("lg:ui-prefs-changed", sync)
+    return () => window.removeEventListener("lg:ui-prefs-changed", sync)
+  }, [])
 
   function startResizeHeight(e: React.MouseEvent) {
     e.preventDefault()
@@ -255,7 +267,7 @@ export function PromptComposer({
       )}
 
       <div
-        className={`pointer-events-auto relative rounded-xl border bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 transition-colors p-3 ${
+        className={`lg-composer-shell pointer-events-auto relative rounded-xl border bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 transition-colors p-3 ${
           resizingHeight
             ? "border-violet-400/70"
             : "border-white/[0.12] focus-within:border-violet-500/55"
@@ -426,11 +438,9 @@ export function PromptComposer({
               return
             }
             if (
-              e.key === "Enter" &&
-              !e.shiftKey &&
-              !e.metaKey &&
-              !e.ctrlKey &&
-              !e.altKey &&
+              (sendOnEnter
+                ? e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey
+                : e.key === "Enter" && (e.metaKey || e.ctrlKey)) &&
               !e.nativeEvent.isComposing
             ) {
               e.preventDefault()
@@ -440,7 +450,9 @@ export function PromptComposer({
           placeholder={
             willQueue
               ? "Добавить в очередь..."
-              : "Задача агенту... (/ команды)"
+              : sendOnEnter
+                ? "Задача агенту... (/ команды, Enter — отправить)"
+                : "Задача агенту... (/ команды, ⌘/Ctrl+Enter — отправить)"
           }
           className="w-full resize-none overflow-y-auto bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none leading-relaxed"
         />
@@ -478,22 +490,24 @@ export function PromptComposer({
 
               {openPicker === "model" && (
                 <div className="absolute left-0 bottom-11 z-50 w-[420px] max-w-[min(85vw,calc(100vw-2rem))] max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-pop-in">
-                  <div className="p-2.5 border-b border-white/[0.07] flex items-center gap-2">
-                    <Search className="w-3.5 h-3.5 text-zinc-400" />
-                    <input
-                      autoFocus
-                      value={modelSearch}
-                      onChange={(e) => setModelSearch(e.target.value)}
-                      placeholder="Поиск модели..."
-                      className="flex-1 bg-transparent text-xs text-zinc-100 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => onOpenPickerChange(null)}
-                      className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="p-2 border-b border-white/[0.07]">
+                    <div className="flex items-center gap-2 rounded-xl border border-white/[0.09] bg-black/40 focus-within:border-white/[0.22] px-2.5 py-1.5 transition-colors">
+                      <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      <input
+                        autoFocus
+                        value={modelSearch}
+                        onChange={(e) => setModelSearch(e.target.value)}
+                        placeholder="Поиск модели..."
+                        className="flex-1 min-w-0 bg-transparent border-0 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => onOpenPickerChange(null)}
+                        className="text-zinc-500 hover:text-zinc-200 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                   <div className="overflow-y-auto p-1.5 space-y-1">
                     {filteredModels.length === 0 ? (
@@ -655,11 +669,13 @@ export function PromptComposer({
               </div>
             )}
 
-            {/* Agent Harness Picker (Vanilla base + installed external harnesses) */}
+            {/* Agent Harness Picker (Vanilla base + installed external harnesses when allowed) */}
             {onSelectHarness && (() => {
-              const selectableHarnesses = harnesses.filter(
-                (h) => h.builtin || h.installed || (h.pcAvailable && effectivePcOnline)
-              )
+              const selectableHarnesses = harnesses.filter((h) => {
+                if (h.builtin) return true
+                if (!allowExternalHarnesses) return false
+                return h.installed || (h.pcAvailable && effectivePcOnline && canUsePcBridge)
+              })
               const activeHarnessObj =
                 harnesses.find((h) => h.id === selectedHarness) ||
                 ({
@@ -801,45 +817,47 @@ export function PromptComposer({
                       {isExternal && (
                         <div className="pt-1.5 mt-1 border-t border-white/[0.08] px-1">
                           <div className="text-[10px] text-zinc-400 mb-1 px-1">Где запускать {activeHarnessObj.shortName}:</div>
-                          <div className="grid grid-cols-2 gap-1">
-                            <button
-                              type="button"
-                              disabled={!activeHarnessObj.installed}
-                              onClick={() => {
-                                onSelectHarness(selectedHarness, "sandbox")
-                                onOpenPickerChange(null)
-                              }}
-                              className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                selectedHarnessTarget === "sandbox"
-                                  ? "bg-emerald-500/20 text-emerald-200 border border-emerald-500/40"
-                                  : "bg-white/[0.04] text-zinc-400 border border-white/[0.06] hover:text-zinc-200"
-                              }`}
-                            >
-                              <Box className="w-3 h-3" />
-                              Песочница
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!effectivePcOnline}
-                              onClick={() => {
-                                onSelectHarness(selectedHarness, "pc")
-                                onOpenPickerChange(null)
-                              }}
-                              title={effectivePcOnline ? "Запустить напрямую на вашем ПК через PC Bridge" : "Подключите PC Bridge (Desktop)"}
-                              className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                selectedHarnessTarget === "pc"
-                                  ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
-                                  : "bg-white/[0.04] text-zinc-400 border border-white/[0.06] hover:text-zinc-200"
-                              }`}
-                            >
-                              <Monitor className="w-3 h-3" />
-                              На ПК
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                              <div className="grid grid-cols-2 gap-1">
+                                <button
+                                  type="button"
+                                  disabled={!activeHarnessObj.installed}
+                                  onClick={() => {
+                                    onSelectHarness(selectedHarness, "sandbox")
+                                    onOpenPickerChange(null)
+                                  }}
+                                  className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                    selectedHarnessTarget === "sandbox"
+                                      ? "bg-emerald-500/20 text-emerald-200 border border-emerald-500/40"
+                                      : "bg-white/[0.04] text-zinc-400 border border-white/[0.06] hover:text-zinc-200"
+                                  }`}
+                                >
+                                  <Box className="w-3 h-3" />
+                                  Песочница
+                                </button>
+                                {canUsePcBridge && (
+                                  <button
+                                    type="button"
+                                    disabled={!effectivePcOnline}
+                                    onClick={() => {
+                                      onSelectHarness(selectedHarness, "pc")
+                                      onOpenPickerChange(null)
+                                    }}
+                                    title={effectivePcOnline ? "Запустить напрямую на вашем ПК через PC Bridge" : "Подключите PC Bridge (Desktop)"}
+                                    className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                      selectedHarnessTarget === "pc"
+                                        ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                                        : "bg-white/[0.04] text-zinc-400 border border-white/[0.06] hover:text-zinc-200"
+                                    }`}
+                                  >
+                                    <Monitor className="w-3 h-3" />
+                                    На ПК
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
 
-                      {onOpenPluginsTab && (
+                          {allowExternalHarnesses && onOpenPluginsTab && (
                         <button
                           type="button"
                           onClick={() => {
@@ -898,7 +916,7 @@ export function PromptComposer({
                 <div className="absolute right-0 bottom-11 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                   <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] text-zinc-400 border-b border-white/[0.07]">
                     <span>Уровень разрешений</span>
-                    {window.lessgravityDesktop ? (
+                    {canUsePcBridge && window.lessgravityDesktop ? (
                       <button
                         type="button"
                         onClick={() => onTogglePcBridge(!pcBridgeState?.enabled)}
@@ -910,7 +928,7 @@ export function PromptComposer({
                       >
                         ПК: {effectivePcOnline ? "ON" : "OFF"}
                       </button>
-                    ) : effectivePcOnline ? (
+                    ) : canUsePcBridge && effectivePcOnline ? (
                       <span className="px-1.5 py-0.5 rounded font-mono bg-emerald-500/15 text-emerald-300">
                         ПК: ON
                       </span>

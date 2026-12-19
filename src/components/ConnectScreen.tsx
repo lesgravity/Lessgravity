@@ -242,7 +242,7 @@ export function ConnectScreen({
         name: name.trim() || auth.server.name || targetUrl,
         url: targetUrl.trim().replace(/\/+$/, ""),
         apiKey: targetKey.trim(),
-        isLocalDocker: isLocalDocker || auth.server.isLocalDeploy,
+        isLocalDocker: Boolean(isLocalDocker || auth.server.isLocalDeploy),
         username: auth.user.username,
         role: auth.user.role,
         isMasterAdmin: auth.user.isMasterAdmin,

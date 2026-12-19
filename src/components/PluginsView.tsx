@@ -50,12 +50,16 @@ import type {
   InstalledPlugin,
   PluginInstallScope,
   PluginRuntimeTarget,
+  ServerSettings,
+  UserQuotas,
 } from "../types"
 import { openExternalUrl } from "../utils/format"
 
 interface PluginsViewProps {
   client: EngineApiClient
   isAdmin: boolean
+  currentUserId?: string
+  quotas?: UserQuotas
   onOpenPluginSettings?: (pluginId: string) => void
   onOpenAgentSettings?: () => void
 }
@@ -217,9 +221,13 @@ function extractVanillaPluginTags(p: InstalledPlugin): string[] {
 export function PluginsView({
   client,
   isAdmin,
+  currentUserId,
+  quotas: _quotas,
   onOpenPluginSettings,
   onOpenAgentSettings,
 }: PluginsViewProps) {
+  const [allowUserServerPlugins, setAllowUserServerPlugins] = useState(false)
+  const [allowUserHarnesses, setAllowUserHarnesses] = useState(false)
   const isElectron = Boolean(window.lessgravityDesktop)
 
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([])
@@ -296,10 +304,13 @@ export function PluginsView({
   async function refreshAll(silent = false) {
     if (!silent) setLoading(true)
     try {
-      const [plgRes, harRes] = await Promise.all([
+      const [plgRes, harRes, settingsRes] = await Promise.all([
         client.get<{ plugins: InstalledPlugin[] }>("/api/plugins"),
         client.get<{ harnesses: HarnessRecord[] }>("/api/harnesses").catch(() => ({ harnesses: [] })),
+        client.get<Partial<ServerSettings>>("/api/settings").catch(() => null),
       ])
+      setAllowUserServerPlugins(settingsRes?.allowUserServerPlugins === true)
+      setAllowUserHarnesses(settingsRes?.allowUserHarnesses === true)
       setPlugins(Array.isArray(plgRes.plugins) ? plgRes.plugins : [])
       const nextHarnesses = Array.isArray(harRes.harnesses) ? harRes.harnesses : []
       setHarnesses(nextHarnesses)
@@ -322,7 +333,12 @@ export function PluginsView({
   useEffect(() => {
     refreshAll().catch(() => {})
     return client.subscribeEvents((ev) => {
-      if (ev.type === "plugins.updated" || ev.type === "harnesses.updated" || ev.type === "pc_bridge.status") {
+      if (
+        ev.type === "plugins.updated" ||
+        ev.type === "harnesses.updated" ||
+        ev.type === "pc_bridge.status" ||
+        ev.type === "settings.updated"
+      ) {
         refreshAll(true).catch(() => {})
       }
     })
@@ -381,28 +397,40 @@ export function PluginsView({
   }, [externalHarnesses, searchQuery])
 
   const pluginUpdatesCount = plugins.filter((p) => p.updateMeta?.updateAvailable && p.canEdit !== false).length
-  const harnessUpdatesCount = installedHarnesses.filter((h) => h.installed && h.updateAvailable).length
+  const harnessUpdatesCount = isAdmin
+    ? installedHarnesses.filter((h) => h.installed && h.updateAvailable).length
+    : 0
   const totalUpdatesCount = pluginUpdatesCount + harnessUpdatesCount
 
   // --- Global Update Check & Update All ---
   async function handleCheckAllUpdates() {
     setCheckingUpdates(true)
-    const tid = toast.loading("Проверка обновлений плагинов и харнессов...")
+    const tid = toast.loading(
+      isAdmin ? "Проверка обновлений плагинов и харнессов..." : "Проверка обновлений плагинов..."
+    )
     try {
       const [plgRes, harRes] = await Promise.all([
         client.post<{ checked: number; updatesAvailable: number }>("/api/plugins/check-updates").catch(() => ({
           checked: 0,
           updatesAvailable: 0,
         })),
-        client.post<{ harnesses: HarnessRecord[] }>("/api/harnesses/check-updates").catch(() => ({ harnesses: [] })),
+        isAdmin
+          ? client.post<{ harnesses: HarnessRecord[] }>("/api/harnesses/check-updates").catch(() => ({ harnesses: [] }))
+          : Promise.resolve({ harnesses: [] as HarnessRecord[] }),
       ])
       await refreshAll(true)
-      const harUpdates = (harRes.harnesses || []).filter((h) => h.installed && h.updateAvailable).length
+      const harUpdates = isAdmin
+        ? (harRes.harnesses || []).filter((h) => h.installed && h.updateAvailable).length
+        : 0
       const total = (plgRes.updatesAvailable || 0) + harUpdates
       toast.success(
         total > 0
-          ? `Найдено обновлений: ${total} (плагины: ${plgRes.updatesAvailable || 0}, харнессы: ${harUpdates})`
-          : "Все плагины и харнессы актуальны",
+          ? isAdmin
+            ? `Найдено обновлений: ${total} (плагины: ${plgRes.updatesAvailable || 0}, харнессы: ${harUpdates})`
+            : `Найдено обновлений плагинов: ${total}`
+          : isAdmin
+            ? "Все плагины и харнессы актуальны"
+            : "Все плагины актуальны",
         { id: tid }
       )
     } catch (err) {
@@ -414,16 +442,18 @@ export function PluginsView({
 
   async function handleUpdateAll() {
     setUpdatingAll(true)
-    const tid = toast.loading("Обновление плагинов и харнессов...")
+    const tid = toast.loading(isAdmin ? "Обновление плагинов и харнессов..." : "Обновление плагинов...")
     try {
       let updatedCount = 0
       if (pluginUpdatesCount > 0) {
         const res = await client.post<{ updated?: number; updatedCount?: number }>("/api/plugins/update-all")
         updatedCount += res.updatedCount ?? res.updated ?? 0
       }
-      for (const h of installedHarnesses.filter((x) => x.installed && x.updateAvailable)) {
-        await client.post(`/api/harnesses/${h.id}/update`)
-        updatedCount++
+      if (isAdmin) {
+        for (const h of installedHarnesses.filter((x) => x.installed && x.updateAvailable)) {
+          await client.post(`/api/harnesses/${h.id}/update`)
+          updatedCount++
+        }
       }
       await refreshAll(true)
       toast.success(`Обновлено компонентов: ${updatedCount}`, { id: tid })
@@ -1138,6 +1168,14 @@ export function PluginsView({
                         <Github className="w-3.5 h-3.5" />
                         <span>GitHub или локальная папка</span>
                       </div>
+                      {!isAdmin && !allowUserServerPlugins && (
+                        <span
+                          className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[10.5px] text-zinc-400"
+                          title="Администратор ограничил серверные и кроссплатформенные плагины для обычных пользователей"
+                        >
+                          Только sandbox-плагины
+                        </span>
+                      )}
                       {isAdmin && (
                         <div className="inline-flex rounded-lg bg-white/[0.04] p-0.5 border border-white/[0.07]">
                           <button
@@ -1425,84 +1463,92 @@ export function PluginsView({
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleToggleVanillaPlugin(p)}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
-                                  effectiveActive
-                                    ? "bg-emerald-500/20 border-emerald-500/35 text-emerald-200"
-                                    : "bg-zinc-800 border-white/[0.08] text-zinc-400"
-                                }`}
-                              >
-                                {effectiveActive ? "ON" : "OFF"}
-                              </button>
+                          {(() => {
+                            const canManageVanilla =
+                              isAdmin ||
+                              (p.canEdit !== false &&
+                                (!p.ownerUserId || !currentUserId || p.ownerUserId === currentUserId))
+                            return (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleToggleVanillaPlugin(p)}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                                      effectiveActive
+                                        ? "bg-emerald-500/20 border-emerald-500/35 text-emerald-200"
+                                        : "bg-zinc-800 border-white/[0.08] text-zinc-400"
+                                    }`}
+                                  >
+                                    {effectiveActive ? "ON" : "OFF"}
+                                  </button>
 
-                              {onOpenPluginSettings && (
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenPluginSettings(p.id)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-[11px] text-zinc-200 cursor-pointer transition"
-                                  title="Настройки плагина"
-                                >
-                                  <Settings2 className="w-3 h-3 text-violet-300" />
-                                  <span>Настройки</span>
-                                </button>
-                              )}
+                                  {onOpenPluginSettings && canManageVanilla && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenPluginSettings(p.id)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-[11px] text-zinc-200 cursor-pointer transition"
+                                      title="Настройки плагина"
+                                    >
+                                      <Settings2 className="w-3 h-3 text-violet-300" />
+                                      <span>Настройки</span>
+                                    </button>
+                                  )}
 
-                              {hasUpdate && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleUpdateVanillaPlugin(p)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-[11px] font-semibold text-sky-200 cursor-pointer"
-                                >
-                                  <ArrowUpCircle className="w-3 h-3" />
-                                  <span>v{p.updateMeta?.latestVersion || "new"}</span>
-                                </button>
-                              )}
+                                  {hasUpdate && canManageVanilla && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleUpdateVanillaPlugin(p)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-[11px] font-semibold text-sky-200 cursor-pointer"
+                                    >
+                                      <ArrowUpCircle className="w-3 h-3" />
+                                      <span>v{p.updateMeta?.latestVersion || "new"}</span>
+                                    </button>
+                                  )}
 
-                              {p.canEdit !== false && isGitHub && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleToggleVanillaAutoUpdate(p)}
-                                  title={
-                                    p.autoUpdate === false
-                                      ? "Автообновление выключено (нажмите, чтобы включить)"
-                                      : "Автообновление включено (нажмите, чтобы выключить)"
-                                  }
-                                  className={`px-2 py-1 rounded-lg text-[10px] font-medium border cursor-pointer transition ${
-                                    p.autoUpdate === false
-                                      ? "bg-zinc-800/80 border-white/[0.08] text-zinc-500"
-                                      : p.effectiveAutoUpdate === false
-                                        ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
-                                        : "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
-                                  }`}
-                                >
-                                  {p.autoUpdate === false
-                                    ? "Авто: ВЫКЛ"
-                                    : p.effectiveAutoUpdate === false
-                                      ? "Авто: пауза"
-                                      : "Авто: ВКЛ"}
-                                </button>
-                              )}
-                            </div>
+                                  {canManageVanilla && isGitHub && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleToggleVanillaAutoUpdate(p)}
+                                      title={
+                                        p.autoUpdate === false
+                                          ? "Автообновление выключено (нажмите, чтобы включить)"
+                                          : "Автообновление включено (нажмите, чтобы выключить)"
+                                      }
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-medium border cursor-pointer transition ${
+                                        p.autoUpdate === false
+                                          ? "bg-zinc-800/80 border-white/[0.08] text-zinc-500"
+                                          : p.effectiveAutoUpdate === false
+                                            ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
+                                            : "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                                      }`}
+                                    >
+                                      {p.autoUpdate === false
+                                        ? "Авто: ВЫКЛ"
+                                        : p.effectiveAutoUpdate === false
+                                          ? "Авто: пауза"
+                                          : "Авто: ВКЛ"}
+                                    </button>
+                                  )}
+                                </div>
 
-                            {p.canDelete !== false && p.source !== "builtin" && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleDeleteVanillaPlugin(p)}
-                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
-                                title="Удалить плагин"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                                {p.canDelete !== false && canManageVanilla && p.source !== "builtin" && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleDeleteVanillaPlugin(p)}
+                                    className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                                    title="Удалить плагин"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </div>
                       )
                     })}
@@ -1515,7 +1561,7 @@ export function PluginsView({
           {/* =================================================================
               SECTION 2: INSTALLED HARNESSES (CONTAINER CARDS WITH NESTED PLUGINS)
              ================================================================= */}
-          {installedHarnesses.length > 0 && (
+          {(isAdmin || allowUserHarnesses) && installedHarnesses.length > 0 && (
             <div className="space-y-4">
               <div className="flex items-center gap-2">
                 <Cpu className="w-4 h-4 text-emerald-400" />
@@ -1616,77 +1662,85 @@ export function PluginsView({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                        {isPcOnly && (
-                          <button
-                            type="button"
-                            disabled={isInstalling}
-                            onClick={() => handleInstallHarness(h)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-emerald-600/80 border border-white/[0.1] hover:border-emerald-400/40 text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer disabled:opacity-50"
-                            title={`Также установить ${h.name} на сервер Engine (песочница)`}
-                          >
-                            {isInstalling ? (
-                              <>
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>Установка...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Download className="w-3.5 h-3.5" />
-                                <span>На Engine</span>
-                              </>
+                        {isAdmin ? (
+                          <>
+                            {isPcOnly && (
+                              <button
+                                type="button"
+                                disabled={isInstalling}
+                                onClick={() => handleInstallHarness(h)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-emerald-600/80 border border-white/[0.1] hover:border-emerald-400/40 text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer disabled:opacity-50"
+                                title={`Также установить ${h.name} на сервер Engine (песочница)`}
+                              >
+                                {isInstalling ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Установка...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>На Engine</span>
+                                  </>
+                                )}
+                              </button>
                             )}
-                          </button>
-                        )}
 
-                        {h.installed && h.updateAvailable && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleUpdateHarness(h)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-xs font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
-                          >
-                            {isBusy ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <ArrowUpCircle className="w-3.5 h-3.5" />
+                            {h.installed && h.updateAvailable && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleUpdateHarness(h)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-xs font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                                )}
+                                <span>v{h.latestVersion || "new"}</span>
+                              </button>
                             )}
-                            <span>v{h.latestVersion || "new"}</span>
-                          </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleOpenHarnessPluginDrawer(extId)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border ${
+                                isDrawerOpen
+                                  ? "bg-emerald-600 border-emerald-400/50 text-white"
+                                  : "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-200"
+                              }`}
+                            >
+                              {isDrawerOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                              <span>Плагин для {h.shortName}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleOpenHarnessSettings(h)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-xs font-medium text-zinc-200 transition cursor-pointer disabled:opacity-50"
+                              title={`Настройки харнесса ${h.name}`}
+                            >
+                              <Settings2 className="w-3.5 h-3.5 text-violet-300" />
+                              <span>Настройки</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setUninstallModalHarness(h)}
+                              className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 cursor-pointer disabled:opacity-50 transition"
+                              title={`Удалить ${h.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] border border-white/[0.06] text-[10.5px] text-zinc-500">
+                            Только просмотр
+                          </span>
                         )}
-
-                        <button
-                          type="button"
-                          onClick={() => handleOpenHarnessPluginDrawer(extId)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border ${
-                            isDrawerOpen
-                              ? "bg-emerald-600 border-emerald-400/50 text-white"
-                              : "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-200"
-                          }`}
-                        >
-                          {isDrawerOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                          <span>Плагин для {h.shortName}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleOpenHarnessSettings(h)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-xs font-medium text-zinc-200 transition cursor-pointer disabled:opacity-50"
-                          title={`Настройки харнесса ${h.name}`}
-                        >
-                          <Settings2 className="w-3.5 h-3.5 text-violet-300" />
-                          <span>Настройки</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => setUninstallModalHarness(h)}
-                          className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 cursor-pointer disabled:opacity-50 transition"
-                          title={`Удалить ${h.name}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
                       </div>
                     </div>
 
@@ -1826,7 +1880,7 @@ export function PluginsView({
                         {sortedPlugins.length === 0 ? (
                           <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-4 flex flex-col items-center justify-center gap-2.5 text-center">
                             <span className="text-xs text-zinc-500">Плагины не установлены</span>
-                            {!hasDefaultPlugin && (
+                            {isAdmin && !hasDefaultPlugin && (
                               <button
                                 type="button"
                                 disabled={restoringDefaultHarnessId === extId}
@@ -1949,55 +2003,69 @@ export function PluginsView({
                                   </div>
 
                                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05]">
-                                    <div className="flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        disabled={hpBusy}
-                                        onClick={() => handleToggleHarnessPlugin(extId, hp)}
-                                        className={`px-2 py-0.5 rounded-lg text-[10.5px] font-semibold border cursor-pointer ${
+                                    {isAdmin ? (
+                                      <>
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            disabled={hpBusy}
+                                            onClick={() => handleToggleHarnessPlugin(extId, hp)}
+                                            className={`px-2 py-0.5 rounded-lg text-[10.5px] font-semibold border cursor-pointer ${
+                                              hp.enabled
+                                                ? "bg-emerald-500/20 border-emerald-500/35 text-emerald-200"
+                                                : "bg-zinc-800 border-white/[0.08] text-zinc-400"
+                                            }`}
+                                          >
+                                            {hp.enabled ? "ON" : "OFF"}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleOpenHarnessPluginSettings(extId, h.name, hp)}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-[10.5px] text-zinc-200 cursor-pointer transition"
+                                            title="Настройки и конфигурация плагина"
+                                          >
+                                            <Settings2 className="w-3 h-3 text-violet-300" />
+                                            <span>Настройки</span>
+                                          </button>
+                                        </div>
+                                        <div className="flex items-center gap-1">
+                                          {hp.sourceUrl && (
+                                            <button
+                                              type="button"
+                                              disabled={hpBusy}
+                                              onClick={() => handleUpdateHarnessPlugin(extId, hp)}
+                                              className="p-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
+                                              title="Обновить плагин из GitHub"
+                                            >
+                                              {hpBusy ? (
+                                                <Loader2 className="w-3 h-3 animate-spin" />
+                                              ) : (
+                                                <RefreshCw className="w-3 h-3" />
+                                              )}
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            disabled={hpBusy}
+                                            onClick={() => handleDeleteHarnessPlugin(extId, hp)}
+                                            className="p-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                                            title="Удалить плагин"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                      </>
+                                    ) : (
+                                      <span
+                                        className={`px-2 py-0.5 rounded-md border text-[10px] font-medium ${
                                           hp.enabled
-                                            ? "bg-emerald-500/20 border-emerald-500/35 text-emerald-200"
-                                            : "bg-zinc-800 border-white/[0.08] text-zinc-400"
+                                            ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                                            : "bg-white/[0.04] border-white/[0.06] text-zinc-500"
                                         }`}
                                       >
-                                        {hp.enabled ? "ON" : "OFF"}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenHarnessPluginSettings(extId, h.name, hp)}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-[10.5px] text-zinc-200 cursor-pointer transition"
-                                        title="Настройки и конфигурация плагина"
-                                      >
-                                        <Settings2 className="w-3 h-3 text-violet-300" />
-                                        <span>Настройки</span>
-                                      </button>
-                                    </div>
-                                    <div className="flex items-center gap-1">
-                                      {hp.sourceUrl && (
-                                        <button
-                                          type="button"
-                                          disabled={hpBusy}
-                                          onClick={() => handleUpdateHarnessPlugin(extId, hp)}
-                                          className="p-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                                          title="Обновить плагин из GitHub"
-                                        >
-                                          {hpBusy ? (
-                                            <Loader2 className="w-3 h-3 animate-spin" />
-                                          ) : (
-                                            <RefreshCw className="w-3 h-3" />
-                                          )}
-                                        </button>
-                                      )}
-                                      <button
-                                        type="button"
-                                        disabled={hpBusy}
-                                        onClick={() => handleDeleteHarnessPlugin(extId, hp)}
-                                        className="p-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
-                                        title="Удалить плагин"
-                                      >
-                                        <Trash2 className="w-3 h-3" />
-                                      </button>
-                                    </div>
+                                        {hp.enabled ? "Активен" : "Выключен"}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               )
@@ -2015,7 +2083,7 @@ export function PluginsView({
           {/* =================================================================
               SECTION 3: AVAILABLE HARNESSES CATALOG (COMPACT, ZERO FLUFF)
              ================================================================= */}
-          {availableHarnesses.length > 0 && (
+          {isAdmin && availableHarnesses.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center gap-2">
                 <Globe className="w-4 h-4 text-sky-400" />
@@ -2578,7 +2646,7 @@ export function PluginsView({
       {/* =================================================================
           HARNESS UNINSTALL CONFIRMATION MODAL (Engine / PC / Hide / All)
          ================================================================= */}
-      {uninstallModalHarness && (
+      {isAdmin && uninstallModalHarness && (
         <div
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => !uninstallingScope && setUninstallModalHarness(null)}

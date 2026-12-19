@@ -109,7 +109,7 @@ interface OverviewData {
     avgLatencyMs: number
   }
   fxRates?: FxRatesSnapshot
-  singbox: { available: boolean; running: boolean; version: string | null; activeNodes: unknown[] }
+  singbox?: { available: boolean; running: boolean; version: string | null; activeNodes: unknown[] }
   agentCore?: {
     engine: string
     activeRuns: number
@@ -687,9 +687,19 @@ export function DashboardView({
         />
         <StatCard
           icon={<Shield className="w-3.5 h-3.5" />}
-          label="Прокси и ПК"
-          value={`${overview.summary.healthyProxies}/${overview.summary.totalProxies}`}
-          hint={`ПК Bridge: ${overview.summary.pcOnline ? "Online" : "Offline"}`}
+          label={isAdmin ? "Прокси и ПК" : "Рабочая среда"}
+          value={
+            isAdmin
+              ? `${overview.summary.healthyProxies}/${overview.summary.totalProxies}`
+              : overview.summary.pcOnline
+                ? "PC Online"
+                : "Sandbox"
+          }
+          hint={
+            isAdmin
+              ? `ПК Bridge: ${overview.summary.pcOnline ? "Online" : "Offline"}`
+              : "Готово к работе"
+          }
           tone={overview.summary.pcOnline ? "emerald" : "neutral"}
         />
       </div>
@@ -1143,16 +1153,20 @@ export function DashboardView({
             </span>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-            <span>
-              sing-box:{" "}
-              <strong className={overview.singbox.running ? "text-zinc-100" : "text-zinc-400"}>
-                {overview.singbox.running ? `${overview.singbox.activeNodes.length} активных нод` : "ожидание"}
-              </strong>
-            </span>
-            <span>
-              Прокси: <strong className="text-zinc-100">{overview.summary.healthyProxies}</strong> /{" "}
-              {overview.summary.totalProxies}
-            </span>
+            {isAdmin && overview.singbox && (
+              <span>
+                sing-box:{" "}
+                <strong className={overview.singbox.running ? "text-zinc-100" : "text-zinc-400"}>
+                  {overview.singbox.running ? `${overview.singbox.activeNodes.length} активных нод` : "ожидание"}
+                </strong>
+              </span>
+            )}
+            {isAdmin && (
+              <span>
+                Прокси: <strong className="text-zinc-100">{overview.summary.healthyProxies}</strong> /{" "}
+                {overview.summary.totalProxies}
+              </span>
+            )}
             {overview.summary.pendingPcApprovals > 0 && (
               <span className="text-amber-300">
                 Ожидают подтверждения: <strong>{overview.summary.pendingPcApprovals}</strong>

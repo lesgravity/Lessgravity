@@ -64,9 +64,11 @@ function formatRelativeSync(iso: string | null): string {
 export function ProxiesView({
   client,
   isAdmin,
+  canManageOwnProxies = true,
 }: {
   client: EngineApiClient
   isAdmin: boolean
+  canManageOwnProxies?: boolean
 }) {
   const [proxies, setProxies] = useState<SanitizedProxy[]>([])
   const [subscriptions, setSubscriptions] = useState<SubscriptionInfo[]>([])
@@ -296,6 +298,18 @@ export function ProxiesView({
     } catch (err) {
       toast.error(err, "Не удалось добавить правило")
     }
+  }
+
+  if (!isAdmin && !canManageOwnProxies) {
+    return (
+      <div className="h-full overflow-y-auto p-6">
+        <PanelCard title="Управление прокси недоступно">
+          <div className="py-6 text-xs text-zinc-400">
+            Управление личными прокси отключено администратором для вашей учётной записи.
+          </div>
+        </PanelCard>
+      </div>
+    )
   }
 
   return (
@@ -665,6 +679,14 @@ export function ProxiesView({
                     <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">
                       {p.protocol}
                     </span>
+                    {p.isAutoRouter && (
+                      <span
+                        className="text-[10px] font-medium px-2 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-200"
+                        title="Авто-роутер или узел без определённой страны: избегается по умолчанию при выборе маршрута"
+                      >
+                        Авто-роутер
+                      </span>
+                    )}
                     <HealthBadge status={p.healthStatus} />
                     {p.localPort && (
                       <span className="text-[10px] font-mono text-cyan-300">
@@ -727,7 +749,8 @@ export function ProxiesView({
         )}
       </PanelCard>
 
-      {/* Domain Split-Routing Rules & DoH Tester */}
+      {/* Domain Split-Routing Rules & DoH Tester (Admin only) */}
+      {isAdmin && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <PanelCard
           title="Правила маршрутизации доменов"
@@ -819,6 +842,7 @@ export function ProxiesView({
           </div>
         </PanelCard>
       </div>
+      )}
     </div>
   )
 }

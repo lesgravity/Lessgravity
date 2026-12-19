@@ -90,8 +90,12 @@ export function App() {
     admin: false,
   })
   const switchTab = (next: NavTab) => {
-    setTab(next)
-    setMountedTabs((prev) => (prev[next] ? prev : { ...prev, [next]: true }))
+    const roleAdmin = auth?.user.role === "admin"
+    const canProxies = roleAdmin || Boolean(auth?.user.quotas.canManageOwnProxies)
+    const safeNext: NavTab =
+      (next === "admin" && !roleAdmin) || (next === "proxies" && !canProxies) ? "workspace" : next
+    setTab(safeNext)
+    setMountedTabs((prev) => (prev[safeNext] ? prev : { ...prev, [safeNext]: true }))
   }
   const [pcBridgeState, setPcBridgeState] = useState<PcBridgeState | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -1001,11 +1005,12 @@ export function App() {
   useEffect(() => {
     if (!activeProfile || !auth || !client) return
     const isAdminUser = auth.user.role === "admin"
+    const canManageOwnProxies = isAdminUser || Boolean(auth.user.quotas.canManageOwnProxies)
     const orderedTabs: NavTab[] = [
       "workspace",
       "dashboard",
       "accounts",
-      "proxies",
+      ...(canManageOwnProxies ? (["proxies"] as NavTab[]) : []),
       "gateway",
       "monitor",
       ...(isAdminUser ? (["admin"] as NavTab[]) : []),
@@ -1191,6 +1196,9 @@ export function App() {
     activeProfile.isLocalDocker || auth.server.isLocalDeploy || (isElectron && isLocalEngineUrl)
   )
   const isAdmin = auth.user.role === "admin"
+  const canManageProxies = isAdmin || Boolean(auth.user.quotas.canManageOwnProxies)
+  const canAddAccounts = isAdmin || Boolean(auth.user.quotas.canAddOwnAccounts)
+  const canUsePcBridge = isAdmin || Boolean(auth.user.quotas.canUsePcBridge)
   const canManageUpdates = isElectron || isAdmin
   const effectivePcOnline = pcBridgeState ? pcBridgeState.connected : auth.server.pcOnline
   const serverVersionDisplay = formatTwoDigitVersion(updateStatus?.serverVersion || auth.server.version)
@@ -1214,14 +1222,14 @@ export function App() {
       (updateStatus?.clientUpdateAvailable || updateStatus?.serverUpdateAvailable)
   )
 
-  const navItems: Array<{ id: NavTab; label: string; icon: typeof Bot; adminOnly?: boolean }> = [
+  const navItems: Array<{ id: NavTab; label: string; icon: typeof Bot; visible?: boolean }> = [
     { id: "workspace", label: t("nav.workspace"), icon: Bot },
     { id: "dashboard", label: t("nav.dashboard"), icon: LayoutDashboard },
     { id: "accounts", label: t("nav.accounts"), icon: KeyRound },
-    { id: "proxies", label: t("nav.proxies"), icon: Globe },
+    { id: "proxies", label: t("nav.proxies"), icon: Globe, visible: canManageProxies },
     { id: "gateway", label: t("nav.gateway"), icon: Route },
     { id: "monitor", label: t("nav.monitor"), icon: Activity },
-    { id: "admin", label: t("nav.admin"), icon: Shield, adminOnly: true },
+    { id: "admin", label: t("nav.admin"), icon: Shield, visible: isAdmin },
   ]
 
   const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)
@@ -1251,20 +1259,24 @@ export function App() {
         setTimeout(() => dispatchWorkspaceAction("new_project"), 0)
       },
     },
-    {
-      id: "act_refresh_all",
-      group: "Быстрые действия",
-      label: "Обновить квоты и балансы всех аккаунтов",
-      icon: <RefreshCw className="w-3.5 h-3.5" />,
-      keywords: "refresh quota balance sync обновить квоты баланс",
-      onRun: () => {
-        const tid = toast.loading("Обновление квот и балансов...")
-        client
-          .post("/api/accounts/refresh-all")
-          .then(() => toast.success("Квоты и балансы обновлены", { id: tid }))
-          .catch((err) => toast.error(err, { id: tid }))
-      },
-    },
+    ...(isAdmin || canAddAccounts
+      ? [
+          {
+            id: "act_refresh_all",
+            group: "Быстрые действия",
+            label: "Обновить квоты и балансы всех аккаунтов",
+            icon: <RefreshCw className="w-3.5 h-3.5" />,
+            keywords: "refresh quota balance sync обновить квоты баланс",
+            onRun: () => {
+              const tid = toast.loading("Обновление квот и балансов...")
+              client
+                .post("/api/accounts/refresh-all")
+                .then(() => toast.success("Квоты и балансы обновлены", { id: tid }))
+                .catch((err) => toast.error(err, { id: tid }))
+            },
+          },
+        ]
+      : []),
     {
       id: "act_toggle_sessions",
       group: "Быстрые действия",
@@ -1365,7 +1377,7 @@ export function App() {
       onRun: () => setShortcutsOpen(true),
     },
     ...navItems
-      .filter((item) => !item.adminOnly || isAdmin)
+      .filter((item) => item.visible !== false)
       .map((item, idx) => {
         const Icon = item.icon
         return {
@@ -1459,7 +1471,7 @@ export function App() {
           </button>
 
           {navItems
-            .filter((item) => !item.adminOnly || isAdmin)
+            .filter((item) => item.visible !== false)
             .map((item) => {
               const Icon = item.icon
               const active = tab === item.id
@@ -1559,21 +1571,23 @@ export function App() {
               type="button"
               onClick={() => setSettingsState({ open: true, section: "app" })}
               onContextMenu={(e) => {
-                if (!isElectron) return
+                if (!isElectron || !canUsePcBridge) return
                 e.preventDefault()
                 handleTogglePcBridge(!pcBridgeState?.enabled)
               }}
               title={
-                isElectron
+                isElectron && canUsePcBridge
                   ? `${t("sidebar.desktop")} v${clientVersionDisplay} · PC Bridge ${
                       effectivePcOnline ? `Online (${pcBridgeState?.hostname || "PC"})` : "off"
                     }`
-                  : `${t("sidebar.web")} v${clientVersionDisplay}`
+                  : isElectron
+                    ? `${t("sidebar.desktop")} v${clientVersionDisplay}`
+                    : `${t("sidebar.web")} v${clientVersionDisplay}`
               }
               className={`relative w-9 h-9 rounded-xl border bg-[#11121b] hover:border-violet-500/45 hover:bg-violet-500/15 flex flex-col items-center justify-center transition cursor-pointer ${
                 !versionsCompatible
                   ? "border-amber-500/40 text-amber-300"
-                  : effectivePcOnline
+                  : effectivePcOnline && canUsePcBridge
                     ? "border-cyan-500/35 text-cyan-300"
                     : "border-white/[0.08] text-violet-300"
               }`}
@@ -1582,7 +1596,7 @@ export function App() {
               <span className="text-[8px] font-mono leading-none mt-0.5 text-zinc-400">
                 v{clientVersionDisplay}
               </span>
-              {isElectron && (
+              {isElectron && canUsePcBridge && (
                 <span
                   className={`absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full border border-[#090a10] ${
                     effectivePcOnline ? "bg-emerald-400 shadow-[0_0_6px_#34d399]" : "bg-zinc-600"
@@ -1768,7 +1782,7 @@ export function App() {
                   {!versionsCompatible && (
                     <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
                   )}
-                  {isElectron && (
+                  {isElectron && canUsePcBridge && (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1794,14 +1808,18 @@ export function App() {
               <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 min-w-0">
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    effectivePcOnline ? "bg-emerald-400 shadow-[0_0_6px_#34d399]" : "bg-zinc-600"
+                    effectivePcOnline && canUsePcBridge
+                      ? "bg-emerald-400 shadow-[0_0_6px_#34d399]"
+                      : "bg-zinc-600"
                   }`}
                 />
                 <span className="truncate">
-                  {effectivePcOnline
-                    ? `PC Bridge · ${pcBridgeState?.hostname || "Online"}`
+                  {isElectron && canUsePcBridge
+                    ? effectivePcOnline
+                      ? `PC Bridge · ${pcBridgeState?.hostname || "Online"}`
+                      : pcBridgeState?.lastError || t("sidebar.bridgeOff")
                     : isElectron
-                      ? pcBridgeState?.lastError || t("sidebar.bridgeOff")
+                      ? t("sidebar.desktop")
                       : t("sidebar.webMode")}
                 </span>
               </div>
@@ -1914,6 +1932,8 @@ export function App() {
           <div className={tab === "workspace" ? "h-full w-full lg-view-enter" : "hidden"}>
             <WorkspaceView
               client={client}
+              isAdmin={isAdmin}
+              quotas={auth.user.quotas}
               pcBridgeState={pcBridgeState}
               serverPcOnline={effectivePcOnline}
               onTogglePcBridge={handleTogglePcBridge}
@@ -1929,12 +1949,21 @@ export function App() {
         )}
         {mountedTabs.accounts && (
           <div className={tab === "accounts" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <AccountsView client={client} isAdmin={isAdmin} />
+            <AccountsView
+              client={client}
+              isAdmin={isAdmin}
+              currentUserId={auth.user.id}
+              quotas={auth.user.quotas}
+            />
           </div>
         )}
-        {mountedTabs.proxies && (
+        {mountedTabs.proxies && canManageProxies && (
           <div className={tab === "proxies" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ProxiesView client={client} isAdmin={isAdmin} />
+            <ProxiesView
+              client={client}
+              isAdmin={isAdmin}
+              canManageOwnProxies={canManageProxies}
+            />
           </div>
         )}
         {mountedTabs.gateway && (
@@ -1957,6 +1986,8 @@ export function App() {
             <PluginsView
               client={client}
               isAdmin={isAdmin}
+              currentUserId={auth.user.id}
+              quotas={auth.user.quotas}
               onOpenPluginSettings={(pluginId) =>
                 setSettingsState({ open: true, section: `plugin:${pluginId}` })
               }
@@ -1970,7 +2001,7 @@ export function App() {
           <div className={tab === "admin" ? "h-full w-full lg-view-enter" : "hidden"}>
             <AdminView
               client={client}
-              isLocalDeploy={activeProfile.isLocalDocker || auth.server.isLocalDeploy}
+              isLocalDeploy={Boolean(activeProfile.isLocalDocker || auth.server.isLocalDeploy)}
               onNavigate={(next) => switchTab(next)}
             />
           </div>

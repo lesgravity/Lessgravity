@@ -1333,15 +1333,17 @@ export function GatewayView({
 
                               {isPrimaryOpen && (
                                 <div className="absolute left-0 right-0 top-10 z-50 rounded-2xl border border-white/[0.14] bg-[#131422] shadow-2xl shadow-black/85 overflow-hidden">
-                                  <div className="p-2 border-b border-white/[0.08] flex items-center gap-2">
-                                    <Search className="w-3.5 h-3.5 text-zinc-400" />
-                                    <input
-                                      autoFocus
-                                      value={roleSearch}
-                                      onChange={(e) => setRoleSearch(e.target.value)}
-                                      placeholder="Поиск модели..."
-                                      className="flex-1 bg-transparent text-xs text-zinc-100 focus:outline-none"
-                                    />
+                                  <div className="p-2 border-b border-white/[0.08]">
+                                    <div className="flex items-center gap-2 rounded-xl border border-white/[0.09] bg-black/40 focus-within:border-white/[0.22] px-2.5 py-1.5 transition-colors">
+                                      <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                                      <input
+                                        autoFocus
+                                        value={roleSearch}
+                                        onChange={(e) => setRoleSearch(e.target.value)}
+                                        placeholder="Поиск модели..."
+                                        className="flex-1 min-w-0 bg-transparent border-0 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                                      />
+                                    </div>
                                   </div>
                                   <div className="max-h-52 overflow-y-auto p-1.5 space-y-1">
                                     {getFilteredRoleModels(roleId, "primary").map((o) => (
@@ -1480,15 +1482,17 @@ export function GatewayView({
 
                               {isFallbackOpen && (
                                 <div className="absolute right-0 sm:left-0 sm:right-auto top-7 z-50 w-72 max-w-[calc(100vw-3rem)] rounded-2xl border border-white/[0.14] bg-[#131422] shadow-2xl shadow-black/85 overflow-hidden">
-                                  <div className="p-2 border-b border-white/[0.08] flex items-center gap-2">
-                                    <Search className="w-3.5 h-3.5 text-zinc-400" />
-                                    <input
-                                      autoFocus
-                                      value={roleSearch}
-                                      onChange={(e) => setRoleSearch(e.target.value)}
-                                      placeholder="Добавить резервную модель..."
-                                      className="flex-1 bg-transparent text-xs text-zinc-100 focus:outline-none"
-                                    />
+                                  <div className="p-2 border-b border-white/[0.08]">
+                                    <div className="flex items-center gap-2 rounded-xl border border-white/[0.09] bg-black/40 focus-within:border-white/[0.22] px-2.5 py-1.5 transition-colors">
+                                      <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                                      <input
+                                        autoFocus
+                                        value={roleSearch}
+                                        onChange={(e) => setRoleSearch(e.target.value)}
+                                        placeholder="Добавить резервную модель..."
+                                        className="flex-1 min-w-0 bg-transparent border-0 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                                      />
+                                    </div>
                                   </div>
                                   <div className="max-h-48 overflow-y-auto p-1.5 space-y-1">
                                     {getFilteredRoleModels(roleId, "fallback").length === 0 ? (
