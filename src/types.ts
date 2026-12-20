@@ -718,7 +718,7 @@ export interface AgentSession {
     harnessTarget?: HarnessExecutionTarget
     harnessSessionId?: string | null
     workingDir?: string
-    plan?: SessionPlan | null
+    plan?: SessionPlan | null | null
     queuedMessages?: QueuedSessionMessage[]
     interrupted?: {
       reason: "stopped" | "error" | "max_steps"
@@ -1243,7 +1243,7 @@ export interface ExternalSessionImportItem {
   gitBranch?: string
   reasoningEffort?: string
   permissionMode?: PcPermissionMode
-  plan?: SessionPlan
+  plan?: SessionPlan | null
   customSubagents?: CustomSubagentDef[]
   subagents?: ImportedSubagentRunPayload[]
   subagentMessages?: Array<Partial<SubagentPeerMessage>>

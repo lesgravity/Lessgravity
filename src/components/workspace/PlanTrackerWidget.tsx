@@ -54,91 +54,73 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
   const allCompleted = doneCount + skippedCount === total && failedCount === 0
   const pct = Math.round(((doneCount + skippedCount) / Math.max(1, total)) * 100)
 
-  // Floating collapsible top-right island over the chat feed (stays out of sticky timeline headers)
+  // Single unified collapsible top-right floating card (never splits into two separate boxes)
   return (
-    <div className="absolute top-2.5 right-4 z-35 flex flex-col items-end pointer-events-none max-w-[calc(100%-2rem)]">
-      <button
-        type="button"
-        onClick={() => setCollapsed((c) => !c)}
-        className={`pointer-events-auto inline-flex items-center gap-2.5 px-3 py-1.5 rounded-2xl border backdrop-blur-xl shadow-xl shadow-black/75 text-xs transition cursor-pointer text-left max-w-full ${
+    <div className="absolute top-2.5 right-4 z-35 pointer-events-none max-w-[calc(100%-2rem)]">
+      <div
+        className={`pointer-events-auto rounded-2xl border backdrop-blur-xl shadow-2xl shadow-black/80 overflow-hidden transition-[width,border-color,background-color] duration-200 ${
+          collapsed ? "w-auto max-w-[340px]" : "w-[340px] max-w-[calc(100vw-2rem)]"
+        } ${
           allCompleted
-            ? "border-emerald-400/35 bg-[#0e1514]/95"
+            ? "border-emerald-400/35 bg-[#0e1514]/96"
             : activeStep && isRunning
-              ? "border-white/[0.18] bg-[#131319]/95"
-              : "border-white/[0.12] bg-[#121217]/95"
+              ? "border-white/[0.18] bg-[#13141c]/96"
+              : "border-white/[0.13] bg-[#121319]/96"
         }`}
-        title={
-          collapsed
-            ? `План: ${plan.title} (${doneCount}/${total}) — нажмите, чтобы развернуть`
-            : "Свернуть список шагов плана"
-        }
       >
-        <div className="flex items-center gap-2 min-w-0">
-          {allCompleted ? (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          ) : activeStep && isRunning ? (
-            <Loader2 className="w-3.5 h-3.5 text-zinc-200 animate-spin shrink-0" />
-          ) : (
-            <ListTodo className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
-          )}
-          <span className="font-medium text-zinc-100 truncate max-w-[190px] sm:max-w-[230px]">
-            {activeStep ? activeStep.title : plan.title || "План выполнения"}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-md bg-white/[0.07] text-zinc-200 border border-white/[0.08]">
-            {doneCount}/{total}
-          </span>
-          <div className="w-14 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                allCompleted
-                  ? "bg-emerald-400"
-                  : failedCount > 0
-                    ? "bg-rose-400"
-                    : "bg-gradient-to-r from-violet-500 to-cyan-400"
-              }`}
-              style={{ width: `${pct}%` }}
-            />
-          </div>
-          {collapsed ? (
-            <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
-          ) : (
-            <ChevronUp className="w-3.5 h-3.5 text-zinc-300" />
-          )}
-        </div>
-      </button>
-
-      {!collapsed && (
-        <div
-          className={`pointer-events-auto mt-1.5 w-[340px] max-w-[calc(100vw-2rem)] rounded-2xl border shadow-2xl shadow-black/85 overflow-hidden lg-scale-in ${
-            allCompleted
-              ? "border-emerald-400/35 bg-[#0e1514]/96"
-              : "border-white/[0.15] bg-[#121319]/96"
-          }`}
+        <button
+          type="button"
+          onClick={() => setCollapsed((c) => !c)}
+          className="w-full px-3 py-2 flex items-center justify-between gap-2.5 text-xs hover:bg-white/[0.03] transition cursor-pointer text-left"
+          title={
+            collapsed
+              ? `План: ${plan.title} (${doneCount}/${total}) — нажмите, чтобы развернуть`
+              : "Свернуть список шагов плана"
+          }
         >
-          <div className="px-3.5 py-2 border-b border-white/[0.08] flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-white truncate">
-                {plan.title || "План выполнения"}
-              </div>
-              <div className="text-[10px] font-mono text-zinc-400">
-                {allCompleted
-                  ? `Выполнено · ${doneCount}/${total}`
-                  : `${doneCount} из ${total} · ${pct}%`}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCollapsed(true)}
-              className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
-              title="Свернуть"
-            >
-              <ChevronUp className="w-3.5 h-3.5" />
-            </button>
+          <div className="flex items-center gap-2 min-w-0">
+            {allCompleted ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : activeStep && isRunning ? (
+              <Loader2 className="w-3.5 h-3.5 text-zinc-200 animate-spin shrink-0" />
+            ) : (
+              <ListTodo className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+            )}
+            <span className="font-medium text-zinc-100 truncate">
+              {collapsed
+                ? activeStep
+                  ? activeStep.title
+                  : plan.title || "План выполнения"
+                : plan.title || "План выполнения"}
+            </span>
           </div>
-          <div className="max-h-[280px] overflow-y-auto px-2 py-2 space-y-1">
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-md bg-white/[0.07] text-zinc-200 border border-white/[0.08]">
+              {doneCount}/{total}
+            </span>
+            <div className="w-12 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  allCompleted
+                    ? "bg-emerald-400"
+                    : failedCount > 0
+                      ? "bg-rose-400"
+                      : "bg-gradient-to-r from-violet-500 to-cyan-400"
+                }`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+            {collapsed ? (
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5 text-zinc-300" />
+            )}
+          </div>
+        </button>
+
+        {!collapsed && (
+          <div className="border-t border-white/[0.08] max-h-[280px] overflow-y-auto px-2 py-2 space-y-1">
             {plan.steps.map((step, idx) => {
               const isActive = step.status === "in_progress"
               const isDone = step.status === "done"
@@ -182,8 +164,8 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
               )
             })}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   )
 }

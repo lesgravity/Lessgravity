@@ -11,6 +11,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Loader2,
   PanelLeftOpen,
   PanelRightOpen,
   Pencil,
@@ -44,6 +45,7 @@ import { ResizeHandle, useResizableWidth } from "./ResizeHandle"
 import { ProjectModal, SessionSettingsModal } from "./WorkspaceModals"
 import { AgentQuestionCard } from "./workspace/AgentQuestionCard"
 import { MessageQueueBar } from "./workspace/MessageQueueBar"
+import { MessageScrubRail, type SessionTurnNavItem } from "./workspace/MessageScrubRail"
 import { PlanTrackerWidget } from "./workspace/PlanTrackerWidget"
 import { PromptComposer } from "./workspace/PromptComposer"
 import {
@@ -163,8 +165,11 @@ export function WorkspaceView({
   const [totalMessages, setTotalMessages] = useState(0)
   const [oldestSeq, setOldestSeq] = useState<number | null>(null)
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
+  const [turnIndex, setTurnIndex] = useState<SessionTurnNavItem[]>([])
   const [serverUsageSummary, setServerUsageSummary] = useState<{ tokens: number; costUsd: number } | null>(null)
   const pendingInstantScrollRef = useRef(false)
+  const pendingJumpToSeqRef = useRef<number | null>(null)
+  const loadingOlderRef = useRef(false)
   const prependScrollRestoreRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null)
   const loadedSessionForScrollRef = useRef<string | null>(null)
   const [streamingText, setStreamingText] = useState("")
@@ -497,6 +502,7 @@ export function WorkspaceView({
           totalMessages?: number
           hasMoreMessages?: boolean
           oldestSeq?: number | null
+          turnIndex?: SessionTurnNavItem[]
           usageSummary?: { tokens: number; costUsd: number }
           pendingApprovals: PcApproval[]
           pendingQuestion?: AgentQuestionPrompt | null
@@ -505,7 +511,7 @@ export function WorkspaceView({
           tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
           context?: SessionContextStatus
           subagents?: SessionSubagentsSnapshot
-        }>(`/api/sessions/${sessionId}?limit=160`),
+        }>(`/api/sessions/${sessionId}?turns=6`),
         client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`).catch(() => ({
           files: [],
         })),
@@ -529,6 +535,7 @@ export function WorkspaceView({
             ? nextMsgs[0].seq
             : null
       )
+      setTurnIndex(Array.isArray(detail.turnIndex) ? detail.turnIndex : [])
       setServerUsageSummary(detail.usageSummary || null)
       setTerminals(Array.isArray(detail.terminals) ? detail.terminals : [])
       setContextStatus(detail.context || null)
@@ -589,22 +596,27 @@ export function WorkspaceView({
     }
   }
 
-  async function handleLoadOlderMessages() {
-    if (!activeSessionId || !hasMoreMessages || loadingOlderMessages || oldestSeq === null) return
+  async function handleLoadOlderMessages(opts?: { downToSeq?: number }) {
+    if (!activeSessionId || !hasMoreMessages || loadingOlderRef.current || oldestSeq === null) return
     const targetSessionId = activeSessionId
+    loadingOlderRef.current = true
     setLoadingOlderMessages(true)
     try {
+      const qs =
+        typeof opts?.downToSeq === "number" && opts.downToSeq > 0
+          ? `beforeSeq=${oldestSeq}&downToSeq=${opts.downToSeq}`
+          : `beforeSeq=${oldestSeq}&turns=6`
       const res = await client.get<{
         messages: SessionMessage[]
         totalMessages: number
         hasMoreMessages: boolean
         oldestSeq: number | null
-      }>(`/api/sessions/${targetSessionId}/messages?beforeSeq=${oldestSeq}&limit=150`)
+      }>(`/api/sessions/${targetSessionId}/messages?${qs}`)
       if (activeSessionIdRef.current !== targetSessionId) return
       const older = res.messages || []
       if (older.length > 0) {
         const el = scrollRef.current
-        if (el) {
+        if (el && !pendingJumpToSeqRef.current) {
           prependScrollRestoreRef.current = {
             prevScrollHeight: el.scrollHeight,
             prevScrollTop: el.scrollTop,
@@ -622,7 +634,28 @@ export function WorkspaceView({
     } catch (err) {
       toast.error(err, "Не удалось загрузить предыдущие сообщения")
     } finally {
+      loadingOlderRef.current = false
       setLoadingOlderMessages(false)
+    }
+  }
+
+  function handleJumpToTurnSeq(targetSeq: number) {
+    const el = scrollRef.current
+    if (el) {
+      const existing = el.querySelector<HTMLElement>(`[data-lg-user-seq="${targetSeq}"]`)
+      if (existing) {
+        const cRect = el.getBoundingClientRect()
+        const tRect = existing.getBoundingClientRect()
+        el.scrollTo({
+          top: Math.max(0, el.scrollTop + (tRect.top - cRect.top) - 20),
+          behavior: "smooth",
+        })
+        return
+      }
+    }
+    if (hasMoreMessages && oldestSeq !== null && targetSeq < oldestSeq) {
+      pendingJumpToSeqRef.current = targetSeq
+      handleLoadOlderMessages({ downToSeq: targetSeq })
     }
   }
 
@@ -731,11 +764,14 @@ export function WorkspaceView({
       }
       resetStreamingBuffers()
       pendingInstantScrollRef.current = true
+      pendingJumpToSeqRef.current = null
+      loadingOlderRef.current = false
       prependScrollRestoreRef.current = null
       setMessages([])
       setHasMoreMessages(false)
       setTotalMessages(0)
       setOldestSeq(null)
+      setTurnIndex([])
       setServerUsageSummary(null)
       setSessionLoading(true)
       setActiveTools({})
@@ -1049,11 +1085,22 @@ export function WorkspaceView({
     })
   }, [client, activeSessionId])
 
-  // Instant bottom-jump on session open AND scroll-anchor preservation when prepending older history!
-  // Runs synchronously in useLayoutEffect BEFORE paint so large chats NEVER visibly scroll top→bottom.
+  // Instant bottom-jump on session open, direct navigator jumps, AND scroll-anchor preservation when prepending older history!
+  // Runs synchronously in useLayoutEffect BEFORE paint so large chats NEVER visibly jump or scroll top→bottom.
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
+    if (pendingJumpToSeqRef.current !== null) {
+      const target = el.querySelector<HTMLElement>(`[data-lg-user-seq="${pendingJumpToSeqRef.current}"]`)
+      if (target) {
+        pendingJumpToSeqRef.current = null
+        prependScrollRestoreRef.current = null
+        const cRect = el.getBoundingClientRect()
+        const tRect = target.getBoundingClientRect()
+        el.scrollTop = Math.max(0, el.scrollTop + (tRect.top - cRect.top) - 20)
+        return
+      }
+    }
     if (prependScrollRestoreRef.current) {
       const { prevScrollHeight, prevScrollTop } = prependScrollRestoreRef.current
       prependScrollRestoreRef.current = null
@@ -1067,6 +1114,32 @@ export function WorkspaceView({
       setShowScrollBottom(false)
     }
   }, [messages, sessionLoading, activeSessionId])
+
+  // Merge server full turnIndex with any newly appended live user prompts
+  const effectiveTurnIndex = useMemo<SessionTurnNavItem[]>(() => {
+    const bySeq = new Map<number, SessionTurnNavItem>()
+    for (const item of turnIndex) {
+      bySeq.set(item.seq, item)
+    }
+    for (const m of messages) {
+      if (m.role !== "user") continue
+      if (!bySeq.has(m.seq)) {
+        bySeq.set(m.seq, {
+          id: m.id,
+          seq: m.seq,
+          index: 0,
+          preview: String(m.content || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 120),
+          createdAt: m.createdAt,
+        })
+      }
+    }
+    return Array.from(bySeq.values())
+      .sort((a, b) => a.seq - b.seq)
+      .map((item, idx) => ({ ...item, index: idx + 1 }))
+  }, [turnIndex, messages])
 
   // Smart auto-scroll for live streaming & newly appended replies (never fires on session open or older-page prepend!)
   const isActivelyStreaming = Boolean(streamingText || streamingThinking)
@@ -2424,12 +2497,21 @@ export function WorkspaceView({
           </div>
         )}
 
-        {/* Messages Feed (+ Floating Top-Right Collapsible Plan Island) */}
+        {/* Messages Feed (+ Unified Top-Right Plan Card + Right-Side Hover-Scrub Message Rail) */}
         <div className="flex-1 min-h-0 relative z-0 isolate flex flex-col">
           {activePlan && (
             <PlanTrackerWidget
               plan={activePlan}
               isRunning={activeSession?.status === "running"}
+            />
+          )}
+          {!initialLoading && !sessionLoading && effectiveTurnIndex.length >= 2 && (
+            <MessageScrubRail
+              turns={effectiveTurnIndex}
+              loadedMinSeq={oldestSeq}
+              scrollContainerRef={scrollRef}
+              onJumpToSeq={handleJumpToTurnSeq}
+              loadingOlder={loadingOlderMessages}
             />
           )}
           <div
@@ -2441,8 +2523,17 @@ export function WorkspaceView({
               const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
               isNearBottomRef.current = near
               setShowScrollBottom(!near && messages.length > 2)
+              if (
+                el.scrollTop < 280 &&
+                hasMoreMessages &&
+                !loadingOlderRef.current &&
+                !pendingInstantScrollRef.current &&
+                !prependScrollRestoreRef.current
+              ) {
+                handleLoadOlderMessages()
+              }
             }}
-            className="flex-1 overflow-y-auto px-6 relative min-w-0"
+            className="flex-1 overflow-y-auto px-6 pr-8 relative min-w-0"
           >
           <div
             data-lg-chat-feed="1"
@@ -2507,13 +2598,16 @@ export function WorkspaceView({
                     type="button"
                     disabled={loadingOlderMessages}
                     onClick={() => handleLoadOlderMessages()}
-                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-[11px] text-zinc-300 hover:text-white transition cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.09] text-[11px] text-zinc-400 hover:text-zinc-200 transition cursor-pointer disabled:opacity-70"
                   >
                     {loadingOlderMessages ? (
-                      <span>Загрузка истории...</span>
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin text-zinc-300" />
+                        <span>Загрузка предыдущих запросов...</span>
+                      </>
                     ) : (
                       <span>
-                        Загрузить предыдущие сообщения (показано {messages.length} из {totalMessages})
+                        Загрузить выше ({messages.length} из {totalMessages})
                       </span>
                     )}
                   </button>
@@ -2617,7 +2711,11 @@ export function WorkspaceView({
                 }
 
                 return (
-                  <div key={entry.id} className="group flex flex-col items-end w-full min-w-0">
+                  <div
+                    key={entry.id}
+                    data-lg-user-seq={m.seq}
+                    className="group flex flex-col items-end w-full min-w-0"
+                  >
                     <div className="max-w-[82%] min-w-0 flex flex-col items-end gap-1">
                       {editingMsgId === m.id ? (
                         <div className="w-[460px] max-w-full rounded-2xl border border-violet-500/50 bg-[#151629] p-3 space-y-2.5 shadow-lg shadow-black/40">

@@ -143,6 +143,7 @@ export function SessionImportPanel({
     createdProjects: number
     importedMessages: number
     importedSubagents: number
+    importedFiles: number
   } | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -292,6 +293,7 @@ export function SessionImportPanel({
     createdProjects: number
     importedMessages: number
     importedSubagents: number
+    importedFiles: number
   }> {
     const baseItem: ExternalSessionImportItem = {
       externalKey: item.externalKey,
@@ -308,7 +310,7 @@ export function SessionImportPanel({
       ...(item.gitBranch ? { gitBranch: item.gitBranch } : {}),
       ...(item.reasoningEffort ? { reasoningEffort: item.reasoningEffort } : {}),
       ...(item.permissionMode ? { permissionMode: item.permissionMode } : {}),
-      ...(item.plan ? { plan: item.plan } : {}),
+      plan: item.plan ?? null,
       ...(item.customSubagents ? { customSubagents: item.customSubagents } : {}),
       ...(item.createdAt ? { createdAt: item.createdAt } : {}),
       ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
@@ -377,6 +379,7 @@ export function SessionImportPanel({
       createdProjects: number
       importedMessages: number
       importedSubagents?: number
+      importedFiles?: number
       sessionIds?: string[]
     }>("/api/import/sessions", {
       items: [headItem],
@@ -385,6 +388,7 @@ export function SessionImportPanel({
 
     let totalMsgs = initRes.importedMessages || 0
     let totalSubs = initRes.importedSubagents || 0
+    let totalFiles = initRes.importedFiles || 0
     const sessionId = initRes.sessionIds?.[0]
     if (!sessionId || (initRes.skippedDuplicates > 0 && !overwriteExisting)) {
       return {
@@ -394,6 +398,7 @@ export function SessionImportPanel({
         createdProjects: initRes.createdProjects || 0,
         importedMessages: totalMsgs,
         importedSubagents: totalSubs,
+        importedFiles: totalFiles,
       }
     }
 
@@ -451,9 +456,11 @@ export function SessionImportPanel({
       const appRes = await client.post<{
         appendedMessages: number
         appendedSubagents: number
+        appendedFiles?: number
       }>(`/api/import/sessions/${encodeURIComponent(sessionId)}/append`, body)
       totalMsgs += appRes.appendedMessages || 0
       totalSubs += appRes.appendedSubagents || 0
+      totalFiles += appRes.appendedFiles || 0
     }
 
     return {
@@ -463,6 +470,7 @@ export function SessionImportPanel({
       createdProjects: initRes.createdProjects || 0,
       importedMessages: totalMsgs,
       importedSubagents: totalSubs,
+      importedFiles: totalFiles,
     }
   }
 
@@ -486,6 +494,7 @@ export function SessionImportPanel({
       let createdProjects = 0
       let importedMessages = 0
       let importedSubagents = 0
+      let importedFiles = 0
       let curIdx = 0
 
       // Read & stream 1 PC session at a time to eliminate memory spikes and 413 Body Too Large errors
@@ -511,6 +520,7 @@ export function SessionImportPanel({
           createdProjects += r.createdProjects
           importedMessages += r.importedMessages
           importedSubagents += r.importedSubagents
+          importedFiles += r.importedFiles
         }
       }
 
@@ -523,6 +533,7 @@ export function SessionImportPanel({
         createdProjects += r.createdProjects
         importedMessages += r.importedMessages
         importedSubagents += r.importedSubagents
+        importedFiles += r.importedFiles
       }
 
       const summary = {
@@ -532,6 +543,7 @@ export function SessionImportPanel({
         createdProjects,
         importedMessages,
         importedSubagents,
+        importedFiles,
       }
       setLastResult(summary)
       setProgressText("")
@@ -539,7 +551,7 @@ export function SessionImportPanel({
         `Новых: ${importedSessions}, обновлено: ${updatedSessions}, проектов: ${createdProjects}`,
         {
           id: tid,
-          description: `Сообщений: ${importedMessages} · Субагентов: ${importedSubagents}${
+          description: `Сообщений: ${importedMessages} · Файлов: ${importedFiles} · Субагентов: ${importedSubagents}${
             skippedDuplicates > 0 ? ` · Пропущено: ${skippedDuplicates}` : ""
           }`,
         }
@@ -883,7 +895,8 @@ export function SessionImportPanel({
                 <Check className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   Новых: {lastResult.importedSessions}, обновлено: {lastResult.updatedSessions},
-                  сообщений: {lastResult.importedMessages}, субагентов: {lastResult.importedSubagents}
+                  сообщений: {lastResult.importedMessages}, файлов: {lastResult.importedFiles},
+                  субагентов: {lastResult.importedSubagents}
                 </span>
               </span>
             ) : (

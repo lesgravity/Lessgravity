@@ -380,9 +380,9 @@ function migrateEphemeralWorkspaceFiles(
 
   const collected: Array<{ rel: string; full: string; size: number }> = []
   let totalBytes = 0
-  const MAX_FILES = 80
-  const MAX_FILE_BYTES = 5 * 1024 * 1024
-  const MAX_TOTAL_BYTES = 18 * 1024 * 1024
+  const MAX_FILES = 120
+  const MAX_FILE_BYTES = 3.5 * 1024 * 1024
+  const MAX_TOTAL_BYTES = 24 * 1024 * 1024
 
   const walk = (dir: string, depth: number) => {
     if (depth > 6 || collected.length >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) return
@@ -999,6 +999,44 @@ function parseClaudeCodeFile(
 
   const finalPlan = finalizeImportedPlan(latestPlan, latestPlanMsgIdx, messages)
 
+  // Collect Claude Code session-local tool-results/artifacts folder (e.g. `<projDir>/<sid>/tool-results/` or `<sid>/artifacts/`) if present
+  const claudeTempFiles: Array<{ path: string; encoding: "base64"; data: string }> = []
+  let claudeFileCount = 0
+  if (!opts.parseAsSubagent) {
+    const sessAuxDir = join(projDir, sid)
+    if (existsSync(sessAuxDir)) {
+      const aux = collectBoundedDirFiles(sessAuxDir, {
+        prefix: "artifacts",
+        maxFiles: 60,
+        maxFileBytes: 3.5 * 1024 * 1024,
+        maxTotalBytes: 18 * 1024 * 1024,
+        skipNames: new Set(["subagents", ".git", "node_modules", ".DS_Store"]),
+        skipSuffixes: [".jsonl"],
+        countOnly: !fullMode,
+      })
+      claudeFileCount += aux.count
+      if (fullMode && aux.files.length > 0) claudeTempFiles.push(...aux.files)
+    }
+    const claudePlanPath = join(os.homedir(), ".claude", "plans", `${sid}.md`)
+    if (existsSync(claudePlanPath)) {
+      claudeFileCount++
+      if (fullMode) {
+        try {
+          const buf = readFileSync(claudePlanPath)
+          if (buf.byteLength > 0 && buf.byteLength <= 2 * 1024 * 1024) {
+            claudeTempFiles.push({
+              path: "artifacts/claude-plan.md",
+              encoding: "base64",
+              data: buf.toString("base64"),
+            })
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   return {
     title: title || sid,
     projectRootPath,
@@ -1010,6 +1048,8 @@ function parseClaudeCodeFile(
     ...(finalPlan ? { plan: finalPlan } : {}),
     ...(subagents ? { subagents } : {}),
     ...(subagentFiles.length > 0 ? { subagentCount: subagentFiles.length } : {}),
+    ...(fullMode && claudeTempFiles.length > 0 ? { importedTempFiles: claudeTempFiles } : {}),
+    ...(claudeFileCount > 0 ? { fileCount: claudeFileCount } : {}),
     createdAt: firstTs || st.birthtime.toISOString() || fallbackIso,
     updatedAt: lastTs || fallbackIso,
     messages,
@@ -1045,6 +1085,7 @@ function scanClaudeCode(): DiscoveredExternalSession[] {
           runtime: parsed.runtime,
           messageCount: parsed.messages.length,
           ...(parsed.subagentCount ? { subagentCount: parsed.subagentCount } : {}),
+          ...(parsed.fileCount ? { fileCount: parsed.fileCount } : {}),
           ...(parsed.plan ? { hasPlan: true } : {}),
           createdAt: parsed.createdAt,
           updatedAt: parsed.updatedAt,
@@ -1437,6 +1478,7 @@ function scanCodex(): DiscoveredExternalSession[] {
           runtime: parsed.runtime,
           messageCount: parsed.messages.length,
           ...(parsed.subagentCount ? { subagentCount: parsed.subagentCount } : {}),
+          ...(parsed.fileCount ? { fileCount: parsed.fileCount } : {}),
           ...(parsed.plan ? { hasPlan: true } : {}),
           createdAt: parsed.createdAt,
           updatedAt: parsed.updatedAt,
@@ -1581,46 +1623,54 @@ function collectAntigravityChildrenIds(
 function attachAntigravityUploadedImages(
   convDirPath: string,
   messages: ImportedMessagePayload[]
-): void {
+): Array<{ path: string; encoding: "base64"; data: string }> {
+  const uploadedTempFiles: Array<{ path: string; encoding: "base64"; data: string }> = []
   const upDir = join(convDirPath, ".user_uploaded")
-  if (!existsSync(upDir)) return
+  if (!existsSync(upDir)) return uploadedTempFiles
   let entries
   try {
     entries = readdirSync(upDir, { withFileTypes: true })
   } catch {
-    return
+    return uploadedTempFiles
   }
   const userIndices = messages
     .map((m, idx) => ({ idx, tsMs: m.createdAt ? Date.parse(m.createdAt) : NaN }))
     .filter((x) => messages[x.idx].role === "user")
-  if (userIndices.length === 0) return
+  if (userIndices.length === 0) return uploadedTempFiles
+
+  // Process chronologically so timestamps match user prompts predictably
+  const sortedEntries: Array<{ name: string; full: string; size: number; mediaMs: number }> = []
+  for (const e of entries) {
+    if (!e.isFile() || e.name === ".DS_Store") continue
+    const full = join(upDir, e.name)
+    try {
+      const st = statSync(full)
+      const tsMatch = /^media_(\d{10,15})_/.exec(e.name)
+      const mediaMs = tsMatch?.[1] ? Number(tsMatch[1]) : st.mtimeMs
+      sortedEntries.push({ name: e.name, full, size: st.size, mediaMs })
+    } catch {
+      // ignore unreadable entry
+    }
+  }
+  sortedEntries.sort((a, b) => a.mediaMs - b.mediaMs)
 
   let count = 0
   let totalBytes = 0
-  const MAX_IMAGES = 35
-  const MAX_IMG_BYTES = 2 * 1024 * 1024
-  const MAX_TOTAL_IMG_BYTES = 12 * 1024 * 1024
+  const MAX_FILES = 80
+  const MAX_FILE_BYTES = 3.5 * 1024 * 1024
+  const MAX_TOTAL_BYTES = 24 * 1024 * 1024
 
-  for (const e of entries) {
-    if (count >= MAX_IMAGES || totalBytes >= MAX_TOTAL_IMG_BYTES) break
-    if (!e.isFile() || !/\.(?:png|jpe?g|webp|gif)$/i.test(e.name)) continue
-    const full = join(upDir, e.name)
-    let st
-    try {
-      st = statSync(full)
-      if (st.size <= 0 || st.size > MAX_IMG_BYTES || totalBytes + st.size > MAX_TOTAL_IMG_BYTES) continue
-    } catch {
-      continue
-    }
-    const tsMatch = /^media_(\d{10,15})_/.exec(e.name)
-    const mediaMs = tsMatch?.[1] ? Number(tsMatch[1]) : st.mtimeMs
+  for (const item of sortedEntries) {
+    if (count >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) break
+    if (item.size <= 0 || item.size > MAX_FILE_BYTES || totalBytes + item.size > MAX_TOTAL_BYTES) continue
+    const isImage = /\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(item.name)
 
     // Find the earliest user message posted shortly after (or nearest to) the upload timestamp
     let bestMsgIdx = userIndices[userIndices.length - 1].idx
     let bestScore = Infinity
     for (const u of userIndices) {
       if (!Number.isFinite(u.tsMs)) continue
-      const diff = u.tsMs - mediaMs
+      const diff = u.tsMs - item.mediaMs
       if (diff >= -15_000 && diff <= 30 * 60_000) {
         const score = diff >= 0 ? diff : Math.abs(diff) + 60_000
         if (score < bestScore) {
@@ -1631,26 +1681,42 @@ function attachAntigravityUploadedImages(
     }
 
     try {
-      const buf = readFileSync(full)
-      const mime = guessMimeFromExt(e.name)
+      const buf = readFileSync(item.full)
+      const b64 = buf.toString("base64")
+      uploadedTempFiles.push({
+        path: `attachments/${item.name}`,
+        encoding: "base64",
+        data: b64,
+      })
+      const mime = guessMimeFromExt(item.name)
       const targetMsg = messages[bestMsgIdx]
       if (!targetMsg.attachments) targetMsg.attachments = []
-      if (targetMsg.attachments.length < 8) {
+      if (isImage && targetMsg.attachments.length < 10) {
         targetMsg.attachments.push({
-          id: `ag_img_${count}_${e.name.slice(0, 24)}`,
-          name: e.name,
+          id: `ag_img_${count}_${item.name.slice(0, 24)}`,
+          name: item.name,
           mimeType: mime,
-          size: st.size,
+          size: item.size,
           kind: "image",
-          dataUrl: `data:${mime};base64,${buf.toString("base64")}`,
+          dataUrl: `data:${mime};base64,${b64}`,
         })
-        count++
-        totalBytes += st.size
+      } else if (!isImage && targetMsg.attachments.length < 10) {
+        const isText = mime.startsWith("text/") || /\.(?:md|txt|json|csv|xml|ya?ml|ts|tsx|js|jsx|py|sh|sql|log)$/i.test(item.name)
+        targetMsg.attachments.push({
+          id: `ag_file_${count}_${item.name.slice(0, 24)}`,
+          name: item.name,
+          mimeType: mime,
+          size: item.size,
+          kind: isText ? "text" : "binary",
+        })
       }
+      count++
+      totalBytes += item.size
     } catch {
-      // skip unreadable image
+      // skip unreadable upload
     }
   }
+  return uploadedTempFiles
 }
 
 function parseAntigravityFile(
@@ -1951,9 +2017,10 @@ function parseAntigravityFile(
   }
   latestPlan = finalizeImportedPlan(latestPlan, latestPlanMsgIdx, messages)
 
-  if (fullMode && !opts.parseAsSubagent) {
-    attachAntigravityUploadedImages(convDirPath, messages)
-  }
+  const uploadedTempFiles =
+    fullMode && !opts.parseAsSubagent
+      ? attachAntigravityUploadedImages(convDirPath, messages)
+      : []
 
   // Child subagents
   const agBrainRoot = resolve(convDirPath, "..")
@@ -2003,19 +2070,45 @@ function parseAntigravityFile(
     if (subagents.length === 0) subagents = undefined
   }
 
-  const artifactSkip = new Set([".system_generated", ".user_uploaded", ".git", "node_modules", ".DS_Store"])
+  const artifactSkip = new Set([
+    ".system_generated",
+    ".user_uploaded",
+    ".tempmediaStorage",
+    ".cache",
+    ".tmp",
+    ".git",
+    "node_modules",
+    ".DS_Store",
+  ])
   const artifactInfo =
     !opts.parseAsSubagent
       ? collectBoundedDirFiles(convDirPath, {
           prefix: "artifacts",
-          maxFiles: 60,
-          maxFileBytes: 2 * 1024 * 1024,
-          maxTotalBytes: 8 * 1024 * 1024,
+          maxFiles: 120,
+          maxFileBytes: 3.5 * 1024 * 1024,
+          maxTotalBytes: 24 * 1024 * 1024,
           skipNames: artifactSkip,
           skipSuffixes: [".pb", ".metadata.json", ".resolved", ".resolved.0", ".resolved.1"],
           countOnly: !fullMode,
         })
       : { files: [], count: 0 }
+
+  // Count `.user_uploaded` files in scan mode too so file badge reflects both artifacts & uploaded files
+  let uploadDirCount = uploadedTempFiles.length
+  if (!fullMode && !opts.parseAsSubagent) {
+    const upDir = join(convDirPath, ".user_uploaded")
+    if (existsSync(upDir)) {
+      try {
+        uploadDirCount = readdirSync(upDir, { withFileTypes: true }).filter(
+          (e) => e.isFile() && e.name !== ".DS_Store"
+        ).length
+      } catch {
+        uploadDirCount = 0
+      }
+    }
+  }
+  const combinedTempFiles = [...artifactInfo.files, ...uploadedTempFiles]
+  const totalFileCount = artifactInfo.count + uploadDirCount
 
   const st = statSync(targetLogPath)
   const fallbackIso = st.mtime.toISOString()
@@ -2028,8 +2121,8 @@ function parseAntigravityFile(
     ...(subagents ? { subagents } : {}),
     ...(subagentMessages.length > 0 ? { subagentMessages } : {}),
     ...(childIdSet.size > 0 ? { subagentCount: childIdSet.size } : {}),
-    ...(fullMode && artifactInfo.files.length > 0 ? { importedTempFiles: artifactInfo.files } : {}),
-    ...(artifactInfo.count > 0 ? { fileCount: artifactInfo.count } : {}),
+    ...(fullMode && combinedTempFiles.length > 0 ? { importedTempFiles: combinedTempFiles } : {}),
+    ...(totalFileCount > 0 ? { fileCount: totalFileCount } : {}),
     createdAt: firstTs || fallbackIso,
     updatedAt: lastTs || fallbackIso,
     messages,
@@ -3035,6 +3128,7 @@ function scanCopilotVsCode(): DiscoveredExternalSession[] {
           model: parsed.model,
           messageCount: parsed.messages.length,
           ...(parsed.subagentCount ? { subagentCount: parsed.subagentCount } : {}),
+          ...(parsed.fileCount ? { fileCount: parsed.fileCount } : {}),
           ...(parsed.plan ? { hasPlan: true } : {}),
           createdAt: parsed.createdAt,
           updatedAt: parsed.updatedAt,

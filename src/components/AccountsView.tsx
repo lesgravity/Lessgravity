@@ -907,27 +907,50 @@ export function AccountsView({
                               <button
                                 type="button"
                                 onClick={() => handleToggleShared(acc)}
+                                aria-pressed={Boolean(acc.isShared)}
                                 title={
                                   acc.isShared
-                                    ? "Публичный доступ включён (общий для всех пользователей) — нажмите, чтобы сделать личным"
-                                    : "Личный доступ — нажмите, чтобы открыть публичный доступ"
+                                    ? "Публичный доступ ВКЛ (общий для всех пользователей) — нажмите, чтобы сделать личным"
+                                    : "Публичный доступ ВЫКЛ (только личный) — нажмите, чтобы открыть для всех"
                                 }
-                                className={`px-2 py-1 rounded-lg text-[10px] font-medium cursor-pointer transition ${
+                                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer transition active:scale-95 ${
                                   acc.isShared
-                                    ? "bg-sky-500/18 text-sky-300 border border-sky-500/35"
-                                    : "bg-zinc-700/40 text-zinc-400 border border-transparent hover:text-zinc-200"
+                                    ? "bg-sky-500/25 text-sky-200 border border-sky-400/55 shadow-[0_0_10px_rgba(56,189,248,0.18)]"
+                                    : "bg-white/[0.03] text-zinc-500 border border-white/[0.08] hover:text-zinc-300 hover:border-white/[0.15]"
                                 }`}
                               >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full transition ${
+                                    acc.isShared
+                                      ? "bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.9)]"
+                                      : "bg-zinc-600"
+                                  }`}
+                                />
                                 Pub
                               </button>
                             )}
                             <button
                               type="button"
                               onClick={() => handleToggleEnabled(acc)}
-                              className={`px-2 py-1 rounded-lg text-[10px] font-medium cursor-pointer ${
-                                acc.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-700/40 text-zinc-400"
+                              aria-pressed={Boolean(acc.enabled)}
+                              title={
+                                acc.enabled
+                                  ? "Аккаунт ВКЛЮЧЁН — нажмите, чтобы отключить"
+                                  : "Аккаунт ВЫКЛЮЧЕН — нажмите, чтобы включить"
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer transition active:scale-95 ${
+                                acc.enabled
+                                  ? "bg-emerald-500/22 text-emerald-200 border border-emerald-400/50 shadow-[0_0_10px_rgba(52,211,153,0.18)]"
+                                  : "bg-rose-500/12 text-rose-300/90 border border-rose-500/35 hover:bg-rose-500/20"
                               }`}
                             >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full transition ${
+                                  acc.enabled
+                                    ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                                    : "bg-rose-400/80"
+                                }`}
+                              />
                               {acc.enabled ? "ON" : "OFF"}
                             </button>
                             <button
@@ -1217,27 +1240,50 @@ export function AccountsView({
                                 <button
                                   type="button"
                                   onClick={() => handleToggleShared(acc)}
+                                  aria-pressed={Boolean(acc.isShared)}
                                   title={
                                     acc.isShared
-                                      ? "Публичный доступ включён (общий для всех пользователей) — нажмите, чтобы сделать личным"
-                                      : "Личный доступ — нажмите, чтобы открыть публичный доступ"
+                                      ? "Публичный доступ ВКЛ (общий для всех пользователей) — нажмите, чтобы сделать личным"
+                                      : "Публичный доступ ВЫКЛ (только личный) — нажмите, чтобы открыть для всех"
                                   }
-                                  className={`px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition ${
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition active:scale-95 ${
                                     acc.isShared
-                                      ? "bg-sky-500/18 text-sky-300 border border-sky-500/35"
-                                      : "bg-zinc-700/40 text-zinc-400 border border-transparent hover:text-zinc-200"
+                                      ? "bg-sky-500/25 text-sky-200 border border-sky-400/55 shadow-[0_0_10px_rgba(56,189,248,0.18)]"
+                                      : "bg-white/[0.03] text-zinc-500 border border-white/[0.08] hover:text-zinc-300 hover:border-white/[0.15]"
                                   }`}
                                 >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full transition ${
+                                      acc.isShared
+                                        ? "bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.9)]"
+                                        : "bg-zinc-600"
+                                    }`}
+                                  />
                                   Pub
                                 </button>
                               )}
                               <button
                                 type="button"
                                 onClick={() => handleToggleEnabled(acc)}
-                                className={`px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
-                                  acc.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-700/40 text-zinc-400"
+                                aria-pressed={Boolean(acc.enabled)}
+                                title={
+                                  acc.enabled
+                                    ? "Аккаунт ВКЛЮЧЁН — нажмите, чтобы отключить"
+                                    : "Аккаунт ВЫКЛЮЧЕН — нажмите, чтобы включить"
+                                }
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition active:scale-95 ${
+                                  acc.enabled
+                                    ? "bg-emerald-500/22 text-emerald-200 border border-emerald-400/50 shadow-[0_0_10px_rgba(52,211,153,0.18)]"
+                                    : "bg-rose-500/12 text-rose-300/90 border border-rose-500/35 hover:bg-rose-500/20"
                                 }`}
                               >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full transition ${
+                                    acc.enabled
+                                      ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                                      : "bg-rose-400/80"
+                                  }`}
+                                />
                                 {acc.enabled ? "ON" : "OFF"}
                               </button>
                               <button
