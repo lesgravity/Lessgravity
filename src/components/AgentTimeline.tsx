@@ -37,6 +37,8 @@ export interface LiveToolEvent {
   toolCallId: string
   name: string
   args: Record<string, unknown>
+  status?: "running" | "done" | "error"
+  resultRaw?: string | null
 }
 
 export interface LiveStageEvent {
@@ -480,6 +482,12 @@ function pickArgStr(args: Record<string, unknown>, ...keys: string[]): string {
   return ""
 }
 
+function normalizeToolName(rawName: string): string {
+  return String(rawName || "")
+    .replace(/^mcp__lessgravity__/i, "")
+    .replace(/^lessgravity[_:]/i, "")
+}
+
 function describeToolAction(
   name: string,
   argsRaw: string,
@@ -495,18 +503,20 @@ function describeToolAction(
 } {
   const args = safeParseJson(argsRaw) || {}
   const res = safeParseJson(resultRaw)
-  const isPc = name.startsWith("pc_")
+  const cleanName = normalizeToolName(name)
+  const isPc = cleanName.startsWith("pc_")
   const prefix = isPc ? "ПК · " : ""
 
-  let title = name
+  let title = cleanName
   let target = ""
   let icon: ToolIconKind = "cpu"
 
-  switch (name) {
+  switch (cleanName) {
     case "sandbox_list_files":
     case "pc_list_files":
     case "pc_list_dir":
     case "list_dir":
+    case "list":
     case "LS":
       title = `${prefix}Просмотр файлов`
       target = pickArgStr(args, "path", "DirectoryPath", "file_path") || "."
@@ -599,6 +609,7 @@ function describeToolAction(
     case "session_update_plan":
     case "update_steps":
     case "TodoWrite":
+    case "todowrite":
     case "TaskCreate":
     case "TaskUpdate":
     case "update_plan":
@@ -685,15 +696,17 @@ function describeToolAction(
     case "sandbox_search_files":
     case "sandbox_grep":
     case "sandbox_find":
+    case "pc_grep":
+    case "pc_glob":
     case "grep_search":
     case "Grep":
     case "grep":
     case "find_by_name":
     case "Glob":
     case "glob":
-      title = "Поиск по коду"
+      title = `${prefix}Поиск по коду`
       target = truncateText(
-        pickArgStr(args, "query", "Query", "pattern", "Pattern", "SearchPath"),
+        pickArgStr(args, "query", "Query", "pattern", "Pattern", "SearchPath", "path"),
         60
       )
       icon = "search"
@@ -702,12 +715,14 @@ function describeToolAction(
     case "pc_http_probe":
     case "search_web":
     case "WebSearch":
+    case "websearch":
     case "read_url_content":
     case "WebFetch":
+    case "webfetch":
       title =
-        name === "pc_fetch_localhost" || name === "pc_http_probe"
+        cleanName === "pc_fetch_localhost" || cleanName === "pc_http_probe"
           ? "ПК · Localhost"
-          : name === "search_web" || name === "WebSearch"
+          : cleanName === "search_web" || cleanName === "WebSearch" || cleanName === "websearch"
             ? "Веб-поиск"
             : "Чтение страницы"
       target = truncateText(pickArgStr(args, "query", "url", "Url"), 64)
@@ -976,7 +991,11 @@ export function groupSessionMessages(
     : live.activeTool
       ? [live.activeTool]
       : []
-  const activeToolIds = new Set(activeToolList.map((t) => t.toolCallId))
+  const activeToolIds = new Set(
+    activeToolList
+      .filter((t) => t.status !== "done" && t.status !== "error")
+      .map((t) => t.toolCallId)
+  )
   const hasExplicitActiveTools = activeToolIds.size > 0
   const isSessionActive =
     live.sessionStatus === "running" ||
@@ -1144,7 +1163,7 @@ export function groupSessionMessages(
             status,
             argsRaw: tc.arguments,
             resultRaw: resultMsg ? resultMsg.content : null,
-            isPc: tc.name.startsWith("pc_"),
+            isPc: normalizeToolName(tc.name).startsWith("pc_"),
           })
         }
       }
@@ -1183,19 +1202,28 @@ export function groupSessionMessages(
       for (const liveTool of activeToolList) {
         if (!steps.some((s) => s.kind === "tool" && s.id === liveTool.toolCallId)) {
           const argsRaw = JSON.stringify(liveTool.args || {})
-          const desc = describeToolAction(liveTool.name, argsRaw, null)
+          const liveResultRaw = liveTool.resultRaw ?? null
+          const desc = describeToolAction(liveTool.name, argsRaw, liveResultRaw)
+          const liveStatus: "running" | "done" | "error" =
+            liveTool.status === "error" || (liveTool.status === "done" && desc.failed)
+              ? "error"
+              : liveTool.status === "done"
+                ? "done"
+                : "running"
           steps.push({
             kind: "tool",
             id: liveTool.toolCallId,
             toolName: liveTool.name,
             title: desc.title,
             target: desc.target,
-            summary: "",
+            summary: liveStatus === "running" ? "" : desc.summary,
+            addedLines: desc.addedLines,
+            removedLines: desc.removedLines,
             icon: desc.icon,
-            status: "running",
+            status: liveStatus,
             argsRaw,
-            resultRaw: null,
-            isPc: liveTool.name.startsWith("pc_"),
+            resultRaw: liveResultRaw,
+            isPc: normalizeToolName(liveTool.name).startsWith("pc_"),
           })
         }
       }
@@ -1564,7 +1592,10 @@ export function AgentTurnCard({
   }, [isExpanded])
 
   const summaryHeaderText = (() => {
-    if (turn.isLive) return turn.liveStage?.label || turn.liveStatusLabel
+    if (turn.isLive) {
+      const base = turn.liveStage?.label || turn.liveStatusLabel
+      return toolCount > 0 ? `${base} · ${pluralStepsRu(toolCount)}` : base
+    }
     if (hasThinkingOnly) {
       const totalChars = turn.steps.reduce(
         (acc, s) => (s.kind === "thinking" ? acc + s.text.length : acc),

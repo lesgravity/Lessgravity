@@ -855,21 +855,48 @@ export function WorkspaceView({
         }
       } else if (event.type === "session.tool_call" && event.sessionId === activeSessionId) {
         const tcId = String(event.payload?.toolCallId || `live_${Date.now()}`)
-        setActiveTools((prev) => ({
-          ...prev,
-          [tcId]: {
-            toolCallId: tcId,
-            name: String(event.payload?.name || "tool"),
-            args: (event.payload?.args as Record<string, unknown>) || {},
-          },
-        }))
+        const incomingArgs = (event.payload?.args as Record<string, unknown>) || {}
+        setActiveTools((prev) => {
+          const existing = prev[tcId]
+          // Don't regress a tool that already transitioned to done/error back to running
+          const mergedArgs =
+            Object.keys(incomingArgs).length > 0 ? incomingArgs : existing?.args || {}
+          return {
+            ...prev,
+            [tcId]: {
+              toolCallId: tcId,
+              name: String(event.payload?.name || existing?.name || "tool"),
+              args: mergedArgs,
+              status: existing?.status === "done" || existing?.status === "error" ? existing.status : "running",
+              ...(existing?.resultRaw !== undefined ? { resultRaw: existing.resultRaw } : {}),
+            },
+          }
+        })
       } else if (event.type === "session.tool_result" && event.sessionId === activeSessionId) {
         const tcId = String(event.payload?.toolCallId || "")
+        if (!tcId) return
+        const rawRes = event.payload?.result
+        const resultRaw =
+          typeof rawRes === "string"
+            ? rawRes
+            : rawRes !== undefined
+              ? JSON.stringify(rawRes)
+              : null
+        const isErr = Boolean(event.payload?.isError)
+        // Keep completed live tools visible in «Ход действий» until the persisted `session.message`
+        // (`role === "tool"`) arrives or the run completes — preventing steps from vanishing!
         setActiveTools((prev) => {
-          if (!tcId || !(tcId in prev)) return prev
-          const next = { ...prev }
-          delete next[tcId]
-          return next
+          const existing = prev[tcId]
+          return {
+            ...prev,
+            [tcId]: {
+              toolCallId: tcId,
+              name: String(event.payload?.name || existing?.name || "tool"),
+              args: existing?.args || {},
+              status: isErr ? "error" : "done",
+              resultRaw,
+            },
+          }
         })
       } else if (event.type === "session.context" && event.sessionId === activeSessionId) {
         const nextContext = event.payload?.context as SessionContextStatus | undefined
