@@ -88,7 +88,7 @@ CI (`.github/workflows/release-desktop.yml`) проверяет типы, соб
 ## Структура проекта
 
 ```text
-├── assets/                   # фирменная иконка Tensegrity-L (icon.png / logo.svg)
+├── assets/                   # фирменная иконка Tensegrity-L (icon.png)
 ├── build/                    # иконки пакетов (.icns / .ico / .png)
 ├── electron/
 │   ├── main.ts               # окно, IPC, меню, нативный Drag-and-Drop, автообновление

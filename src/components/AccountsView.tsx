@@ -233,6 +233,20 @@ export function AccountsView({
     }
   }
 
+  async function handleToggleShared(acc: SanitizedAccount) {
+    try {
+      await client.patch(`/api/accounts/${acc.id}`, { isShared: !acc.isShared })
+      await load()
+      toast.info(
+        acc.isShared
+          ? `Аккаунт «${acc.label}» переведён в личный доступ`
+          : `Аккаунт «${acc.label}» открыт для публичного доступа`
+      )
+    } catch (err) {
+      toast.error(err, "Не удалось изменить публичный доступ")
+    }
+  }
+
   async function handleBindProxy(acc: SanitizedAccount, val: string) {
     try {
       const { proxyMode, proxyId, proxyCountry } = parseProxyRouteValue(val)
@@ -889,6 +903,24 @@ export function AccountsView({
                             >
                               <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
                             </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleShared(acc)}
+                                title={
+                                  acc.isShared
+                                    ? "Публичный доступ включён (общий для всех пользователей) — нажмите, чтобы сделать личным"
+                                    : "Личный доступ — нажмите, чтобы открыть публичный доступ"
+                                }
+                                className={`px-2 py-1 rounded-lg text-[10px] font-medium cursor-pointer transition ${
+                                  acc.isShared
+                                    ? "bg-sky-500/18 text-sky-300 border border-sky-500/35"
+                                    : "bg-zinc-700/40 text-zinc-400 border border-transparent hover:text-zinc-200"
+                                }`}
+                              >
+                                Pub
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleToggleEnabled(acc)}
@@ -1181,6 +1213,24 @@ export function AccountsView({
                               >
                                 <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
                               </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleShared(acc)}
+                                  title={
+                                    acc.isShared
+                                      ? "Публичный доступ включён (общий для всех пользователей) — нажмите, чтобы сделать личным"
+                                      : "Личный доступ — нажмите, чтобы открыть публичный доступ"
+                                  }
+                                  className={`px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition ${
+                                    acc.isShared
+                                      ? "bg-sky-500/18 text-sky-300 border border-sky-500/35"
+                                      : "bg-zinc-700/40 text-zinc-400 border border-transparent hover:text-zinc-200"
+                                  }`}
+                                >
+                                  Pub
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => handleToggleEnabled(acc)}

@@ -785,11 +785,23 @@ export function WorkspaceView({
           typeof event.payload?.detail === "string" && event.payload.detail.trim()
             ? event.payload.detail.trim()
             : undefined
-        setLiveStage((prev) =>
-          prev && prev.phase === phase && prev.label === label && prev.detail === detail
-            ? prev
-            : { phase, label, detail, startedAt: Date.now() }
-        )
+        const resolvedModel =
+          typeof event.payload?.resolvedModel === "string" && event.payload.resolvedModel.trim()
+            ? event.payload.resolvedModel.trim()
+            : undefined
+        setLiveStage((prev) => {
+          const nextModel = resolvedModel || prev?.resolvedModel
+          if (
+            prev &&
+            prev.phase === phase &&
+            prev.label === label &&
+            prev.detail === detail &&
+            prev.resolvedModel === nextModel
+          ) {
+            return prev
+          }
+          return { phase, label, detail, resolvedModel: nextModel, startedAt: Date.now() }
+        })
       } else if (event.type === "session.delta_reset" && event.sessionId === activeSessionId) {
         resetStreamingBuffers()
       } else if (event.type === "session.delta" && event.sessionId === activeSessionId) {

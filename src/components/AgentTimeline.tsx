@@ -43,6 +43,7 @@ export interface LiveStageEvent {
   phase: string
   label: string
   detail?: string
+  resolvedModel?: string
   startedAt: number
 }
 
@@ -1251,9 +1252,10 @@ export function groupSessionMessages(
       firstAssistant?.createdAt ||
       (prevEntry?.kind === "user" ? prevEntry.message.createdAt : undefined)
     const liveStageModelMatch =
-      isLiveTurn && live.liveStage?.label?.startsWith("Модель: ")
+      (isLiveTurn && live.liveStage?.resolvedModel) ||
+      (isLiveTurn && live.liveStage?.label?.startsWith("Модель: ")
         ? live.liveStage.label.slice("Модель: ".length).trim()
-        : ""
+        : "")
     const resolvedModel =
       (turnModel && turnModel !== "auto" ? turnModel : "") ||
       liveStageModelMatch ||
@@ -1359,9 +1361,10 @@ export function groupSessionMessages(
         : undefined
 
     const pendingStageModel =
-      live.liveStage?.label?.startsWith("Модель: ")
+      live.liveStage?.resolvedModel ||
+      (live.liveStage?.label?.startsWith("Модель: ")
         ? live.liveStage.label.slice("Модель: ".length).trim()
-        : ""
+        : "")
 
     entries.push({
       kind: "agent_turn",
