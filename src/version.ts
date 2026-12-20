@@ -3,7 +3,7 @@
  * Compatibility between Desktop/Web client and Engine server is determined strictly
  * by the first digit (`MAJOR`). The second digit (`MINOR`) covers backwards-compatible updates.
  */
-export const CLIENT_VERSION = "2.38"
+export const CLIENT_VERSION = "2.39"
 
 export interface ParsedVersion {
   major: number
@@ -27,14 +27,6 @@ export function parseTwoDigitVersion(raw: string | null | undefined): ParsedVers
 
 export function formatTwoDigitVersion(raw: string | null | undefined): string {
   return parseTwoDigitVersion(raw).display
-}
-
-export function compareTwoDigitVersions(a: string, b: string): -1 | 0 | 1 {
-  const pa = parseTwoDigitVersion(a)
-  const pb = parseTwoDigitVersion(b)
-  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1
-  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1
-  return 0
 }
 
 export function areVersionsCompatible(clientVersion: string, serverVersion: string): boolean {

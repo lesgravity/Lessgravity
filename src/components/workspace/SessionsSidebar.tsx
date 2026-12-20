@@ -293,6 +293,8 @@ export function SessionsSidebar({
   const [bulkBusy, setBulkBusy] = useState(false)
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null)
 
+  const GENERAL_GROUP_KEY = "__general__"
+  const generalCollapsed = Boolean(collapsedProjects[GENERAL_GROUP_KEY])
   const validProjIds = new Set(projects.map((p) => p.id))
   const unassigned = filteredSessions.filter((s) => !s.projectId || !validProjIds.has(s.projectId))
 
@@ -304,9 +306,11 @@ export function SessionsSidebar({
         if (s.projectId === proj.id) order.push(s.id)
       }
     }
-    for (const s of unassigned) order.push(s.id)
+    if (!generalCollapsed) {
+      for (const s of unassigned) order.push(s.id)
+    }
     return order
-  }, [projects, collapsedProjects, filteredSessions, unassigned])
+  }, [projects, collapsedProjects, filteredSessions, unassigned, generalCollapsed])
 
   useEffect(() => {
     const validIds = new Set(sessions.map((s) => s.id))
@@ -758,73 +762,142 @@ export function SessionsSidebar({
               )
             })}
 
-            {(unassigned.length > 0 || (projects.length > 0 && dragOverTarget)) && (
-              <div className="space-y-1">
-                {projects.length > 0 && (
+            {/* General (standalone) sessions: first-class collapsible group & permanent drag-and-drop zone (no settings button) */}
+            {(() => {
+              const unassignedIds = unassigned.map((s) => s.id)
+              const unassignedSelCount = unassignedIds.filter((id) => selectedIds.has(id)).length
+              const unassignedAllSel =
+                unassignedIds.length > 0 && unassignedSelCount === unassignedIds.length
+              const isGeneralDropTarget = dragOverTarget === "unassigned"
+
+              return (
+                <div
+                  {...makeDropHandlers("unassigned", null)}
+                  className="space-y-1"
+                >
                   <div
-                    {...makeDropHandlers("unassigned", null)}
-                    className={`px-2 py-1 rounded-lg flex items-center justify-between gap-2 transition ${
-                      dragOverTarget === "unassigned"
-                        ? "bg-white/[0.12] border border-white/[0.45] text-white"
-                        : "text-zinc-500"
+                    onClick={() => onToggleProjectCollapse(GENERAL_GROUP_KEY)}
+                    className={`group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl border cursor-pointer transition ${
+                      isGeneralDropTarget
+                        ? "bg-white/[0.12] border-white/[0.45] ring-1 ring-white/30"
+                        : "bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06]"
                     }`}
+                    title="Общие сессии (без привязки к проекту — независимые настройки)"
                   >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {selectionMode && unassigned.length > 0 && (
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      {selectionMode && unassignedIds.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => handleToggleGroup(unassigned.map((s) => s.id))}
-                          className="p-0.5 text-zinc-400 hover:text-white cursor-pointer shrink-0"
-                          title="Выбрать все общие сессии"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleToggleGroup(unassignedIds)
+                          }}
+                          className="p-0.5 text-zinc-300 hover:text-white shrink-0 cursor-pointer"
+                          title={
+                            unassignedAllSel
+                              ? "Снять выбор общих сессий"
+                              : "Выбрать все общие сессии"
+                          }
                         >
-                          {unassigned.every((s) => selectedIds.has(s.id)) ? (
-                            <CheckSquare className="w-3 h-3 text-white" />
-                          ) : unassigned.some((s) => selectedIds.has(s.id)) ? (
-                            <MinusSquare className="w-3 h-3 text-zinc-300" />
+                          {unassignedAllSel ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-white" />
+                          ) : unassignedSelCount > 0 ? (
+                            <MinusSquare className="w-3.5 h-3.5 text-zinc-300" />
                           ) : (
-                            <Square className="w-3 h-3 text-zinc-600" />
+                            <Square className="w-3.5 h-3.5 text-zinc-600" />
                           )}
                         </button>
                       )}
-                      <span className="text-[10px] uppercase tracking-wider font-semibold truncate">
-                        Общие сессии
-                      </span>
+                      <ChevronRight
+                        className={`w-3 h-3 text-zinc-500 shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                          generalCollapsed ? "" : "rotate-90 text-zinc-300"
+                        }`}
+                      />
+                      <Cloud
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          generalCollapsed ? "text-zinc-400" : "text-zinc-200"
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] font-semibold text-zinc-100 truncate">
+                          Общие сессии
+                        </div>
+                      </div>
+                    </div>
+                    <div
+                      className="flex items-center gap-0.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onCreateSession(null)}
+                        className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.1] transition cursor-pointer"
+                        title="Новая общая сессия"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
                     </div>
                   </div>
-                )}
-                {unassigned.map((s) => (
-                  <SessionRow
-                    key={s.id}
-                    session={s}
-                    active={s.id === activeSessionId}
-                    selectionMode={selectionMode}
-                    selected={selectedIds.has(s.id)}
-                    selectedIds={selectedIds}
-                    projects={projects}
-                    onRowClick={handleRowClick}
-                    onToggleSelect={applyToggleId}
-                    onEnterSelectionMode={handleEnterSelectionMode}
-                    onOpenSettings={onOpenSessionSettings}
-                    onExportBundle={onExportSessionBundle}
-                    onMoveSessions={
-                      onBatchMoveSessions
-                        ? (ids, pid) => {
-                            runBatchMove(ids, pid).catch(() => {})
-                          }
-                        : undefined
-                    }
-                    onDelete={onDeleteSession}
-                    onBatchDelete={
-                      onBatchDeleteSessions
-                        ? (ids) => {
-                            runBatchDelete(ids).catch(() => {})
-                          }
-                        : undefined
-                    }
-                  />
-                ))}
-              </div>
-            )}
+
+                  {!generalCollapsed && (
+                    <div
+                      className={`pl-2.5 space-y-1 border-l ml-3 lg-accordion-reveal ${
+                        isGeneralDropTarget ? "border-white/[0.35]" : "border-white/[0.06]"
+                      }`}
+                    >
+                      {unassigned.length === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => onCreateSession(null)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[10px] transition cursor-pointer ${
+                            isGeneralDropTarget
+                              ? "text-white bg-white/[0.08]"
+                              : "text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.03]"
+                          }`}
+                        >
+                          {isGeneralDropTarget
+                            ? "Отпустите, чтобы перенести в Общие сессии"
+                            : "+ Создать первую сессию..."}
+                        </button>
+                      ) : (
+                        unassigned.map((s) => (
+                          <SessionRow
+                            key={s.id}
+                            session={s}
+                            active={s.id === activeSessionId}
+                            compact
+                            selectionMode={selectionMode}
+                            selected={selectedIds.has(s.id)}
+                            selectedIds={selectedIds}
+                            projects={projects}
+                            onRowClick={handleRowClick}
+                            onToggleSelect={applyToggleId}
+                            onEnterSelectionMode={handleEnterSelectionMode}
+                            onOpenSettings={onOpenSessionSettings}
+                            onExportBundle={onExportSessionBundle}
+                            onMoveSessions={
+                              onBatchMoveSessions
+                                ? (ids, pid) => {
+                                    runBatchMove(ids, pid).catch(() => {})
+                                  }
+                                : undefined
+                            }
+                            onDelete={onDeleteSession}
+                            onBatchDelete={
+                              onBatchDeleteSessions
+                                ? (ids) => {
+                                    runBatchDelete(ids).catch(() => {})
+                                  }
+                                : undefined
+                            }
+                          />
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
           </>
         )}
       </div>

@@ -5,7 +5,6 @@ import {
   Brain,
   Check,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Clock,
   Copy,
@@ -1026,11 +1025,19 @@ export function groupSessionMessages(
     const firstAssistant = assistantMsgs[0] || turnMsgs[0] || null
     const lastAssistant = assistantMsgs[assistantMsgs.length - 1] || null
 
-    // The final message is the last assistant message ONLY if it did not emit tool calls
-    const finalMessage =
+    // The final message is the last assistant message if it did not emit tool calls.
+    // Fallback for completed/imported turns where the assistant attached final text onto a
+    // tool-calling message (e.g. ZCode, Copilot, Codex, Antigravity `ask_question` / `update_steps`):
+    // promote the last non-empty assistant `content` to visible `finalText` instead of hiding it inside collapsed steps!
+    const pureFinalMessage =
       lastAssistant && (!lastAssistant.toolCalls || lastAssistant.toolCalls.length === 0)
         ? lastAssistant
         : null
+    const promotedTextMsg =
+      !pureFinalMessage && !isLiveTurn
+        ? [...assistantMsgs].reverse().find((am) => Boolean(am.content && am.content.trim())) || null
+        : null
+    const finalMessage = pureFinalMessage || promotedTextMsg
 
     const steps: TimelineStep[] = []
     let turnModel = ""
@@ -1243,7 +1250,15 @@ export function groupSessionMessages(
       lastAssistant?.createdAt ||
       firstAssistant?.createdAt ||
       (prevEntry?.kind === "user" ? prevEntry.message.createdAt : undefined)
-    const resolvedModel = turnModel || (isLiveTurn ? live.activeModel || "" : "")
+    const liveStageModelMatch =
+      isLiveTurn && live.liveStage?.label?.startsWith("Модель: ")
+        ? live.liveStage.label.slice("Модель: ".length).trim()
+        : ""
+    const resolvedModel =
+      (turnModel && turnModel !== "auto" ? turnModel : "") ||
+      liveStageModelMatch ||
+      turnModel ||
+      (isLiveTurn ? live.activeModel || "" : "")
     const resolvedEffort = turnEffort || (isLiveTurn ? live.activeEffort || "" : "")
     const resolvedHarness =
       turnHarness ||
@@ -1343,6 +1358,11 @@ export function groupSessionMessages(
         ? live.activeHarness
         : undefined
 
+    const pendingStageModel =
+      live.liveStage?.label?.startsWith("Модель: ")
+        ? live.liveStage.label.slice("Модель: ".length).trim()
+        : ""
+
     entries.push({
       kind: "agent_turn",
       id: "live_pending_turn",
@@ -1358,7 +1378,7 @@ export function groupSessionMessages(
       liveStatusLabel,
       liveStage: live.liveStage || null,
       liveStartedAt: pendingStartedAt,
-      model: live.activeModel || "",
+      model: pendingStageModel || live.activeModel || "",
       effort: live.activeEffort || undefined,
       harness: pendingHarness,
       createdAt: pendingStartedAt ? new Date(pendingStartedAt).toISOString() : undefined,

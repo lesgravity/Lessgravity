@@ -65,10 +65,6 @@ export function initAppLanguage(): void {
   applyAppLanguage(loadAppLanguageSetting())
 }
 
-export function getResolvedLanguage(): ResolvedLanguage {
-  return currentResolved
-}
-
 const DICT = {
   ru: {
     // Navigation & Sidebar

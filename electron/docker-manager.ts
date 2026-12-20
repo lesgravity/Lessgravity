@@ -143,10 +143,6 @@ export class DockerDeployManager {
     if (this.logs.length > 300) this.logs.splice(0, this.logs.length - 300)
   }
 
-  getDeployLogs(): string[] {
-    return [...this.logs]
-  }
-
   private readLocalAdminKey(): string | null {
     if (!existsSync(this.envPath)) return null
     const raw = readFileSync(this.envPath, "utf8")

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   ArrowDown,
@@ -159,6 +159,14 @@ export function WorkspaceView({
     location: "pc_appdata" | "server_appdata"
   } | null>(null)
   const [messages, setMessages] = useState<SessionMessage[]>([])
+  const [hasMoreMessages, setHasMoreMessages] = useState(false)
+  const [totalMessages, setTotalMessages] = useState(0)
+  const [oldestSeq, setOldestSeq] = useState<number | null>(null)
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
+  const [serverUsageSummary, setServerUsageSummary] = useState<{ tokens: number; costUsd: number } | null>(null)
+  const pendingInstantScrollRef = useRef(false)
+  const prependScrollRestoreRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null)
+  const loadedSessionForScrollRef = useRef<string | null>(null)
   const [streamingText, setStreamingText] = useState("")
   const [streamingThinking, setStreamingThinking] = useState("")
   const [activeTools, setActiveTools] = useState<Record<string, LiveToolEvent>>({})
@@ -278,6 +286,9 @@ export function WorkspaceView({
   )
 
   const sessionTotals = useMemo(() => {
+    if (serverUsageSummary && hasMoreMessages) {
+      return serverUsageSummary
+    }
     let tokens = 0
     let costUsd = 0
     for (const m of messages) {
@@ -286,8 +297,11 @@ export function WorkspaceView({
       tokens += Number(u.inputTokens || 0) + Number(u.outputTokens || 0)
       costUsd += Number(u.costUsd || 0)
     }
+    if (serverUsageSummary && serverUsageSummary.tokens > tokens) {
+      return serverUsageSummary
+    }
     return { tokens, costUsd }
-  }, [messages])
+  }, [messages, serverUsageSummary, hasMoreMessages])
 
   const filteredSortedSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase()
@@ -372,6 +386,29 @@ export function WorkspaceView({
     ]
   )
 
+  function resolveHarnessTargetFor(
+    harnessId: HarnessId,
+    explicitTarget?: HarnessExecutionTarget | null,
+    availableHarnesses: HarnessRecord[] = harnesses
+  ): HarnessExecutionTarget {
+    if (harnessId === "vanilla") return "sandbox"
+    const h = availableHarnesses.find((x) => x.id === harnessId)
+    if (explicitTarget === "pc" || explicitTarget === "sandbox") {
+      if (h) {
+        if (explicitTarget === "sandbox" && !h.installed && h.pcAvailable) return "pc"
+        if (explicitTarget === "pc" && !h.pcAvailable && h.installed) return "sandbox"
+      }
+      return explicitTarget
+    }
+    if (!h) return "sandbox"
+    const pref = h.settings?.defaultTarget
+    if (pref === "pc" && h.pcAvailable) return "pc"
+    if (pref === "engine" && h.installed) return "sandbox"
+    if (h.installed) return "sandbox"
+    if (h.pcAvailable) return "pc"
+    return "sandbox"
+  }
+
   async function loadSessionsAndModels(opts?: { isInitialBoot?: boolean }) {
     if (opts?.isInitialBoot) {
       setInitialLoading(true)
@@ -397,15 +434,17 @@ export function WorkspaceView({
         const preferredSession =
           (savedId ? sessRes.sessions.find((s) => s.id === savedId) : undefined) || sessRes.sessions[0]
         skipNextSessionEffectIdRef.current = preferredSession.id
+        pendingInstantScrollRef.current = true
         setSessionLoading(true)
         setActiveSessionId(preferredSession.id)
         localStorage.setItem(LAST_SESSION_ID_KEY, preferredSession.id)
         setSelectedModel(preferredSession.model || "auto")
-        setSelectedHarness(normalizeClientHarnessId(preferredSession.runtime))
+        const prefRuntime = normalizeClientHarnessId(preferredSession.runtime)
+        setSelectedHarness(prefRuntime)
         setSelectedHarnessTarget(
-          preferredSession.metadata?.harnessTarget === "pc" ? "pc" : "sandbox"
+          resolveHarnessTargetFor(prefRuntime, preferredSession.metadata?.harnessTarget)
         )
-        bootDetailsPromise = loadSessionDetails(preferredSession.id).catch(() => {})
+        bootDetailsPromise = loadSessionDetails(preferredSession.id, { jumpToBottom: true }).catch(() => {})
       }
 
       const [modelsRes, appRes, harnessesRes] = await Promise.all([
@@ -420,6 +459,14 @@ export function WorkspaceView({
       setApprovals(appRes.approvals || [])
       if (Array.isArray(harnessesRes.harnesses) && harnessesRes.harnesses.length > 0) {
         setHarnesses(harnessesRes.harnesses)
+        // Reconcile default target once harness capabilities arrive on initial boot
+        const activeSess = sessRes.sessions.find((s) => s.id === activeSessionIdRef.current)
+        if (activeSess) {
+          const rt = normalizeClientHarnessId(activeSess.runtime)
+          setSelectedHarnessTarget(
+            resolveHarnessTargetFor(rt, activeSess.metadata?.harnessTarget, harnessesRes.harnesses)
+          )
+        }
       }
     } catch (err) {
       if (opts?.isInitialBoot) {
@@ -438,13 +485,19 @@ export function WorkspaceView({
     }
   }
 
-  async function loadSessionDetails(sessionId: string) {
+  async function loadSessionDetails(sessionId: string, opts?: { jumpToBottom?: boolean }) {
     const loadSeq = ++sessionLoadSeqRef.current
+    const isSwitchingSession =
+      Boolean(opts?.jumpToBottom) || loadedSessionForScrollRef.current !== sessionId
     try {
       const [detail, filesRes] = await Promise.all([
         client.get<{
           session: AgentSession
           messages: SessionMessage[]
+          totalMessages?: number
+          hasMoreMessages?: boolean
+          oldestSeq?: number | null
+          usageSummary?: { tokens: number; costUsd: number }
           pendingApprovals: PcApproval[]
           pendingQuestion?: AgentQuestionPrompt | null
           queue?: QueuedSessionMessage[]
@@ -452,14 +505,31 @@ export function WorkspaceView({
           tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
           context?: SessionContextStatus
           subagents?: SessionSubagentsSnapshot
-        }>(`/api/sessions/${sessionId}`),
+        }>(`/api/sessions/${sessionId}?limit=160`),
         client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`).catch(() => ({
           files: [],
         })),
       ])
       // Guard against stale responses when the user switches sessions rapidly
       if (sessionLoadSeqRef.current !== loadSeq) return
-      setMessages(detail.messages || [])
+      if (isSwitchingSession) {
+        pendingInstantScrollRef.current = true
+        loadedSessionForScrollRef.current = sessionId
+      }
+      const nextMsgs = detail.messages || []
+      setMessages(nextMsgs)
+      setHasMoreMessages(Boolean(detail.hasMoreMessages))
+      setTotalMessages(
+        typeof detail.totalMessages === "number" ? detail.totalMessages : nextMsgs.length
+      )
+      setOldestSeq(
+        typeof detail.oldestSeq === "number"
+          ? detail.oldestSeq
+          : nextMsgs.length > 0
+            ? nextMsgs[0].seq
+            : null
+      )
+      setServerUsageSummary(detail.usageSummary || null)
       setTerminals(Array.isArray(detail.terminals) ? detail.terminals : [])
       setContextStatus(detail.context || null)
       setActiveTempDir(detail.tempDir || null)
@@ -495,13 +565,16 @@ export function WorkspaceView({
         detail.session.status === "running" ||
         detail.session.status === "awaiting_pc_approval"
       ) {
-        const lastUser = [...(detail.messages || [])].reverse().find((m) => m.role === "user")
+        const lastUser = [...nextMsgs].reverse().find((m) => m.role === "user")
         const fallbackTs = lastUser?.createdAt ? Date.parse(lastUser.createdAt) : Date.now()
         setRunStartedAt((prev) => prev ?? (Number.isFinite(fallbackTs) ? fallbackTs : Date.now()))
       }
       setSelectedModel(detail.session.model || "auto")
-      setSelectedHarness(normalizeClientHarnessId(detail.session.runtime))
-      setSelectedHarnessTarget(detail.session.metadata?.harnessTarget === "pc" ? "pc" : "sandbox")
+      const sessRuntime = normalizeClientHarnessId(detail.session.runtime)
+      setSelectedHarness(sessRuntime)
+      setSelectedHarnessTarget(
+        resolveHarnessTargetFor(sessRuntime, detail.session.metadata?.harnessTarget)
+      )
       if (detail.session.metadata?.permissionMode) {
         setPermissionMode(detail.session.metadata.permissionMode)
       }
@@ -513,6 +586,43 @@ export function WorkspaceView({
       if (sessionLoadSeqRef.current === loadSeq) {
         setSessionLoading(false)
       }
+    }
+  }
+
+  async function handleLoadOlderMessages() {
+    if (!activeSessionId || !hasMoreMessages || loadingOlderMessages || oldestSeq === null) return
+    const targetSessionId = activeSessionId
+    setLoadingOlderMessages(true)
+    try {
+      const res = await client.get<{
+        messages: SessionMessage[]
+        totalMessages: number
+        hasMoreMessages: boolean
+        oldestSeq: number | null
+      }>(`/api/sessions/${targetSessionId}/messages?beforeSeq=${oldestSeq}&limit=150`)
+      if (activeSessionIdRef.current !== targetSessionId) return
+      const older = res.messages || []
+      if (older.length > 0) {
+        const el = scrollRef.current
+        if (el) {
+          prependScrollRestoreRef.current = {
+            prevScrollHeight: el.scrollHeight,
+            prevScrollTop: el.scrollTop,
+          }
+        }
+        setMessages((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id))
+          const uniqueOlder = older.filter((m) => !existingIds.has(m.id))
+          return uniqueOlder.length > 0 ? [...uniqueOlder, ...prev] : prev
+        })
+      }
+      setHasMoreMessages(Boolean(res.hasMoreMessages))
+      if (typeof res.totalMessages === "number") setTotalMessages(res.totalMessages)
+      setOldestSeq(res.oldestSeq)
+    } catch (err) {
+      toast.error(err, "Не удалось загрузить предыдущие сообщения")
+    } finally {
+      setLoadingOlderMessages(false)
     }
   }
 
@@ -620,7 +730,13 @@ export function WorkspaceView({
         return
       }
       resetStreamingBuffers()
+      pendingInstantScrollRef.current = true
+      prependScrollRestoreRef.current = null
       setMessages([])
+      setHasMoreMessages(false)
+      setTotalMessages(0)
+      setOldestSeq(null)
+      setServerUsageSummary(null)
       setSessionLoading(true)
       setActiveTools({})
       setLiveStage(null)
@@ -635,7 +751,7 @@ export function WorkspaceView({
       setSelectedSubagentId(null)
       setSelectedSubagentDetail(null)
       setSubagentLiveBuffers({})
-      loadSessionDetails(activeSessionId).catch(() => {})
+      loadSessionDetails(activeSessionId, { jumpToBottom: true }).catch(() => {})
     } else {
       setSessionLoading(false)
       setActivePlan(null)
@@ -921,11 +1037,38 @@ export function WorkspaceView({
     })
   }, [client, activeSessionId])
 
-  // Smart auto-scroll: instant during live streaming (avoids smooth-scroll stuttering), smooth on new completed messages
+  // Instant bottom-jump on session open AND scroll-anchor preservation when prepending older history!
+  // Runs synchronously in useLayoutEffect BEFORE paint so large chats NEVER visibly scroll top→bottom.
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    if (prependScrollRestoreRef.current) {
+      const { prevScrollHeight, prevScrollTop } = prependScrollRestoreRef.current
+      prependScrollRestoreRef.current = null
+      el.scrollTop = Math.max(0, el.scrollHeight - prevScrollHeight + prevScrollTop)
+      return
+    }
+    if (pendingInstantScrollRef.current && !sessionLoading && messages.length > 0) {
+      el.scrollTop = el.scrollHeight
+      pendingInstantScrollRef.current = false
+      isNearBottomRef.current = true
+      setShowScrollBottom(false)
+    }
+  }, [messages, sessionLoading, activeSessionId])
+
+  // Smart auto-scroll for live streaming & newly appended replies (never fires on session open or older-page prepend!)
   const isActivelyStreaming = Boolean(streamingText || streamingThinking)
   useEffect(() => {
     const el = scrollRef.current
-    if (!uiPrefs.autoScroll || !isNearBottomRef.current || !el) return
+    if (
+      !uiPrefs.autoScroll ||
+      !isNearBottomRef.current ||
+      !el ||
+      pendingInstantScrollRef.current ||
+      prependScrollRestoreRef.current
+    ) {
+      return
+    }
     if (isActivelyStreaming) {
       el.scrollTop = el.scrollHeight
     } else {
@@ -1244,7 +1387,7 @@ export function WorkspaceView({
         const created = await client.post<{ session: AgentSession }>("/api/sessions", {
           model: selectedModel,
           runtime: selectedHarness,
-          harnessTarget: selectedHarnessTarget,
+          ...(selectedHarness !== "vanilla" ? { harnessTarget: selectedHarnessTarget } : {}),
         })
         sid = created.session.id
         setSessions((prev) => [created.session, ...prev])
@@ -1265,7 +1408,7 @@ export function WorkspaceView({
         ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
         model: selectedModel,
         runtime: selectedHarness,
-        harnessTarget: selectedHarnessTarget,
+        ...(selectedHarness !== "vanilla" ? { harnessTarget: selectedHarnessTarget } : {}),
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       })
@@ -1501,7 +1644,7 @@ export function WorkspaceView({
       await client.post(`/api/sessions/${activeSessionId}/continue`, {
         model: selectedModel,
         runtime: selectedHarness,
-        harnessTarget: selectedHarnessTarget,
+        ...(selectedHarness !== "vanilla" ? { harnessTarget: selectedHarnessTarget } : {}),
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       })
@@ -1906,7 +2049,6 @@ export function WorkspaceView({
     }
   }
 
-  const isElectron = Boolean(window.lessgravityDesktop)
   const effectivePcOnline = pcBridgeState ? pcBridgeState.connected : serverPcOnline
   const sandboxFileCount = sandboxFiles.filter((f) => f.type === "file").length
 
@@ -2346,7 +2488,26 @@ export function WorkspaceView({
               </div>
             </div>
           ) : (
-            timelineEntries.map((entry, entryIdx) => {
+            <>
+              {hasMoreMessages && (
+                <div className="flex justify-center pt-1 pb-2">
+                  <button
+                    type="button"
+                    disabled={loadingOlderMessages}
+                    onClick={() => handleLoadOlderMessages()}
+                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-[11px] text-zinc-300 hover:text-white transition cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingOlderMessages ? (
+                      <span>Загрузка истории...</span>
+                    ) : (
+                      <span>
+                        Загрузить предыдущие сообщения (показано {messages.length} из {totalMessages})
+                      </span>
+                    )}
+                  </button>
+                </div>
+              )}
+              {timelineEntries.map((entry, entryIdx) => {
               if (entry.kind === "user") {
                 const m = entry.message
                 const nextEntry = timelineEntries[entryIdx + 1]
@@ -2681,7 +2842,8 @@ export function WorkspaceView({
                   />
                 </div>
               )
-            })
+            })}
+            </>
           )}
           </div>
           </div>

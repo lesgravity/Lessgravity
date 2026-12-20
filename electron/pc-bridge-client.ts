@@ -1561,7 +1561,30 @@ export class PcBridgeClient {
             : {}
         authObj.selectedType = "gemini-api-key"
         sec.auth = authObj
+        const trustObj =
+          sec.folderTrust && typeof sec.folderTrust === "object" && !Array.isArray(sec.folderTrust)
+            ? { ...(sec.folderTrust as Record<string, unknown>) }
+            : {}
+        trustObj.enabled = false
+        sec.folderTrust = trustObj
         settings.security = sec
+
+        // Register Lessgravity native Streamable HTTP MCP using `GEMINI_CLI_*` env vars
+        // (exempt from Gemini CLI's stdio secret redactor so tokens are never written to disk!)
+        const mcpServers =
+          settings.mcpServers && typeof settings.mcpServers === "object" && !Array.isArray(settings.mcpServers)
+            ? { ...(settings.mcpServers as Record<string, unknown>) }
+            : {}
+        mcpServers.lessgravity = {
+          url: "${GEMINI_CLI_LG_MCP_URL}",
+          type: "http",
+          headers: {
+            Authorization: "Bearer ${GEMINI_CLI_LG_MCP_AUTH}",
+          },
+          trust: true,
+          timeout: 600_000,
+        }
+        settings.mcpServers = mcpServers
         writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + "\n", "utf8")
         childEnv.GEMINI_CLI_HOME = geminiHome
       } catch {

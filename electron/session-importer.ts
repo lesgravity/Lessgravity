@@ -49,6 +49,97 @@ function isValidModelName(raw: unknown): raw is string {
   return true
 }
 
+const IMPORT_EFFORT_SUFFIX_RE = /[-_](minimal|low|medium|med|high|xhigh|max)$/i
+
+function splitImportedModelEffort(
+  rawModel: string | null | undefined,
+  explicitEffort?: string | null
+): { model: string; reasoningEffort?: string } {
+  const cleaned = String(rawModel || "").trim()
+  const cleanExplicit =
+    typeof explicitEffort === "string" && explicitEffort.trim()
+      ? explicitEffort.trim().toLowerCase()
+      : undefined
+  if (!cleaned || cleaned.toLowerCase() === "auto") {
+    return { model: cleaned, ...(cleanExplicit ? { reasoningEffort: cleanExplicit } : {}) }
+  }
+  let base = cleaned
+    .replace(/^(?:copilot|github-copilot|antigravity|google|vertex|anthropic|openai)[/:]/i, "")
+    .trim()
+  let effort = cleanExplicit
+  const m = IMPORT_EFFORT_SUFFIX_RE.exec(base)
+  if (m) {
+    const tok = m[1].toLowerCase()
+    const normalizedTok = tok === "med" ? "medium" : tok
+    const stripped = base.slice(0, m.index).trim()
+    if (stripped) {
+      base = stripped
+      if (!effort) effort = normalizedTok
+    }
+  } else if (/-thinking$/i.test(base)) {
+    const stripped = base.replace(/-thinking$/i, "").trim()
+    if (stripped) {
+      base = stripped
+      if (!effort) effort = "high"
+    }
+  }
+  // Canonicalize dash version separators (e.g. claude-sonnet-5-5 -> claude-sonnet-5.5)
+  base = base
+    .toLowerCase()
+    .replace(/-tiered$/, "")
+    .replace(/(?<!\d{4}-)(?<!\d)(\d{1,2})-(\d{1,2})(?!-\d{2}\b)(?!\d)(?![bmkt](?:$|[-_:/\s]))/g, "$1.$2")
+  return { model: base || cleaned, ...(effort ? { reasoningEffort: effort } : {}) }
+}
+
+/**
+ * Drops stale/abandoned unfinished todo plans from historical completed sessions so imported
+ * chats never display a stuck half-done checklist from an earlier turn.
+ */
+function finalizeImportedPlan(
+  plan: ImportedSessionPlan | undefined,
+  planMsgIndex: number,
+  messages: ImportedMessagePayload[]
+): ImportedSessionPlan | undefined {
+  if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0) return undefined
+  const allDone = plan.steps.every((s) => s.status === "done" || s.status === "skipped")
+  if (allDone) return plan
+
+  // 1. If a newer user turn happened AFTER this plan was last updated, the plan is obsolete.
+  if (planMsgIndex >= 0) {
+    const hasLaterUserTurn = messages.slice(planMsgIndex + 1).some((m) => m.role === "user")
+    if (hasLaterUserTurn) return undefined
+  } else {
+    const planTs = Date.parse(plan.updatedAt || "")
+    const lastUser = [...messages].reverse().find((m) => m.role === "user" && m.createdAt)
+    const lastUserTs = lastUser?.createdAt ? Date.parse(lastUser.createdAt) : NaN
+    if (Number.isFinite(planTs) && Number.isFinite(lastUserTs) && lastUserTs - planTs > 120_000) {
+      return undefined
+    }
+  }
+
+  // 2. If the historical session concluded cleanly with a final text reply (not mid-tool),
+  // resolve leftover `in_progress` steps or drop abandoned mostly-pending checklists.
+  const lastMsg = messages[messages.length - 1]
+  const concludedCleanly =
+    Boolean(lastMsg) &&
+    lastMsg.role === "assistant" &&
+    (!lastMsg.toolCalls || lastMsg.toolCalls.length === 0) &&
+    Boolean(lastMsg.content && lastMsg.content.trim())
+
+  if (concludedCleanly) {
+    const hasPending = plan.steps.some((s) => s.status === "pending")
+    if (!hasPending) {
+      return {
+        ...plan,
+        steps: plan.steps.map((s) => (s.status === "in_progress" ? { ...s, status: "done" } : s)),
+      }
+    }
+    return undefined
+  }
+
+  return plan
+}
+
 export type ExternalAiAppId =
   | "claude_code"
   | "codex"
@@ -183,7 +274,7 @@ export interface ExternalSessionImportItem {
   gitBranch?: string
   reasoningEffort?: string
   permissionMode?: "ask_always" | "ask_smart" | "full_access"
-  plan?: ImportedSessionPlan
+  plan?: ImportedSessionPlan | null
   subagents?: ImportedSubagentRunPayload[]
   subagentMessages?: ImportedSubagentPeerMessage[]
   createdAt?: string
@@ -221,7 +312,7 @@ interface ParsedSessionResult {
   gitBranch?: string
   reasoningEffort?: string
   permissionMode?: "ask_always" | "ask_smart" | "full_access"
-  plan?: ImportedSessionPlan
+  plan?: ImportedSessionPlan | null
   subagents?: ImportedSubagentRunPayload[]
   subagentMessages?: ImportedSubagentPeerMessage[]
   subagentCount?: number
@@ -686,6 +777,7 @@ function parseClaudeCodeFile(
   let firstTs = ""
   let lastTs = ""
   let latestPlan: ImportedSessionPlan | undefined
+  let latestPlanMsgIdx = -1
   const planTasksById = new Map<string, ImportedSessionPlanStep>()
   const toolNameById = new Map<string, string>()
 
@@ -758,11 +850,13 @@ function parseClaudeCodeFile(
               .filter((s) => s.title)
             if (steps.length > 0) {
               latestPlan = { title: title || "План задач", steps, updatedAt: ts || new Date().toISOString() }
+              latestPlanMsgIdx = messages.length
             }
           } else if (tcName === "TaskCreate" && typeof inputObj.subject === "string") {
             const tid = `task_${planTasksById.size + 1}`
             planTasksById.set(tid, { id: tid, title: String(inputObj.subject).slice(0, 240), status: "pending" })
             latestPlan = { title: title || "План задач", steps: Array.from(planTasksById.values()), updatedAt: ts || new Date().toISOString() }
+            latestPlanMsgIdx = messages.length
           } else if (tcName === "TaskUpdate" && inputObj.taskId !== undefined) {
             const tid = `task_${String(inputObj.taskId)}`
             const cur = planTasksById.get(tid)
@@ -770,6 +864,7 @@ function parseClaudeCodeFile(
               if (inputObj.status) cur.status = normalizePlanStepStatus(inputObj.status)
               if (typeof inputObj.subject === "string") cur.title = inputObj.subject.slice(0, 240)
               latestPlan = { title: title || "План задач", steps: Array.from(planTasksById.values()), updatedAt: ts || new Date().toISOString() }
+              latestPlanMsgIdx = messages.length
             }
           }
         } else if (bType === "tool_result") {
@@ -902,6 +997,8 @@ function parseClaudeCodeFile(
     if (subagents.length === 0) subagents = undefined
   }
 
+  const finalPlan = finalizeImportedPlan(latestPlan, latestPlanMsgIdx, messages)
+
   return {
     title: title || sid,
     projectRootPath,
@@ -910,7 +1007,7 @@ function parseClaudeCodeFile(
     harnessSessionId: sid,
     ...(gitBranch ? { gitBranch } : {}),
     ...(permissionMode ? { permissionMode } : {}),
-    ...(latestPlan ? { plan: latestPlan } : {}),
+    ...(finalPlan ? { plan: finalPlan } : {}),
     ...(subagents ? { subagents } : {}),
     ...(subagentFiles.length > 0 ? { subagentCount: subagentFiles.length } : {}),
     createdAt: firstTs || st.birthtime.toISOString() || fallbackIso,
@@ -1058,6 +1155,7 @@ function parseCodexFile(
   let firstTs = ""
   let lastTs = ""
   let latestPlan: ImportedSessionPlan | undefined
+  let latestPlanMsgIdx = -1
 
   let pendingThinking: string[] = []
   let pendingToolCalls: ImportedToolCallPayload[] = []
@@ -1149,6 +1247,7 @@ function parseCodexFile(
                 .filter((s) => s.title)
               if (steps.length > 0) {
                 latestPlan = { title: title || "План Codex", steps, updatedAt: ts || new Date().toISOString() }
+                latestPlanMsgIdx = messages.length
               }
             }
           } catch {
@@ -1181,18 +1280,21 @@ function parseCodexFile(
           if (!title && text) title = makeTitleFromText(text, "")
           messages.push({ role: "user", content: text, ...(thinking ? { thinking } : {}), ...(ts ? { createdAt: ts } : {}) })
         } else {
+          // Flush any pending tool calls FIRST so assistant reply text is emitted as a clean text-only message!
+          if (pendingToolCalls.length > 0) {
+            flushPendingToolCallsAsAssistant(ts)
+          }
           const allThink = [pendingThinking.join("\n\n").trim(), thinking].filter(Boolean).join("\n\n").trim()
           pendingThinking = []
-          const tcs = pendingToolCalls.length > 0 ? pendingToolCalls : undefined
-          pendingToolCalls = []
-          messages.push({
-            role: "assistant",
-            content: text,
-            ...(allThink ? { thinking: allThink } : {}),
-            ...(tcs ? { toolCalls: tcs } : {}),
-            ...(model ? { model } : {}),
-            ...(ts ? { createdAt: ts } : {}),
-          })
+          if (text || allThink) {
+            messages.push({
+              role: "assistant",
+              content: text,
+              ...(allThink ? { thinking: allThink } : {}),
+              ...(model ? { model } : {}),
+              ...(ts ? { createdAt: ts } : {}),
+            })
+          }
         }
       }
     } else if (rec.type === "event_msg" && payload) {
@@ -1204,17 +1306,17 @@ function parseCodexFile(
           messages.push({ role: "user", content: payload.message.trim(), ...(ts ? { createdAt: ts } : {}) })
         }
       } else if (payload.type === "agent_message" && typeof payload.message === "string" && payload.message.trim()) {
+        if (pendingToolCalls.length > 0) {
+          flushPendingToolCallsAsAssistant(ts)
+        }
         const allThink = pendingThinking.join("\n\n").trim()
         pendingThinking = []
-        const tcs = pendingToolCalls.length > 0 ? pendingToolCalls : undefined
-        pendingToolCalls = []
         const prev = messages[messages.length - 1]
         if (!prev || prev.role !== "assistant" || prev.content !== payload.message.trim()) {
           messages.push({
             role: "assistant",
             content: payload.message.trim(),
             ...(allThink ? { thinking: allThink } : {}),
-            ...(tcs ? { toolCalls: tcs } : {}),
             ...(model ? { model } : {}),
             ...(ts ? { createdAt: ts } : {}),
           })
@@ -1280,6 +1382,7 @@ function parseCodexFile(
     if (subagents.length === 0) subagents = undefined
   }
 
+  const finalPlan = finalizeImportedPlan(latestPlan, latestPlanMsgIdx, messages)
   const st = statSync(filePath)
   const fallbackIso = st.mtime.toISOString()
   return {
@@ -1291,7 +1394,7 @@ function parseCodexFile(
     ...(gitBranch || dbMeta?.gitBranch ? { gitBranch: gitBranch || dbMeta?.gitBranch } : {}),
     ...(gitRepoUrl || dbMeta?.gitOriginUrl ? { gitRepoUrl: gitRepoUrl || dbMeta?.gitOriginUrl } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
-    ...(latestPlan ? { plan: latestPlan } : {}),
+    ...(finalPlan ? { plan: finalPlan } : {}),
     ...(subagents ? { subagents } : {}),
     ...(childIds.length > 0 ? { subagentCount: childIds.length } : {}),
     createdAt: firstTs || fallbackIso,
@@ -1579,7 +1682,22 @@ function parseAntigravityFile(
   let lastTs = ""
   let hasExplicitUserInput = false
   let latestPlan: ImportedSessionPlan | undefined
+  let latestPlanMsgIdx = -1
   let pendingToolCalls: Array<{ id: string; name: string; args?: Record<string, unknown> }> = []
+  let pendingPostToolReply: { text: string; model?: string; ts?: string } | null = null
+  const flushPendingPostToolReply = () => {
+    if (!pendingPostToolReply) return
+    const reply = pendingPostToolReply
+    pendingPostToolReply = null
+    if (reply.text.trim()) {
+      messages.push({
+        role: "assistant",
+        content: reply.text.trim(),
+        ...(reply.model ? { model: reply.model } : {}),
+        ...(reply.ts ? { createdAt: reply.ts } : {}),
+      })
+    }
+  }
   const invokeMetaByConvId = new Map<string, { role: string; model: string; prompt: string; timestamp: string }>()
   const subagentMessages: ImportedSubagentPeerMessage[] = []
 
@@ -1669,6 +1787,9 @@ function parseAntigravityFile(
           ...(ts ? { createdAt: ts } : {}),
         })
       }
+      if (pendingToolCalls.length === 0) {
+        flushPendingPostToolReply()
+      }
       continue
     }
 
@@ -1676,6 +1797,8 @@ function parseAntigravityFile(
     const isAsst =
       typeRaw === "PLANNER_RESPONSE" || roleRaw === "assistant" || roleRaw === "model"
     if (!isUser && !isAsst) continue
+
+    flushPendingPostToolReply()
 
     if (isValidModelName(rec.model)) model = rec.model.trim()
     const contentSource = rec.content ?? rec.text ?? rec.parts ?? rec.message
@@ -1716,6 +1839,7 @@ function parseAntigravityFile(
     const rawToolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : []
     const toolCalls: ImportedToolCallPayload[] = []
     pendingToolCalls = []
+    let askQuestionFallbackText = ""
     for (let i = 0; i < rawToolCalls.length; i++) {
       const tc = rawToolCalls[i]
       if (!tc || typeof tc !== "object") continue
@@ -1741,7 +1865,14 @@ function parseAntigravityFile(
           .filter((s) => s.title)
         if (steps.length > 0) {
           latestPlan = { title: title || "План шагов", steps, updatedAt: ts || new Date().toISOString() }
+          latestPlanMsgIdx = messages.length
         }
+      } else if (tcName === "ask_question" && Array.isArray(decodedArgs.questions) && !text) {
+        const qs = decodedArgs.questions
+          .filter((q): q is Record<string, unknown> => Boolean(q && typeof q === "object"))
+          .map((q) => String(q.question || "").trim())
+          .filter(Boolean)
+        if (qs.length > 0) askQuestionFallbackText = qs.join("\n")
       } else if (tcName === "send_message" && typeof decodedArgs.Message === "string" && typeof decodedArgs.Recipient === "string") {
         subagentMessages.push({
           id: `ag_pm_${stepIdx}_${i}`,
@@ -1768,17 +1899,46 @@ function parseAntigravityFile(
           }
         : undefined
 
-    if (!text && !thinking && toolCalls.length === 0) continue
-    messages.push({
-      role: "assistant",
-      content: text,
-      ...(thinking ? { thinking } : {}),
-      ...(toolCalls.length > 0 ? { toolCalls } : {}),
-      ...(isValidModelName(rec.model) ? { model: rec.model.trim() } : {}),
-      ...(usage ? { usage } : {}),
-      ...(ts ? { createdAt: ts } : {}),
-    })
+    const effectiveText = text || askQuestionFallbackText
+    if (!effectiveText && !thinking && toolCalls.length === 0) continue
+
+    // When Antigravity emits visible prose alongside UI/meta tool calls (e.g. `update_steps`, `ask_question`,
+    // `update_focus`), keep the tool step separate and emit the visible prose right AFTER the tool results
+    // so the reply text is never swallowed inside collapsed steps!
+    const hasUiMetaTool =
+      toolCalls.length > 0 &&
+      toolCalls.every((tc) =>
+        tc.name === "update_steps" ||
+        tc.name === "update_focus" ||
+        tc.name === "ask_question" ||
+        tc.name === "notify_user"
+      )
+    const recModel = isValidModelName(rec.model) ? rec.model.trim() : undefined
+
+    if (hasUiMetaTool && effectiveText) {
+      messages.push({
+        role: "assistant",
+        content: "",
+        ...(thinking ? { thinking } : {}),
+        toolCalls,
+        ...(recModel ? { model: recModel } : {}),
+        ...(usage ? { usage } : {}),
+        ...(ts ? { createdAt: ts } : {}),
+      })
+      pendingPostToolReply = { text: effectiveText, model: recModel, ts: ts || undefined }
+    } else {
+      messages.push({
+        role: "assistant",
+        content: effectiveText,
+        ...(thinking ? { thinking } : {}),
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(recModel ? { model: recModel } : {}),
+        ...(usage ? { usage } : {}),
+        ...(ts ? { createdAt: ts } : {}),
+      })
+    }
   }
+  flushPendingPostToolReply()
 
   if (messages.length === 0 || (!opts.parseAsSubagent && !hasExplicitUserInput)) return null
 
@@ -1786,8 +1946,10 @@ function parseAntigravityFile(
     const taskMd = safeReadText(join(convDirPath, "task.md"), 256 * 1024)
     if (taskMd) {
       latestPlan = parseMarkdownChecklistPlan(taskMd, title || "Задачи", lastTs || new Date().toISOString())
+      latestPlanMsgIdx = -1
     }
   }
+  latestPlan = finalizeImportedPlan(latestPlan, latestPlanMsgIdx, messages)
 
   if (fullMode && !opts.parseAsSubagent) {
     attachAntigravityUploadedImages(convDirPath, messages)
@@ -2207,22 +2369,53 @@ function parseCopilotChatFile(
     }
     if (typeof r.modelId === "string" && r.modelId) model = r.modelId.replace(/^copilot\//, "")
     const respArr = Array.isArray(r.response) ? (r.response as Array<Record<string, unknown>>) : []
-    const textChunks: string[] = []
-    const thinkChunks: string[] = []
-    const toolCalls: ImportedToolCallPayload[] = []
-    const toolResults: ImportedMessagePayload[] = []
+    let usage: Record<string, unknown> | undefined
+    const resObj = r.result && typeof r.result === "object" ? (r.result as Record<string, unknown>) : null
+    const metaUsage = resObj?.usage && typeof resObj.usage === "object" ? (resObj.usage as Record<string, unknown>) : null
+    if (metaUsage) {
+      const inTok = Number(metaUsage.promptTokens || metaUsage.inputTokens || 0)
+      const outTok = Number(metaUsage.completionTokens || metaUsage.outputTokens || 0)
+      if (inTok > 0 || outTok > 0) usage = { inputTokens: inTok, outputTokens: outTok, provider: "copilot" }
+    }
+
+    // Emit response parts chronologically so final text after tool calls becomes a clean text-only assistant reply
+    let curText: string[] = []
+    let curThink: string[] = []
+    let curToolCalls: ImportedToolCallPayload[] = []
+    let curToolResults: ImportedMessagePayload[] = []
+    const emittedForReq: ImportedMessagePayload[] = []
+
+    const flushCurBatch = () => {
+      const respText = curText.join("").trim()
+      const thinking = curThink.join("\n\n").trim()
+      if (!respText && !thinking && curToolCalls.length === 0) return
+      const msg: ImportedMessagePayload = {
+        role: "assistant",
+        content: respText,
+        ...(thinking ? { thinking } : {}),
+        ...(curToolCalls.length > 0 ? { toolCalls: curToolCalls } : {}),
+        ...(model ? { model } : {}),
+        ...(ts ? { createdAt: ts } : {}),
+      }
+      emittedForReq.push(msg)
+      for (const tr of curToolResults) emittedForReq.push(tr)
+      curText = []
+      curThink = []
+      curToolCalls = []
+      curToolResults = []
+    }
 
     for (const part of respArr) {
       if (!part || typeof part !== "object") continue
       const pKind = String(part.kind || "")
       if (pKind === "thinking") {
         const val = typeof part.value === "string" ? part.value : ""
-        if (val.trim()) thinkChunks.push(val.trim())
+        if (val.trim()) curThink.push(val.trim())
         continue
       }
       if (pKind === "toolInvocationSerialized" || pKind === "prepareToolInvocation") {
         const toolName = String(part.toolName || part.toolId || "tool")
-        const tcId = String(part.toolCallId || `cp_tc_${messages.length}_${toolCalls.length}`)
+        const tcId = String(part.toolCallId || `cp_tc_${messages.length}_${emittedForReq.length}_${curToolCalls.length}`)
         const invMsg =
           part.invocationMessage && typeof part.invocationMessage === "object"
             ? String((part.invocationMessage as Record<string, unknown>).value || "")
@@ -2237,7 +2430,7 @@ function parseCopilotChatFile(
           toolSpecificData && typeof toolSpecificData.commandLine === "object" && toolSpecificData.commandLine
             ? String((toolSpecificData.commandLine as Record<string, unknown>).original || "")
             : ""
-        toolCalls.push({
+        curToolCalls.push({
           id: tcId,
           name: toolName,
           arguments: JSON.stringify(cmdVal ? { command: cmdVal } : invMsg ? { description: invMsg } : {}),
@@ -2251,7 +2444,7 @@ function parseCopilotChatFile(
                 ? extractTextFromContent(rd.output).text
                 : ""
           if (outText) {
-            toolResults.push({
+            curToolResults.push({
               role: "tool",
               content: truncateToolOutput(outText, 48_000),
               toolCallId: tcId,
@@ -2262,33 +2455,29 @@ function parseCopilotChatFile(
         }
         continue
       }
-      if (typeof part.value === "string") textChunks.push(part.value)
-      else if (part.value && typeof part.value === "object" && typeof (part.value as { value?: unknown }).value === "string") {
-        textChunks.push(String((part.value as { value: string }).value))
+      const chunkStr =
+        typeof part.value === "string"
+          ? part.value
+          : part.value && typeof part.value === "object" && typeof (part.value as { value?: unknown }).value === "string"
+            ? String((part.value as { value: string }).value)
+            : ""
+      if (chunkStr) {
+        if (curToolCalls.length > 0 && chunkStr.trim()) {
+          flushCurBatch()
+        }
+        curText.push(chunkStr)
       }
     }
-    const respText = textChunks.join("").trim()
-    const thinking = thinkChunks.join("\n\n").trim()
-    let usage: Record<string, unknown> | undefined
-    const resObj = r.result && typeof r.result === "object" ? (r.result as Record<string, unknown>) : null
-    const metaUsage = resObj?.usage && typeof resObj.usage === "object" ? (resObj.usage as Record<string, unknown>) : null
-    if (metaUsage) {
-      const inTok = Number(metaUsage.promptTokens || metaUsage.inputTokens || 0)
-      const outTok = Number(metaUsage.completionTokens || metaUsage.outputTokens || 0)
-      if (inTok > 0 || outTok > 0) usage = { inputTokens: inTok, outputTokens: outTok, provider: "copilot" }
+    flushCurBatch()
+    if (usage) {
+      for (let ei = emittedForReq.length - 1; ei >= 0; ei--) {
+        if (emittedForReq[ei].role === "assistant") {
+          emittedForReq[ei].usage = usage
+          break
+        }
+      }
     }
-    if (respText || thinking || toolCalls.length > 0) {
-      messages.push({
-        role: "assistant",
-        content: respText,
-        ...(thinking ? { thinking } : {}),
-        ...(toolCalls.length > 0 ? { toolCalls } : {}),
-        ...(model ? { model } : {}),
-        ...(usage ? { usage } : {}),
-        ...(ts ? { createdAt: ts } : {}),
-      })
-      for (const tr of toolResults) messages.push(tr)
-    }
+    for (const em of emittedForReq) messages.push(em)
   }
   if (messages.length === 0) return null
   const st = statSync(filePath)
@@ -2614,14 +2803,16 @@ function parseCopilotEventsFile(
     } else if (rec.type === "tool.execution_start") {
       const tcId = String(d.toolCallId || `cp_ev_${messages.length}_${pendingToolCalls.length}`)
       const tcName = String(d.toolName || "tool")
-      const argsStr =
-        typeof d.arguments === "string"
-          ? d.arguments
-          : JSON.stringify(d.arguments && typeof d.arguments === "object" ? d.arguments : {})
-      const tc: ImportedToolCallPayload = { id: tcId, name: tcName, arguments: argsStr }
       toolNameByCallId.set(tcId, tcName)
-      activeToolCallsById.set(tcId, tc)
-      pendingToolCalls.push(tc)
+      if (!activeToolCallsById.has(tcId)) {
+        const argsStr =
+          typeof d.arguments === "string"
+            ? d.arguments
+            : JSON.stringify(d.arguments && typeof d.arguments === "object" ? d.arguments : {})
+        const tc: ImportedToolCallPayload = { id: tcId, name: tcName, arguments: argsStr }
+        activeToolCallsById.set(tcId, tc)
+        pendingToolCalls.push(tc)
+      }
     } else if (rec.type === "tool.execution_complete") {
       flushPendingToolCalls(ts)
       const tcId = String(d.toolCallId || "")
@@ -2643,11 +2834,34 @@ function parseCopilotEventsFile(
           ...(ts ? { createdAt: ts } : {}),
         })
       }
+      // Copilot Agent often puts its final answer in `task_complete` summary with an empty assistant text block
+      if (tcName === "task_complete" && outStr.trim()) {
+        let turnHasAsstText = false
+        for (let k = messages.length - 1; k >= 0; k--) {
+          if (messages[k].role === "user") break
+          if (messages[k].role === "assistant" && messages[k].content && messages[k].content.trim()) {
+            turnHasAsstText = true
+            break
+          }
+        }
+        if (!turnHasAsstText) {
+          messages.push({
+            role: "assistant",
+            content: outStr.trim(),
+            ...(model ? { model } : {}),
+            ...(ts ? { createdAt: ts } : {}),
+          })
+        }
+      }
     } else if (rec.type === "assistant.message") {
       if (isValidModelName(d.model)) model = d.model.trim()
       const content = typeof d.content === "string" ? d.content.trim() : ""
       const thinking = typeof d.reasoningText === "string" ? d.reasoningText.trim() : ""
       const rawReqs = Array.isArray(d.toolRequests) ? (d.toolRequests as Array<Record<string, unknown>>) : []
+      // Flush previously-started tool calls before a plain final text reply so text isn't glued onto tools
+      if (rawReqs.length === 0 && pendingToolCalls.length > 0) {
+        flushPendingToolCalls(ts)
+      }
       const reqCalls: ImportedToolCallPayload[] = [...pendingToolCalls]
       pendingToolCalls = []
       for (let i = 0; i < rawReqs.length; i++) {
@@ -2656,11 +2870,13 @@ function parseCopilotEventsFile(
         const tcName = String(tr.name || tr.toolName || "tool")
         toolNameByCallId.set(tcId, tcName)
         if (!activeToolCallsById.has(tcId)) {
-          reqCalls.push({
+          const tc: ImportedToolCallPayload = {
             id: tcId,
             name: tcName,
             arguments: typeof tr.arguments === "string" ? tr.arguments : JSON.stringify(tr.arguments ?? {}),
-          })
+          }
+          activeToolCallsById.set(tcId, tc)
+          reqCalls.push(tc)
         }
       }
       if (!content && !thinking && reqCalls.length === 0) continue
@@ -2717,6 +2933,7 @@ function parseCopilotEventsFile(
   }
   flushPendingToolCalls(lastTs)
   if (messages.length === 0) return null
+  plan = finalizeImportedPlan(plan, -1, messages)
   const st = statSync(filePath)
   const fallbackIso = st.mtime.toISOString()
   return {
@@ -3002,29 +3219,61 @@ function readOpenCodeStyleDbSession(
       const mid = String(row.id || "")
       const createdAt = toIsoTimestamp(row.time_created, fallbackIso)
       const parts = partsByMsg.get(mid) || []
-      const textChunks: string[] = []
-      const thinkChunks: string[] = []
-      const toolCalls: ImportedToolCallPayload[] = []
-      const toolResultMsgs: ImportedMessagePayload[] = []
       const attachments: ImportedChatAttachment[] = []
       let stepInTok = 0
       let stepCacheTok = 0
       let stepOutTok = 0
       let stepCostUsd = 0
 
+      // Emit parts in chronological order so reply `text` parts AFTER `tool` calls become a clean
+      // trailing text-only assistant message instead of being swallowed inside `toolCalls`!
+      const emittedForRow: ImportedMessagePayload[] = []
+      let curText: string[] = []
+      let curThink: string[] = []
+      let curToolCalls: ImportedToolCallPayload[] = []
+      let curToolResults: ImportedMessagePayload[] = []
+
+      const flushOpenCodeBatch = () => {
+        const content = curText.join("\n\n").trim()
+        const thinking = curThink.join("\n\n").trim()
+        if (!content && !thinking && curToolCalls.length === 0) return
+        if (roleRaw === "user" && !firstUserText && content && !isSystemPreambleText(content)) {
+          firstUserText = content
+        }
+        emittedForRow.push({
+          role: roleRaw,
+          content,
+          ...(thinking ? { thinking } : {}),
+          ...(curToolCalls.length > 0 ? { toolCalls: curToolCalls } : {}),
+          ...(roleRaw === "assistant" && mModel ? { model: mModel } : {}),
+          createdAt,
+        })
+        for (const tr of curToolResults) emittedForRow.push(tr)
+        curText = []
+        curThink = []
+        curToolCalls = []
+        curToolResults = []
+      }
+
       for (let i = 0; i < parts.length; i++) {
         const p = parts[i]
         const pType = String(p.type || "")
         if (pType === "text" && typeof p.text === "string" && p.text.trim()) {
-          textChunks.push(p.text.trim())
+          if (roleRaw === "assistant" && curToolCalls.length > 0) {
+            flushOpenCodeBatch()
+          }
+          curText.push(p.text.trim())
         } else if (pType === "reasoning" && typeof p.text === "string" && p.text.trim()) {
-          thinkChunks.push(p.text.trim())
+          if (roleRaw === "assistant" && curToolCalls.length > 0) {
+            flushOpenCodeBatch()
+          }
+          curThink.push(p.text.trim())
         } else if (pType === "tool") {
           const tcId = String(p.callID || p.id || `zc_tc_${mid}_${i}`)
           const tcName = String(p.tool || "tool")
           const state = p.state && typeof p.state === "object" ? (p.state as Record<string, unknown>) : null
           const inputObj = state?.input && typeof state.input === "object" ? state.input : {}
-          toolCalls.push({ id: tcId, name: tcName, arguments: JSON.stringify(inputObj) })
+          curToolCalls.push({ id: tcId, name: tcName, arguments: JSON.stringify(inputObj) })
           const rawOut =
             typeof state?.output === "string"
               ? state.output
@@ -3034,7 +3283,7 @@ function readOpenCodeStyleDbSession(
                   ? "OK"
                   : ""
           if (rawOut) {
-            toolResultMsgs.push({
+            curToolResults.push({
               role: "tool",
               content: truncateToolOutput(rawOut, 48_000),
               toolCallId: tcId,
@@ -3069,18 +3318,25 @@ function readOpenCodeStyleDbSession(
         }
       }
 
-      if (textChunks.length === 0 && typeof msgObj.content === "string" && msgObj.content.trim()) {
-        textChunks.push(msgObj.content.trim())
+      if (emittedForRow.length === 0 && curText.length === 0 && typeof msgObj.content === "string" && msgObj.content.trim()) {
+        curText.push(msgObj.content.trim())
       }
-      const content = textChunks.join("\n\n").trim()
-      const thinking = thinkChunks.join("\n\n").trim()
-      if (!content && !thinking && toolCalls.length === 0 && attachments.length === 0) continue
+      flushOpenCodeBatch()
 
-      if (roleRaw === "user" && !firstUserText && content && !isSystemPreambleText(content)) {
-        firstUserText = content
+      if (emittedForRow.length === 0 && attachments.length > 0) {
+        emittedForRow.push({
+          role: roleRaw,
+          content: "",
+          attachments,
+          ...(roleRaw === "assistant" && mModel ? { model: mModel } : {}),
+          createdAt,
+        })
+      } else if (emittedForRow.length > 0 && attachments.length > 0) {
+        emittedForRow[0].attachments = attachments
       }
 
-      let usage: Record<string, unknown> | undefined
+      if (emittedForRow.length === 0) continue
+
       if (roleRaw === "assistant") {
         const timeObj = msgObj.time && typeof msgObj.time === "object" ? (msgObj.time as Record<string, unknown>) : null
         const durMs =
@@ -3088,27 +3344,23 @@ function readOpenCodeStyleDbSession(
             ? Math.max(0, timeObj.completed - timeObj.created)
             : 0
         if (stepInTok > 0 || stepOutTok > 0 || durMs > 0) {
-          usage = {
+          const usage = {
             inputTokens: stepInTok,
             cachedTokens: Math.min(stepInTok, stepCacheTok),
             outputTokens: stepOutTok,
             ...(stepCostUsd > 0 ? { costUsd: stepCostUsd } : {}),
             ...(durMs > 0 ? { durationMs: durMs } : {}),
           }
+          for (let ei = emittedForRow.length - 1; ei >= 0; ei--) {
+            if (emittedForRow[ei].role === "assistant") {
+              emittedForRow[ei].usage = usage
+              break
+            }
+          }
         }
       }
 
-      messages.push({
-        role: roleRaw,
-        content,
-        ...(thinking ? { thinking } : {}),
-        ...(toolCalls.length > 0 ? { toolCalls } : {}),
-        ...(attachments.length > 0 ? { attachments } : {}),
-        ...(roleRaw === "assistant" && mModel ? { model: mModel } : {}),
-        ...(usage ? { usage } : {}),
-        createdAt,
-      })
-      for (const tr of toolResultMsgs) messages.push(tr)
+      for (const em of emittedForRow) messages.push(em)
     }
 
     if (messages.length === 0) return null
@@ -3128,11 +3380,15 @@ function readOpenCodeStyleDbSession(
           }))
           .filter((s) => s.title)
         if (steps.length > 0) {
-          plan = {
-            title: "Список задач",
-            steps,
-            updatedAt: toIsoTimestamp(todoRows[todoRows.length - 1]?.time_updated, fallbackIso),
-          }
+          plan = finalizeImportedPlan(
+            {
+              title: "Список задач",
+              steps,
+              updatedAt: toIsoTimestamp(todoRows[todoRows.length - 1]?.time_updated, fallbackIso),
+            },
+            -1,
+            messages
+          )
         }
       }
     } catch {
@@ -3367,10 +3623,29 @@ function readOpenCodeJsonSession(
       const mid = String(msgObj.id || "")
       const createdAt = toIsoTimestamp((msgObj.time as Record<string, unknown>)?.created, fallbackIso)
       const partDir = join(storageRoot, "part", mid)
-      const textChunks: string[] = []
-      const thinkChunks: string[] = []
-      const toolCalls: ImportedToolCallPayload[] = []
-      const toolResults: ImportedMessagePayload[] = []
+      let curText: string[] = []
+      let curThink: string[] = []
+      let curToolCalls: ImportedToolCallPayload[] = []
+      let curToolResults: ImportedMessagePayload[] = []
+      const flushJsonPartBatch = () => {
+        const content = curText.join("\n\n").trim()
+        const thinking = curThink.join("\n\n").trim()
+        if (!content && !thinking && curToolCalls.length === 0) return
+        if (role === "user" && !firstUserText && content) firstUserText = content
+        messages.push({
+          role,
+          content,
+          ...(thinking ? { thinking } : {}),
+          ...(curToolCalls.length > 0 ? { toolCalls: curToolCalls } : {}),
+          ...(role === "assistant" && mModel ? { model: mModel } : {}),
+          createdAt,
+        })
+        for (const tr of curToolResults) messages.push(tr)
+        curText = []
+        curThink = []
+        curToolCalls = []
+        curToolResults = []
+      }
       if (mid && existsSync(partDir)) {
         const pFiles = readdirSync(partDir).filter((f) => f.endsWith(".json")).sort()
         for (const pf of pFiles) {
@@ -3378,16 +3653,20 @@ function readOpenCodeJsonSession(
           if (!pRaw) continue
           try {
             const p = JSON.parse(pRaw) as Record<string, unknown>
-            if (p.type === "text" && typeof p.text === "string" && p.text.trim()) textChunks.push(p.text.trim())
-            else if (p.type === "reasoning" && typeof p.text === "string" && p.text.trim()) thinkChunks.push(p.text.trim())
-            else if (p.type === "tool" && opts.full !== false) {
-              const tcId = String(p.callID || p.id || `oc_tc_${mid}_${toolCalls.length}`)
+            if (p.type === "text" && typeof p.text === "string" && p.text.trim()) {
+              if (role === "assistant" && curToolCalls.length > 0) flushJsonPartBatch()
+              curText.push(p.text.trim())
+            } else if (p.type === "reasoning" && typeof p.text === "string" && p.text.trim()) {
+              if (role === "assistant" && curToolCalls.length > 0) flushJsonPartBatch()
+              curThink.push(p.text.trim())
+            } else if (p.type === "tool" && opts.full !== false) {
+              const tcId = String(p.callID || p.id || `oc_tc_${mid}_${curToolCalls.length}`)
               const tcName = String(p.tool || "tool")
               const state = p.state && typeof p.state === "object" ? (p.state as Record<string, unknown>) : null
-              toolCalls.push({ id: tcId, name: tcName, arguments: JSON.stringify(state?.input ?? {}) })
+              curToolCalls.push({ id: tcId, name: tcName, arguments: JSON.stringify(state?.input ?? {}) })
               const outStr = typeof state?.output === "string" ? state.output : typeof state?.error === "string" ? `[error] ${state.error}` : ""
               if (outStr) {
-                toolResults.push({ role: "tool", content: truncateToolOutput(outStr, 48_000), toolCallId: tcId, toolName: tcName, createdAt })
+                curToolResults.push({ role: "tool", content: truncateToolOutput(outStr, 48_000), toolCallId: tcId, toolName: tcName, createdAt })
               }
             }
           } catch {
@@ -3395,19 +3674,7 @@ function readOpenCodeJsonSession(
           }
         }
       }
-      const content = textChunks.join("\n\n").trim()
-      const thinking = thinkChunks.join("\n\n").trim()
-      if (!content && !thinking && toolCalls.length === 0) continue
-      if (role === "user" && !firstUserText && content) firstUserText = content
-      messages.push({
-        role,
-        content,
-        ...(thinking ? { thinking } : {}),
-        ...(toolCalls.length > 0 ? { toolCalls } : {}),
-        ...(role === "assistant" && mModel ? { model: mModel } : {}),
-        createdAt,
-      })
-      for (const tr of toolResults) messages.push(tr)
+      flushJsonPartBatch()
     }
   }
   if (messages.length === 0) return null
@@ -3583,15 +3850,22 @@ export function scanAllInstalledAiApps(): {
     // without a real user project are never grouped into bogus projects; preserve sourceWorkspaceDir
     // so any files inside those folders get copied into Lessgravity AppData on import.
     const normalized = sessions.map((s) => {
+      const splitModel = s.model ? splitImportedModelEffort(s.model) : null
+      const modelLabel = splitModel
+        ? splitModel.reasoningEffort
+          ? `${splitModel.model} (${splitModel.reasoningEffort})`
+          : splitModel.model
+        : s.model
       if (s.projectRootPath && isEphemeralOrAppWorkspacePath(s.projectRootPath)) {
         return {
           ...s,
+          model: modelLabel,
           sourceWorkspaceDir: s.projectRootPath,
           projectName: "",
           projectRootPath: "",
         }
       }
-      return s
+      return { ...s, model: modelLabel }
     })
     normalized.sort((a, b) => {
       const tsCmp = b.updatedAt.localeCompare(a.updatedAt)
@@ -3745,6 +4019,24 @@ export function readExternalSessionsForImport(
         ? migrateEphemeralWorkspaceFiles(legacyWorkspaceDir, userDataDir, t.externalKey)
         : {}
 
+    const normSessModel = splitImportedModelEffort(parsed.model, parsed.reasoningEffort)
+    const normalizedMessages = parsed.messages.map((m) => {
+      if (!m.model) return m
+      const nm = splitImportedModelEffort(m.model)
+      return {
+        ...m,
+        model: nm.model,
+        ...(nm.reasoningEffort
+          ? {
+              usage: {
+                ...(m.usage || {}),
+                ...(m.usage && "reasoningEffort" in m.usage ? {} : { reasoningEffort: nm.reasoningEffort }),
+              },
+            }
+          : {}),
+      }
+    })
+
     out.push(
       sanitizeJsonStringsDeep({
         externalKey: t.externalKey,
@@ -3755,20 +4047,20 @@ export function readExternalSessionsForImport(
         ...(migrated.migratedAppDataDir ? { migratedAppDataDir: migrated.migratedAppDataDir } : {}),
         ...(migrated.importedFiles ? { importedFiles: migrated.importedFiles } : {}),
         ...(parsed.importedTempFiles ? { importedTempFiles: parsed.importedTempFiles } : {}),
-        model: parsed.model || undefined,
+        model: normSessModel.model || undefined,
         ...(parsed.runtime ? { runtime: parsed.runtime } : {}),
         ...(parsed.harnessSessionId ? { harnessSessionId: parsed.harnessSessionId } : {}),
         ...(parsed.systemPrompt ? { systemPrompt: parsed.systemPrompt } : {}),
         ...(parsed.gitRepoUrl ? { gitRepoUrl: parsed.gitRepoUrl } : {}),
         ...(parsed.gitBranch ? { gitBranch: parsed.gitBranch } : {}),
-        ...(parsed.reasoningEffort ? { reasoningEffort: parsed.reasoningEffort } : {}),
+        ...(normSessModel.reasoningEffort ? { reasoningEffort: normSessModel.reasoningEffort } : {}),
         ...(parsed.permissionMode ? { permissionMode: parsed.permissionMode } : {}),
-        ...(parsed.plan ? { plan: parsed.plan } : {}),
+        plan: parsed.plan ?? null,
         ...(parsed.subagents ? { subagents: parsed.subagents } : {}),
         ...(parsed.subagentMessages ? { subagentMessages: parsed.subagentMessages } : {}),
         createdAt: parsed.createdAt,
         updatedAt: parsed.updatedAt,
-        messages: parsed.messages,
+        messages: normalizedMessages,
       })
     )
   }

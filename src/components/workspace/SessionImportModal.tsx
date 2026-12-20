@@ -568,39 +568,43 @@ export function SessionImportPanel({
       />
 
       {/* Header */}
-      <div className="px-5 py-3.5 border-b border-white/[0.08] bg-[#06070b] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center text-zinc-200 shrink-0">
-            <Download className="w-4 h-4" />
+      <div
+        className={`px-5 ${
+          embedded ? "py-2.5" : "py-3"
+        } border-b border-white/[0.08] bg-[#06070b] flex items-center justify-between gap-3 shrink-0`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="w-7 h-7 rounded-xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center text-zinc-200 shrink-0">
+            <Download className="w-3.5 h-3.5" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-white truncate">
+            <h2 className="text-xs font-semibold text-white truncate">
               Импорт сессий и проектов
             </h2>
             <p className="text-[11px] text-zinc-500 truncate">
-              Полный перенос истории, шагов, субагентов, планов, статистики и файлов
+              История, шаги, субагенты, планы, статистика и файлы
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={importing}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             title="Импортировать файл формата .lg-session.json"
           >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Файл (.lg-session.json)</span>
+            <Upload className="w-3.5 h-3.5 shrink-0" />
+            <span>Из файла</span>
           </button>
           {isElectron && (
             <button
               type="button"
               onClick={scanPc}
               disabled={scanning || importing}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${scanning ? "animate-spin" : ""}`} />
               <span>Сканировать</span>
             </button>
           )}
@@ -608,7 +612,7 @@ export function SessionImportPanel({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>

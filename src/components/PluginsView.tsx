@@ -2482,9 +2482,9 @@ export function PluginsView({
                       <div className="grid grid-cols-3 gap-2">
                         {(
                           [
-                            { id: "auto", label: "Авто (ПК → Engine)", hint: "ПК если онлайн, иначе Engine" },
-                            { id: "pc", label: "Только на ПК", hint: "Запуск через PC Bridge" },
-                            { id: "engine", label: "Только на Engine", hint: "Песочница на сервере" },
+                            { id: "auto", label: "Авто (Engine → ПК)", hint: "Песочница Engine (+ PC Bridge), иначе ПК" },
+                            { id: "pc", label: "Только на ПК", hint: "Запуск напрямую через PC Bridge" },
+                            { id: "engine", label: "Только на Engine", hint: "Песочница на сервере (+ PC Bridge MCP)" },
                           ] as const
                         ).map((opt) => {
                           const active = harnessSettingsModal.defaultTarget === opt.id

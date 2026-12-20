@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react"
 import {
   Bot,
   Braces,
-  ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,

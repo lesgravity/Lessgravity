@@ -771,8 +771,14 @@ export function PromptComposer({
                                 if (h.id !== "vanilla") {
                                   if (!h.installed && h.pcAvailable) {
                                     targetOverride = "pc"
-                                  } else if (h.installed && !h.pcAvailable && selectedHarnessTarget === "pc") {
+                                  } else if (h.installed && !h.pcAvailable) {
                                     targetOverride = "sandbox"
+                                  } else if (h.installed && h.pcAvailable) {
+                                    if (h.settings?.defaultTarget === "pc" && effectivePcOnline) {
+                                      targetOverride = "pc"
+                                    } else if (h.settings?.defaultTarget === "engine") {
+                                      targetOverride = "sandbox"
+                                    }
                                   }
                                 }
                                 onSelectHarness(h.id, targetOverride)
@@ -851,6 +857,13 @@ export function PromptComposer({
                                     onSelectHarness(selectedHarness, "sandbox")
                                     onOpenPickerChange(null)
                                   }}
+                                  title={
+                                    activeHarnessObj.installed
+                                      ? effectivePcOnline && canUsePcBridge
+                                        ? "Запуск в песочнице Engine (доступ к ПК работает через PC Bridge MCP — установка на ПК не нужна)"
+                                        : "Запуск в изолированной песочнице Engine"
+                                      : "Сначала установите харнесс на сервере Engine"
+                                  }
                                   className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                     selectedHarnessTarget === "sandbox"
                                       ? "bg-emerald-500/20 text-emerald-200 border border-emerald-500/40"
@@ -863,12 +876,18 @@ export function PromptComposer({
                                 {canUsePcBridge && (
                                   <button
                                     type="button"
-                                    disabled={!effectivePcOnline}
+                                    disabled={!effectivePcOnline || !activeHarnessObj.pcAvailable}
                                     onClick={() => {
                                       onSelectHarness(selectedHarness, "pc")
                                       onOpenPickerChange(null)
                                     }}
-                                    title={effectivePcOnline ? "Запустить напрямую на вашем ПК через PC Bridge" : "Подключите PC Bridge (Desktop)"}
+                                    title={
+                                      !effectivePcOnline
+                                        ? "Подключите PC Bridge (Desktop)"
+                                        : !activeHarnessObj.pcAvailable
+                                          ? `${activeHarnessObj.shortName} не установлен на ПК — выберите «Песочница», доступ к ПК будет через PC Bridge MCP`
+                                          : "Запустить напрямую на вашем ПК через PC Bridge"
+                                    }
                                     className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                       selectedHarnessTarget === "pc"
                                         ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
@@ -880,6 +899,11 @@ export function PromptComposer({
                                   </button>
                                 )}
                               </div>
+                              {selectedHarnessTarget === "sandbox" && effectivePcOnline && canUsePcBridge && (
+                                <div className="text-[10px] text-zinc-500 mt-1 px-1 leading-snug">
+                                  Доступ к файлам и командам ПК активен через PC Bridge MCP
+                                </div>
+                              )}
                             </div>
                           )}
 

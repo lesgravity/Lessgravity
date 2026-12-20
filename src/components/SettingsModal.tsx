@@ -24,7 +24,6 @@ import {
   Search,
   Server,
   Settings,
-  Shield,
   Sliders,
   Sparkles,
   Square,

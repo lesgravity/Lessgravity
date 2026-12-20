@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   AlertTriangle,
@@ -33,21 +33,40 @@ import {
   toast,
   type NotificationHistoryItem,
 } from "./toast"
-import { AccountsView } from "./components/AccountsView"
-import { AdminView } from "./components/AdminView"
 import { CommandPalette, ShortcutsModal, type CommandPaletteItem } from "./components/CommandPalette"
 import { ConnectScreen } from "./components/ConnectScreen"
-import { DashboardView } from "./components/DashboardView"
 import { ErrorBoundary } from "./components/ErrorBoundary"
-import { GatewayView } from "./components/GatewayView"
 import { LessgravityLogo } from "./components/Logo"
-import { MonitorView } from "./components/MonitorView"
 import { NotificationCenter } from "./components/NotificationCenter"
-import { PluginsView } from "./components/PluginsView"
-import { ProxiesView } from "./components/ProxiesView"
 import { ResizeHandle, useResizableWidth } from "./components/ResizeHandle"
-import { SettingsModal, type SettingsSectionId } from "./components/SettingsModal"
+import type { SettingsSectionId } from "./components/SettingsModal"
 import { WorkspaceView } from "./components/WorkspaceView"
+
+// Lazy-load secondary views & Settings modal so initial startup bundle stays lean and fast
+const AccountsView = lazy(() =>
+  import("./components/AccountsView").then((m) => ({ default: m.AccountsView }))
+)
+const AdminView = lazy(() =>
+  import("./components/AdminView").then((m) => ({ default: m.AdminView }))
+)
+const DashboardView = lazy(() =>
+  import("./components/DashboardView").then((m) => ({ default: m.DashboardView }))
+)
+const GatewayView = lazy(() =>
+  import("./components/GatewayView").then((m) => ({ default: m.GatewayView }))
+)
+const MonitorView = lazy(() =>
+  import("./components/MonitorView").then((m) => ({ default: m.MonitorView }))
+)
+const PluginsView = lazy(() =>
+  import("./components/PluginsView").then((m) => ({ default: m.PluginsView }))
+)
+const ProxiesView = lazy(() =>
+  import("./components/ProxiesView").then((m) => ({ default: m.ProxiesView }))
+)
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+)
 import type {
   AuthMeResponse,
   ClientUpdateProgress,
@@ -2002,6 +2021,7 @@ export function App() {
             </ErrorBoundary>
           </div>
         )}
+        <Suspense fallback={<div className="h-full w-full flex items-center justify-center text-xs text-zinc-500">Загрузка...</div>}>
         {mountedTabs.dashboard && (
           <div className={tab === "dashboard" ? "h-full w-full lg-view-enter" : "hidden"}>
             <ErrorBoundary sectionName="Обзор квот">
@@ -2080,6 +2100,7 @@ export function App() {
             </ErrorBoundary>
           </div>
         )}
+        </Suspense>
         </div>
       </main>
 
@@ -2099,30 +2120,34 @@ export function App() {
         sectionName="Настройки"
         onReset={() => setSettingsState((prev) => ({ ...prev, open: false }))}
       >
-        <SettingsModal
-          open={settingsState.open}
-          initialSection={settingsState.section}
-          client={client}
-          auth={auth}
-          isAdmin={isAdmin}
-          isLocalDocker={isLocalDockerServer}
-          pcBridgeState={pcBridgeState}
-          updateStatus={updateStatus}
-          runtimeClientVersion={runtimeClientVersion}
-          clientUpdateProgress={clientUpdateProgress}
-          dockerUpdateProgress={dockerUpdateProgress}
-          serverSelfUpdateProgress={serverSelfUpdateProgress}
-          onTriggerServerSelfUpdate={triggerServerSelfUpdate}
-          onTogglePcBridge={handleTogglePcBridge}
-          onOpenSessionImport={() => {
-            setSettingsState({ open: true, section: "import" })
-          }}
-          onSessionsImported={() => {
-            dispatchWorkspaceAction("refresh_sessions")
-          }}
-          onRefreshUpdateStatus={refreshUpdateStatus}
-          onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
-        />
+        {settingsState.open && (
+          <Suspense fallback={null}>
+            <SettingsModal
+              open={settingsState.open}
+              initialSection={settingsState.section}
+              client={client}
+              auth={auth}
+              isAdmin={isAdmin}
+              isLocalDocker={isLocalDockerServer}
+              pcBridgeState={pcBridgeState}
+              updateStatus={updateStatus}
+              runtimeClientVersion={runtimeClientVersion}
+              clientUpdateProgress={clientUpdateProgress}
+              dockerUpdateProgress={dockerUpdateProgress}
+              serverSelfUpdateProgress={serverSelfUpdateProgress}
+              onTriggerServerSelfUpdate={triggerServerSelfUpdate}
+              onTogglePcBridge={handleTogglePcBridge}
+              onOpenSessionImport={() => {
+                setSettingsState({ open: true, section: "import" })
+              }}
+              onSessionsImported={() => {
+                dispatchWorkspaceAction("refresh_sessions")
+              }}
+              onRefreshUpdateStatus={refreshUpdateStatus}
+              onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
+            />
+          </Suspense>
+        )}
       </ErrorBoundary>
       {bootOverlayMounted && (
         <BootSplash

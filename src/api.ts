@@ -261,10 +261,6 @@ export function saveDisplayCurrency(currency: DisplayCurrency): void {
   emitCurrencyChange()
 }
 
-export function getGlobalFxRates(): Record<string, number> {
-  return currentFxRates
-}
-
 export function updateGlobalFxRates(rates?: Record<string, number> | null): void {
   if (!rates || typeof rates !== "object") return
   const merged: Record<string, number> = { ...currentFxRates }
