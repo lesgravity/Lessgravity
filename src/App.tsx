@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react"
 import { EngineApiClient, updateGlobalFxRates } from "./api"
+import { BootSplash } from "./components/BootSplash"
 import { applyAppLanguage, useI18n, type AppLanguageSetting } from "./i18n"
 import {
   subscribeNotificationHistory,
@@ -87,46 +88,6 @@ import {
 const PROFILES_STORAGE_KEY = "lessgravity:profiles:v1"
 const LAST_PROFILE_ID_KEY = "lg:lastProfileId"
 const MANUAL_DISCONNECT_KEY = "lg:manualDisconnect"
-
-interface BootSplashProps {
-  title: string
-  subtitle: string
-  fading?: boolean
-  overlay?: boolean
-  onCancelAutoConnect?: () => void
-}
-
-function BootSplash({ title, subtitle, fading = false, overlay = false, onCancelAutoConnect }: BootSplashProps) {
-  return (
-    <div
-      className={`${
-        overlay
-          ? "fixed inset-0 z-[100] transition-opacity duration-200 ease-out"
-          : "h-screen w-screen"
-      } ${fading ? "opacity-0 pointer-events-none" : "opacity-100"} bg-[#09090d] text-zinc-100 flex flex-col items-center justify-center gap-4 select-none`}
-    >
-      <div className="p-2.5 rounded-[18px] bg-[radial-gradient(circle_at_50%_0%,rgba(255,255,255,0.06),transparent_70%)] shadow-[0_14px_40px_rgba(0,0,0,0.65)]">
-        <LessgravityLogo size={44} />
-      </div>
-      <div className="text-center space-y-1">
-        <div className="text-sm font-semibold tracking-tight text-white">{title}</div>
-        <div className="text-xs text-zinc-500">{subtitle}</div>
-      </div>
-      <div className="lg-boot-track">
-        <div className="lg-boot-bar" />
-      </div>
-      {onCancelAutoConnect && (
-        <button
-          type="button"
-          onClick={onCancelAutoConnect}
-          className="mt-1 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer"
-        >
-          Выбрать другой сервер
-        </button>
-      )}
-    </div>
-  )
-}
 
 export function App() {
   const { t, lang } = useI18n()
@@ -2021,7 +1982,15 @@ export function App() {
             </ErrorBoundary>
           </div>
         )}
-        <Suspense fallback={<div className="h-full w-full flex items-center justify-center text-xs text-zinc-500">Загрузка...</div>}>
+        <Suspense
+          fallback={
+            <BootSplash
+              variant="panel"
+              title="Lessgravity"
+              subtitle="Загрузка раздела..."
+            />
+          }
+        >
         {mountedTabs.dashboard && (
           <div className={tab === "dashboard" ? "h-full w-full lg-view-enter" : "hidden"}>
             <ErrorBoundary sectionName="Обзор квот">
@@ -2121,7 +2090,17 @@ export function App() {
         onReset={() => setSettingsState((prev) => ({ ...prev, open: false }))}
       >
         {settingsState.open && (
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center">
+                <BootSplash
+                  variant="panel"
+                  title="Настройки"
+                  subtitle="Загрузка параметров..."
+                />
+              </div>
+            }
+          >
             <SettingsModal
               open={settingsState.open}
               initialSection={settingsState.section}

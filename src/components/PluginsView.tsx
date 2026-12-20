@@ -54,6 +54,7 @@ import type {
   UserQuotas,
 } from "../types"
 import { openExternalUrl } from "../utils/format"
+import { BootSplash } from "./BootSplash"
 
 interface PluginsViewProps {
   client: EngineApiClient
@@ -1041,6 +1042,17 @@ export function PluginsView({
     )
   }
 
+  if (loading && plugins.length === 0 && harnesses.length === 0) {
+    return (
+      <BootSplash
+        variant="panel"
+        title="Плагины и харнессы"
+        subtitle="Загрузка плагинов и оболочек..."
+        className="h-full"
+      />
+    )
+  }
+
   return (
     <div className="h-full overflow-y-auto px-6 py-5 space-y-5">
       {/* Page Header */}
@@ -1091,10 +1103,11 @@ export function PluginsView({
       </div>
 
       {loading ? (
-        <div className="flex items-center justify-center py-20 text-zinc-400 gap-2 text-sm">
-          <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
-          <span>Загрузка плагинов и харнессов...</span>
-        </div>
+        <BootSplash
+          variant="panel"
+          title="Плагины и харнессы"
+          subtitle="Загрузка плагинов и оболочек..."
+        />
       ) : (
         <div className="space-y-5">
           {/* =================================================================
@@ -2227,10 +2240,11 @@ export function PluginsView({
             {/* Modal Body */}
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
               {inspectModal.loading ? (
-                <div className="py-12 flex items-center justify-center gap-2 text-zinc-400">
-                  <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
-                  <span>Загрузка параметров плагина...</span>
-                </div>
+                <BootSplash
+                  variant="compact"
+                  title="Параметры плагина"
+                  subtitle="Загрузка конфигурации..."
+                />
               ) : (
                 <>
                   {inspectModal.plugin.description && (
@@ -2468,10 +2482,11 @@ export function PluginsView({
 
               <div className="p-5 overflow-y-auto space-y-4 text-xs">
                 {harnessSettingsModal.loading ? (
-                  <div className="py-10 flex items-center justify-center gap-2 text-zinc-400">
-                    <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
-                    <span>Загрузка настроек харнесса...</span>
-                  </div>
+                  <BootSplash
+                    variant="compact"
+                    title="Настройки оболочки"
+                    subtitle="Загрузка параметров харнесса..."
+                  />
                 ) : (
                   <>
                     {/* Execution target selector */}

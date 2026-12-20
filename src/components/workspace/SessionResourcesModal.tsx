@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 import { formatMoney, formatUsd, useDisplayCurrency, type EngineApiClient } from "../../api"
 import { formatTokenCount, type SessionContextStatus } from "./workspace-utils"
+import { BootSplash } from "../BootSplash"
 
 export interface SessionUsageStats {
   sessionId: string
@@ -265,10 +266,11 @@ export function SessionResourcesModal({
           )}
 
           {!usage && loading && (
-            <div className="flex items-center gap-2 text-xs text-zinc-400 py-6 justify-center">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Считаю потраченные ресурсы…
-            </div>
+            <BootSplash
+              variant="compact"
+              title="Ресурсы сессии"
+              subtitle="Подсчёт токенов и стоимости..."
+            />
           )}
 
           {/* Token / cost hero */}

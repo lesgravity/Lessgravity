@@ -57,6 +57,7 @@ import {
 import { SessionImportModal } from "./workspace/SessionImportModal"
 import { SessionsSidebar } from "./workspace/SessionsSidebar"
 import { SessionResourcesModal } from "./workspace/SessionResourcesModal"
+import { BootSplash } from "./BootSplash"
 import type { SubagentLiveBuffer } from "./workspace/SubagentsPanel"
 import {
   EFFORT_META,
@@ -2363,7 +2364,7 @@ export function WorkspaceView({
                 )}
               </div>
             ) : initialLoading ? (
-              <div className="h-3.5 w-36 rounded-md lg-skeleton" />
+              <span className="text-xs text-zinc-500">Загрузка...</span>
             ) : (
               <span className="text-xs text-zinc-500">Новая сессия</span>
             )}
@@ -2552,25 +2553,12 @@ export function WorkspaceView({
             }`}
           >
           {initialLoading || (sessionLoading && messages.length === 0) ? (
-            <div className="space-y-5 pt-4 pb-6 lg-view-reveal">
-              <div className="flex justify-end">
-                <div className="w-56 sm:w-72 rounded-2xl rounded-br-sm border border-white/[0.06] bg-[#14151c] p-3.5 space-y-2">
-                  <div className="h-3 w-4/5 rounded lg-skeleton ml-auto" />
-                  <div className="h-3 w-1/2 rounded lg-skeleton ml-auto" />
-                </div>
-              </div>
-              <div className="max-w-2xl rounded-2xl rounded-bl-sm border border-white/[0.06] bg-[#0e0f15] p-4 space-y-2.5">
-                <div className="h-3 w-3/4 rounded lg-skeleton" />
-                <div className="h-3 w-full rounded lg-skeleton" />
-                <div className="h-3 w-5/6 rounded lg-skeleton" />
-                <div className="h-2.5 w-32 rounded lg-skeleton pt-1" />
-              </div>
-              <div className="max-w-xl rounded-2xl rounded-bl-sm border border-white/[0.05] bg-[#0e0f15]/80 p-4 space-y-2">
-                <div className="h-3 w-2/3 rounded lg-skeleton" />
-                <div className="h-3 w-11/12 rounded lg-skeleton" />
-              </div>
-              <div className="text-center text-[11px] text-zinc-500 pt-1">Загрузка диалога...</div>
-            </div>
+            <BootSplash
+              variant="panel"
+              title="Lessgravity"
+              subtitle="Загрузка диалога..."
+              className="h-full"
+            />
           ) : timelineEntries.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4 lg-fade-up">
               <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-600/25 to-cyan-500/20 border border-violet-500/30 flex items-center justify-center shadow-lg shadow-violet-950/30">

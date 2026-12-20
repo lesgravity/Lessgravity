@@ -22,6 +22,7 @@ import { toast } from "../toast"
 import type { DockerStatus, ServerSettings, UserQuotas } from "../types"
 import { DashboardView } from "./DashboardView"
 import { PanelCard } from "./Logo"
+import { BootSplash } from "./BootSplash"
 
 interface UserRecord {
   id: string
@@ -61,6 +62,7 @@ export function AdminView({
   onNavigate?: (tab: "accounts" | "proxies" | "workspace" | "gateway") => void
 }) {
   const [subTab, setSubTab] = useState<"settings" | "users" | "security">("settings")
+  const [loading, setLoading] = useState(true)
   const [settings, setSettings] = useState<ServerSettings | null>(null)
   const [dohText, setDohText] = useState("")
   const [users, setUsers] = useState<UserRecord[]>([])
@@ -83,18 +85,22 @@ export function AdminView({
   const [dockerLogs, setDockerLogs] = useState("")
 
   async function loadAll() {
-    const [setRes, usrRes, audRes] = await Promise.all([
-      client.get<{ settings: ServerSettings }>("/api/settings"),
-      client.get<{ users: UserRecord[] }>("/api/users"),
-      client.get<{ logs: AuditLogRow[] }>("/api/logs/audit"),
-    ])
-    setSettings(setRes.settings)
-    setDohText((setRes.settings.dohServers || []).join("\n"))
-    setUsers(usrRes.users || [])
-    setAuditLogs(audRes.logs || [])
+    try {
+      const [setRes, usrRes, audRes] = await Promise.all([
+        client.get<{ settings: ServerSettings }>("/api/settings"),
+        client.get<{ users: UserRecord[] }>("/api/users"),
+        client.get<{ logs: AuditLogRow[] }>("/api/logs/audit"),
+      ])
+      setSettings(setRes.settings)
+      setDohText((setRes.settings.dohServers || []).join("\n"))
+      setUsers(usrRes.users || [])
+      setAuditLogs(audRes.logs || [])
 
-    if (window.lessgravityDesktop) {
-      window.lessgravityDesktop.dockerStatus().then(setDockerStatus).catch(() => {})
+      if (window.lessgravityDesktop) {
+        window.lessgravityDesktop.dockerStatus().then(setDockerStatus).catch(() => {})
+      }
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -230,6 +236,17 @@ export function AdminView({
     }
   }
 
+  if (loading && !settings) {
+    return (
+      <BootSplash
+        variant="panel"
+        title="Админка сервера"
+        subtitle="Загрузка конфигурации и пользователей..."
+        className="h-full"
+      />
+    )
+  }
+
   return (
     <div className="h-full overflow-y-auto p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -292,6 +309,13 @@ export function AdminView({
       )}
 
       {/* SUBTAB 1: Full Server Settings */}
+      {loading && !settings && (
+        <BootSplash
+          variant="panel"
+          title="Админка сервера"
+          subtitle="Загрузка конфигурации и пользователей..."
+        />
+      )}
       {subTab === "settings" && settings && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

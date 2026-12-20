@@ -25,6 +25,7 @@ import {
   Zap,
 } from "lucide-react"
 import { formatLatencyMs as formatLatency } from "../utils/format"
+import { BootSplash } from "./BootSplash"
 import {
   formatAmountInDisplayCurrency,
   formatConvertedUsd,
@@ -364,47 +365,12 @@ export function DashboardView({
 
   if (loading && !overview) {
     return (
-      <div className={targetUser ? "space-y-5 lg-view-reveal" : "h-full overflow-y-auto p-5 sm:p-6 space-y-5 lg-view-reveal"}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl lg-skeleton shrink-0" />
-            <div className="space-y-1.5">
-              <div className="h-4 w-52 rounded lg-skeleton" />
-              <div className="h-3 w-36 rounded lg-skeleton" />
-            </div>
-          </div>
-          <div className="h-8 w-44 rounded-xl lg-skeleton" />
-        </div>
-
-        <div className="h-40 rounded-2xl border border-white/[0.06] bg-[#10111a] p-5 space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <div className="space-y-2">
-              <div className="h-3 w-28 rounded lg-skeleton" />
-              <div className="h-7 w-40 rounded lg-skeleton" />
-            </div>
-            <div className="space-y-2">
-              <div className="h-3 w-24 rounded lg-skeleton" />
-              <div className="h-7 w-32 rounded lg-skeleton" />
-            </div>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {[0, 1, 2, 3].map((idx) => (
-              <div key={`sk_dash_kpi_${idx}`} className="h-12 rounded-xl lg-skeleton" />
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="lg:col-span-2 h-56 rounded-2xl border border-white/[0.06] bg-[#10111a] p-5 space-y-3">
-            <div className="h-4 w-44 rounded lg-skeleton" />
-            <div className="h-40 w-full rounded-xl lg-skeleton" />
-          </div>
-          <div className="h-56 rounded-2xl border border-white/[0.06] bg-[#10111a] p-5 space-y-3">
-            <div className="h-4 w-36 rounded lg-skeleton" />
-            <div className="h-40 w-full rounded-xl lg-skeleton" />
-          </div>
-        </div>
-      </div>
+      <BootSplash
+        variant="panel"
+        title="Квоты и аналитика"
+        subtitle="Загрузка телеметрии квот..."
+        className={targetUser ? "min-h-[320px]" : "h-full"}
+      />
     )
   }
 

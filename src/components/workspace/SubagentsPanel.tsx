@@ -22,6 +22,7 @@ import type {
   SubagentTranscriptEntry,
 } from "../../types"
 import { MarkdownContent } from "../MarkdownContent"
+import { BootSplash } from "../BootSplash"
 
 export interface SubagentLiveBuffer {
   text: string
@@ -240,10 +241,11 @@ export function SubagentsPanel({
 
           <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2.5">
             {loadingDetail && !activeDetail ? (
-              <div className="py-8 flex items-center justify-center gap-2 text-xs text-zinc-500">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Загрузка чата сабагента...
-              </div>
+              <BootSplash
+                variant="compact"
+                title="Сабагент"
+                subtitle="Загрузка чата сабагента..."
+              />
             ) : (
               <>
                 {/* Assigned Subtask */}

@@ -22,6 +22,7 @@ import { formatAmountInDisplayCurrency, formatUsd, useDisplayCurrency } from "..
 import type { AccountBillingState, FxRatesSnapshot } from "../../types"
 import type { ModelBreakdownItem, ProviderBreakdownItem } from "../quota/QuotaCharts"
 import { formatCurrencyBalance, HealthBadge, isApiKeyAccount, ProviderBadge, QuotaRing } from "../Logo"
+import { BootSplash } from "../BootSplash"
 
 export interface AccountQuotaWindow {
   group: string
@@ -381,9 +382,12 @@ export function AccountsStatsStrip({
       </div>
 
       {loading && !stats ? (
-        <div className="flex items-center gap-2 text-[11px] text-zinc-500 py-2">
-          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Загружаю статистику квот…
-        </div>
+        <BootSplash
+          variant="compact"
+          title="Статистика квот"
+          subtitle="Загрузка статистики квот..."
+          className="min-h-[120px] py-4"
+        />
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           <StatTile
@@ -547,9 +551,11 @@ export function QuotaStatsModal({
 
         <div className="p-4 sm:p-5 space-y-4">
           {loading && !stats && (
-            <div className="flex items-center gap-2 text-xs text-zinc-500">
-              <Loader2 className="w-4 h-4 animate-spin" /> Загружаю статистику…
-            </div>
+            <BootSplash
+              variant="compact"
+              title="Статистика квот"
+              subtitle="Загрузка подробной телеметрии..."
+            />
           )}
 
           {stats && (

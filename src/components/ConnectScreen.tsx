@@ -28,6 +28,7 @@ import type {
   ServerProfile,
 } from "../types"
 import { LessgravityLogo } from "./Logo"
+import { BootSplash } from "./BootSplash"
 
 interface ConnectScreenProps {
   profiles: ServerProfile[]
@@ -491,9 +492,11 @@ export function ConnectScreen({
 
   if (checkingSameOrigin) {
     return (
-      <div className="h-screen w-screen bg-[#09090d] text-zinc-100 flex items-center justify-center">
-        <Loader2 className="w-5 h-5 text-violet-400 animate-spin" />
-      </div>
+      <BootSplash
+        variant="fullscreen"
+        title="Lessgravity"
+        subtitle="Проверка подключения к серверу..."
+      />
     )
   }
 

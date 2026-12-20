@@ -63,6 +63,7 @@ import type {
 } from "../types"
 import { areVersionsCompatible, CLIENT_VERSION, formatTwoDigitVersion } from "../version"
 import { SessionImportPanel } from "./workspace/SessionImportModal"
+import { BootSplash } from "./BootSplash"
 
 const RUNTIME_BADGE_META: Record<PluginRuntimeTarget, { label: string; cls: string }> = {
   sandbox: { label: "Песочница 24/7", cls: "bg-zinc-500/15 text-zinc-300 border-zinc-500/25" },
@@ -1395,10 +1396,11 @@ export function SettingsModal({
           ) : (
           <div className="flex-1 overflow-y-auto p-6 space-y-5">
             {loading && !serverSettings ? (
-              <div className="py-20 flex flex-col items-center gap-2 text-zinc-400">
-                <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
-                <span className="text-xs">Загрузка конфигурации...</span>
-              </div>
+              <BootSplash
+                variant="panel"
+                title="Настройки"
+                subtitle="Загрузка конфигурации..."
+              />
             ) : (
               <>
                 {/* 1. DEDICATED APP PAGE ("Приложение") — Language, Currency, Auto-Update, Notifications & Desktop */}

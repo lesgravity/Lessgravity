@@ -46,6 +46,7 @@ import { SubagentsPanel, type SubagentLiveBuffer } from "./SubagentsPanel"
 import { TerminalPanel } from "./TerminalPanel"
 import { MarkdownContent } from "../MarkdownContent"
 import { copyText, openContextMenu } from "../ContextMenu"
+import { BootSplash } from "../BootSplash"
 
 export type SandboxPreviewKind =
   | "text"
@@ -923,10 +924,11 @@ export function SandboxInspector({
               </div>
 
               {previewFile.loading ? (
-                <div className="flex-1 flex items-center justify-center gap-2 text-xs text-zinc-400">
-                  <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
-                  <span>Загрузка предпросмотра...</span>
-                </div>
+                <BootSplash
+                  variant="compact"
+                  title="Предпросмотр"
+                  subtitle="Загрузка файла..."
+                />
               ) : previewFile.error ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-4 text-center gap-2">
                   <div className="text-xs text-rose-300">{previewFile.error}</div>

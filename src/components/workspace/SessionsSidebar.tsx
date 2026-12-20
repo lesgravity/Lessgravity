@@ -21,6 +21,7 @@ import {
 } from "lucide-react"
 import type { AgentProject, AgentSession } from "../../types"
 import { copyText, openContextMenu, type ContextMenuItem } from "../ContextMenu"
+import { BootSplash } from "../BootSplash"
 
 const SESSIONS_DRAG_MIME = "application/x-lessgravity-session-ids"
 
@@ -559,35 +560,11 @@ export function SessionsSidebar({
 
       <div className="flex-1 overflow-y-auto p-2 space-y-2">
         {loading && projects.length === 0 && sessions.length === 0 ? (
-          <div className="space-y-2.5 p-1 lg-view-reveal">
-            <div className="flex items-center gap-1.5 pb-1">
-              <div className="h-7 flex-1 rounded-lg lg-skeleton" />
-              <div className="h-7 w-16 rounded-lg lg-skeleton" />
-            </div>
-            <div className="space-y-1.5">
-              {[0, 1].map((idx) => (
-                <div
-                  key={`sk_proj_${idx}`}
-                  className="rounded-xl border border-white/[0.05] bg-[#101118]/80 px-2.5 py-2 space-y-1.5"
-                >
-                  <div className="h-3 w-28 rounded lg-skeleton" />
-                  <div className="h-2 w-20 rounded lg-skeleton" />
-                </div>
-              ))}
-            </div>
-            <div className="pt-1 space-y-1.5">
-              <div className="h-2.5 w-20 rounded lg-skeleton mx-1" />
-              {[0, 1, 2, 3].map((idx) => (
-                <div
-                  key={`sk_sess_${idx}`}
-                  className="rounded-xl border border-white/[0.04] bg-[#0e0f15] px-3 py-2.5 space-y-1.5"
-                >
-                  <div className="h-3 w-36 rounded lg-skeleton" />
-                  <div className="h-2.5 w-24 rounded lg-skeleton" />
-                </div>
-              ))}
-            </div>
-          </div>
+          <BootSplash
+            variant="compact"
+            title="Lessgravity"
+            subtitle="Загрузка сессий..."
+          />
         ) : !loading && error && projects.length === 0 && sessions.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-zinc-400 space-y-3 lg-view-reveal">
             <div className="text-zinc-300 font-medium">Не удалось загрузить сессии</div>

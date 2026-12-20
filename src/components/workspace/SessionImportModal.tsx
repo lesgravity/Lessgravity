@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 import type { EngineApiClient } from "../../api"
 import { toast } from "../../toast"
+import { BootSplash } from "../BootSplash"
 import type {
   DiscoveredAiAppSummary,
   DiscoveredExternalSession,
@@ -791,10 +792,11 @@ export function SessionImportPanel({
             {/* Session List */}
             <div className="flex-1 overflow-y-auto p-4 space-y-1.5">
               {scanning ? (
-                <div className="h-full flex flex-col items-center justify-center gap-2 text-zinc-400">
-                  <Loader2 className="w-6 h-6 animate-spin text-zinc-200" />
-                  <span className="text-xs">Сканирование установленных ИИ-приложений...</span>
-                </div>
+                <BootSplash
+                  variant="panel"
+                  title="Импорт сессий"
+                  subtitle="Сканирование установленных ИИ-приложений..."
+                />
               ) : flatSessions.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center gap-2 text-zinc-500">
                   <MessageSquare className="w-7 h-7 text-zinc-600" />

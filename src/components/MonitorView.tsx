@@ -15,6 +15,7 @@ import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency, type Eng
 import { toast } from "../toast"
 import { downloadBlob } from "../utils/format"
 import { PanelCard, ProviderBadge } from "./Logo"
+import { BootSplash } from "./BootSplash"
 
 interface RequestLogRow {
   id: string
@@ -286,6 +287,17 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
     }
   }
 
+  if (!initialLoaded && logs.length === 0 && byModel.length === 0 && byProvider.length === 0) {
+    return (
+      <BootSplash
+        variant="panel"
+        title="Монитор запросов"
+        subtitle="Загрузка логов и телеметрии..."
+        className="h-full"
+      />
+    )
+  }
+
   return (
     <div className="h-full overflow-y-auto p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -348,6 +360,14 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
         </div>
       </div>
 
+      {!initialLoaded && logs.length === 0 && byModel.length === 0 && byProvider.length === 0 ? (
+        <BootSplash
+          variant="panel"
+          title="Монитор запросов"
+          subtitle="Загрузка логов и телеметрии..."
+        />
+      ) : (
+      <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <PanelCard
           title="Расходы и токены по моделям"
@@ -374,19 +394,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
             </div>
           }
         >
-          {!initialLoaded && sortedByModel.length === 0 ? (
-            <div className="space-y-2 lg-view-reveal">
-              {[0, 1, 2].map((idx) => (
-                <div
-                  key={`sk_mm_${idx}`}
-                  className="flex items-center justify-between gap-2 bg-[#0b0c12] rounded-lg px-3 py-2.5"
-                >
-                  <div className="h-3.5 w-36 rounded lg-skeleton" />
-                  <div className="h-3 w-28 rounded lg-skeleton" />
-                </div>
-              ))}
-            </div>
-          ) : sortedByModel.length === 0 ? (
+          {sortedByModel.length === 0 ? (
             <div className="py-6 text-center text-xs text-zinc-500">Нет данных</div>
           ) : (
             <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
@@ -457,19 +465,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
             </div>
           }
         >
-          {!initialLoaded && sortedByProvider.length === 0 ? (
-            <div className="space-y-2 lg-view-reveal">
-              {[0, 1, 2].map((idx) => (
-                <div
-                  key={`sk_mp_${idx}`}
-                  className="flex items-center justify-between gap-2 bg-[#0b0c12] rounded-lg px-3 py-2.5"
-                >
-                  <div className="h-3.5 w-24 rounded lg-skeleton" />
-                  <div className="h-3 w-32 rounded lg-skeleton" />
-                </div>
-              ))}
-            </div>
-          ) : sortedByProvider.length === 0 ? (
+          {sortedByProvider.length === 0 ? (
             <div className="py-6 text-center text-xs text-zinc-500">Нет данных</div>
           ) : (
             <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
@@ -642,17 +638,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05] font-mono text-[11px]">
-              {!initialLoaded && filteredSortedLogs.length === 0 ? (
-                <>
-                  {[0, 1, 2, 3].map((idx) => (
-                    <tr key={`sk_log_${idx}`}>
-                      <td colSpan={8} className="py-2">
-                        <div className="h-5 w-full rounded lg-skeleton" />
-                      </td>
-                    </tr>
-                  ))}
-                </>
-              ) : filteredSortedLogs.length === 0 ? (
+              {filteredSortedLogs.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-zinc-500 font-sans">
                     Записей по выбранному фильтру нет
@@ -760,6 +746,8 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
           </table>
         </div>
       </PanelCard>
+      </>
+      )}
     </div>
   )
 }

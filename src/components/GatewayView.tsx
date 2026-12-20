@@ -24,6 +24,7 @@ import {
 } from "lucide-react"
 import type { EngineApiClient } from "../api"
 import { toast } from "../toast"
+import { BootSplash } from "./BootSplash"
 import type {
   EffortLevel,
   ModelRouteRule,
@@ -788,6 +789,17 @@ export function GatewayView({
     }
   }
 
+  if (loading && realModels.length === 0) {
+    return (
+      <BootSplash
+        variant="panel"
+        title="API Шлюз и оркестраторы"
+        subtitle="Загрузка моделей и маршрутов..."
+        className="h-full"
+      />
+    )
+  }
+
   return (
     <div className="h-full overflow-y-auto p-6 space-y-6">
       <div>
@@ -1006,19 +1018,11 @@ export function GatewayView({
         )}
 
         {loading && realModels.length === 0 ? (
-          <div className="space-y-2 lg-view-reveal">
-            {[0, 1, 2, 3].map((idx) => (
-              <div
-                key={`sk_gw_${idx}`}
-                className="flex items-center justify-between gap-3 rounded-lg bg-[#0b0c12] px-3 py-2.5"
-              >
-                <div className="h-3.5 w-40 rounded lg-skeleton" />
-                <div className="h-4 w-24 rounded lg-skeleton" />
-                <div className="h-3 w-12 rounded lg-skeleton" />
-                <div className="h-3 w-10 rounded lg-skeleton" />
-              </div>
-            ))}
-          </div>
+          <BootSplash
+            variant="compact"
+            title="Маршруты моделей"
+            subtitle="Загрузка моделей и профилей..."
+          />
         ) : realModels.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0b0c12] p-8 text-center space-y-3">
             <KeyRound className="w-7 h-7 text-zinc-500 mx-auto" />
@@ -1635,19 +1639,11 @@ export function GatewayView({
         }
       >
         {loading && realModels.length === 0 ? (
-          <div className="space-y-2 lg-view-reveal">
-            {[0, 1, 2, 3].map((idx) => (
-              <div
-                key={`sk_gw_${idx}`}
-                className="flex items-center justify-between gap-3 rounded-lg bg-[#0b0c12] px-3 py-2.5"
-              >
-                <div className="h-3.5 w-40 rounded lg-skeleton" />
-                <div className="h-4 w-24 rounded lg-skeleton" />
-                <div className="h-3 w-12 rounded lg-skeleton" />
-                <div className="h-3 w-10 rounded lg-skeleton" />
-              </div>
-            ))}
-          </div>
+          <BootSplash
+            variant="compact"
+            title="Каталог моделей"
+            subtitle="Загрузка доступных моделей..."
+          />
         ) : realModels.length === 0 ? (
           <div className="py-8 text-center text-xs text-zinc-500">
             Список пуст — подключите хотя бы один аккаунт во вкладке «Аккаунты».

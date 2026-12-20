@@ -21,6 +21,7 @@ import type { EngineApiClient } from "../api"
 import { toast } from "../toast"
 import type { BypassRule, SanitizedProxy } from "../types"
 import { HealthBadge, PanelCard } from "./Logo"
+import { BootSplash } from "./BootSplash"
 
 interface SingboxInfo {
   available: boolean
@@ -314,6 +315,17 @@ export function ProxiesView({
           </div>
         </PanelCard>
       </div>
+    )
+  }
+
+  if (loading && proxies.length === 0) {
+    return (
+      <BootSplash
+        variant="panel"
+        title="Прокси и VPN"
+        subtitle="Загрузка прокси и подписок..."
+        className="h-full"
+      />
     )
   }
 
@@ -664,21 +676,11 @@ export function ProxiesView({
         }
       >
         {loading && proxies.length === 0 ? (
-          <div className="space-y-2.5 lg-view-reveal">
-            {[0, 1, 2, 3].map((idx) => (
-              <div
-                key={`sk_prx_${idx}`}
-                className="rounded-xl border border-white/[0.06] bg-[#0b0c12] p-3.5 space-y-2"
-              >
-                <div className="flex items-center gap-2">
-                  <div className="h-4 w-44 rounded lg-skeleton" />
-                  <div className="h-4 w-14 rounded lg-skeleton" />
-                  <div className="h-4 w-16 rounded lg-skeleton" />
-                </div>
-                <div className="h-2.5 w-56 rounded lg-skeleton" />
-              </div>
-            ))}
-          </div>
+          <BootSplash
+            variant="panel"
+            title="Прокси и VPN"
+            subtitle="Загрузка прокси и подписок..."
+          />
         ) : proxies.length === 0 ? (
           <div className="py-8 text-center text-xs text-zinc-500">
             Прокси не добавлены (работа напрямую)
