@@ -46,6 +46,7 @@ import { SubagentsPanel, type SubagentLiveBuffer } from "./SubagentsPanel"
 import { TerminalPanel } from "./TerminalPanel"
 import { MarkdownContent } from "../MarkdownContent"
 import { copyText, openContextMenu } from "../ContextMenu"
+import { toast } from "../../toast"
 import { BootSplash } from "../BootSplash"
 
 export type SandboxPreviewKind =
@@ -264,6 +265,9 @@ interface SandboxInspectorProps {
   subagentLiveBuffers?: Record<string, SubagentLiveBuffer>
   onSelectSubagent?: (subagentId: string) => void
   onStopSubagent?: (subagentId: string) => void
+  tempDirPath?: string
+  projectRootPath?: string
+  sandboxPath?: string
 }
 
 export function SandboxInspector({
@@ -301,6 +305,9 @@ export function SandboxInspector({
   subagentLiveBuffers = {},
   onSelectSubagent,
   onStopSubagent,
+  tempDirPath,
+  projectRootPath,
+  sandboxPath,
 }: SandboxInspectorProps) {
   const [internalTab, setInternalTab] = useState<"files" | "terminals" | "subagents">(
     canUseSandbox ? "files" : "subagents"
@@ -420,6 +427,44 @@ export function SandboxInspector({
     }
   }
 
+  const desktopPlatform =
+    window.lessgravityDesktop?.platform ||
+    (typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent)
+      ? "darwin"
+      : typeof navigator !== "undefined" && /win/i.test(navigator.userAgent)
+        ? "win32"
+        : "linux")
+  const revealLabel =
+    desktopPlatform === "darwin"
+      ? "Показать в Finder"
+      : desktopPlatform === "win32"
+        ? "Показать в Проводнике"
+        : "Показать в файловом менеджере"
+
+  async function handleRevealInFolder(node: TreeNode) {
+    if (!activeSessionId || !window.lessgravityDesktop?.revealSandboxFile) return
+    const rawUrl =
+      node.type === "file"
+        ? client.buildUrl(
+            `/api/sessions/${activeSessionId}/files/raw?path=${encodeURIComponent(node.path)}`
+          )
+        : undefined
+    const res = await window.lessgravityDesktop.revealSandboxFile({
+      sessionId: activeSessionId,
+      relPath: node.path,
+      isDir: node.type === "dir",
+      pcPath: node.pcPath,
+      tempDirPath,
+      projectRootPath,
+      sandboxPath,
+      rawUrl,
+      authToken: client.apiKey,
+    })
+    if (!res?.ok) {
+      toast.error(res?.error || "Не удалось открыть расположение файла")
+    }
+  }
+
   function renderNodes(nodes: TreeNode[], depth: number) {
     return nodes.map((node) => {
       const indentPx = 8 + depth * 14
@@ -438,6 +483,17 @@ export function SandboxInspector({
                       label: isOpen ? "Свернуть папку" : "Развернуть папку",
                       onSelect: () => toggleDir(node.path),
                     },
+                    ...(window.lessgravityDesktop?.revealSandboxFile
+                      ? [
+                          {
+                            label: revealLabel,
+                            icon: <FolderOpen className="w-3.5 h-3.5" />,
+                            onSelect: () => {
+                              handleRevealInFolder(node).catch(() => {})
+                            },
+                          },
+                        ]
+                      : []),
                     {
                       label: "Копировать путь",
                       icon: <Link2 className="w-3.5 h-3.5" />,
@@ -562,6 +618,17 @@ export function SandboxInspector({
                   icon: <Download className="w-3.5 h-3.5" />,
                   onSelect: () => onDownloadFile(node.path),
                 },
+                ...(window.lessgravityDesktop?.revealSandboxFile
+                  ? [
+                      {
+                        label: revealLabel,
+                        icon: <FolderOpen className="w-3.5 h-3.5" />,
+                        onSelect: () => {
+                          handleRevealInFolder(node).catch(() => {})
+                        },
+                      },
+                    ]
+                  : []),
                 {
                   label: "Копировать путь",
                   separatorBefore: true,

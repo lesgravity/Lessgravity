@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron"
 
 contextBridge.exposeInMainWorld("lessgravityDesktop", {
+  platform: process.platform,
   getInfo: () => ipcRenderer.invoke("desktop:info"),
   listProfiles: () => ipcRenderer.invoke("profiles:list"),
   saveProfiles: (profiles: unknown[]) => ipcRenderer.invoke("profiles:save", profiles),
@@ -82,6 +83,18 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   cancelOAuthHelper: () => ipcRenderer.invoke("oauth:cancel"),
   openExternal: (url: string) => ipcRenderer.invoke("shell:open-external", url),
   openPath: (targetPath: string) => ipcRenderer.invoke("shell:open-path", targetPath),
+  showItemInFolder: (targetPath: string) => ipcRenderer.invoke("shell:show-item-in-folder", targetPath),
+  revealSandboxFile: (payload: {
+    sessionId: string
+    relPath: string
+    isDir?: boolean
+    pcPath?: string
+    tempDirPath?: string
+    projectRootPath?: string
+    sandboxPath?: string
+    rawUrl?: string
+    authToken?: string
+  }) => ipcRenderer.invoke("sandbox:reveal-in-folder", payload),
   pickFolder: (defaultPath?: string, title?: string) =>
     ipcRenderer.invoke("dialog:pick-folder", defaultPath, title),
   pickFile: (options?: {

@@ -667,7 +667,7 @@ export function DashboardView({
                 )}
                 {subReqs > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-violet-500/12 border border-violet-500/25 text-violet-300 tabular-nums">
-                    Подписка ({formatMoney(0, currency, { decimals: 0 })}): {subReqs}
+                    Подписка (расчёт по тарифу): {subReqs}
                   </span>
                 )}
                 {estReqs > 0 && (

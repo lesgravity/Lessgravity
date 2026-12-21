@@ -85,21 +85,21 @@ export function EditAccountModal({
         proxyId,
         quota: {
           ...account.quota,
-          ...(proxyCountry !== undefined
+          ...(resetSticky
             ? {
-                stickyCountry: proxyCountry,
-                stickyCountryLocked: Boolean(proxyCountry),
-                ...(account.stickyCountry && account.stickyCountry !== proxyCountry
-                  ? { stickyProxyId: null, stickyProxyName: null, stickyExitIp: null }
-                  : {}),
+                stickyProxyId: null,
+                stickyProxyName: null,
+                stickyExitIp: null,
+                stickyCountry: null,
+                stickyCountryLocked: false,
               }
-            : resetSticky
+            : proxyCountry !== undefined
               ? {
-                  stickyProxyId: null,
-                  stickyProxyName: null,
-                  stickyExitIp: null,
-                  stickyCountry: null,
-                  stickyCountryLocked: false,
+                  stickyCountry: proxyCountry,
+                  stickyCountryLocked: Boolean(proxyCountry),
+                  ...(account.stickyCountry && account.stickyCountry !== proxyCountry
+                    ? { stickyProxyId: null, stickyProxyName: null, stickyExitIp: null }
+                    : {}),
                 }
               : {
                   stickyCountryLocked: false,

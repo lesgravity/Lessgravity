@@ -401,6 +401,109 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   })
   ipcMain.handle("shell:open-external", (_e, url: string) => shell.openExternal(url))
   ipcMain.handle("shell:open-path", (_e, targetPath: string) => shell.openPath(targetPath))
+  ipcMain.handle("shell:show-item-in-folder", (_e, targetPath: string) => {
+    const clean = String(targetPath || "").trim()
+    if (!clean || !existsSync(clean)) return { ok: false, error: "Файл или папка не найдены на ПК" }
+    shell.showItemInFolder(clean)
+    return { ok: true, path: clean }
+  })
+  ipcMain.handle(
+    "sandbox:reveal-in-folder",
+    async (
+      _e,
+      payload: {
+        sessionId: string
+        relPath: string
+        isDir?: boolean
+        pcPath?: string
+        tempDirPath?: string
+        projectRootPath?: string
+        sandboxPath?: string
+        rawUrl?: string
+        authToken?: string
+      }
+    ): Promise<{ ok: boolean; path?: string; error?: string }> => {
+      try {
+        const rel = String(payload?.relPath || "").replace(/\\/g, "/").replace(/^\/+/, "")
+        const candidates: string[] = []
+        if (payload?.pcPath && payload.pcPath.trim()) {
+          candidates.push(payload.pcPath.trim())
+        }
+        if ((rel === "temp" || rel.startsWith("temp/")) && payload?.tempDirPath) {
+          const sub = rel === "temp" ? "" : rel.slice(5)
+          const base = payload.tempDirPath.trim()
+          if (sub) {
+            candidates.push(join(base, sub))
+            // Handle both `<scope>/...` and `<scope>/<sessionId>/...` layouts
+            const parent = resolve(base, "..")
+            candidates.push(join(parent, sub))
+          } else {
+            candidates.push(base)
+          }
+        }
+        if (payload?.projectRootPath && rel && rel !== "temp" && !rel.startsWith("temp/")) {
+          candidates.push(join(payload.projectRootPath.trim(), rel))
+        }
+        // Check local Docker engine bind-mount workspaces (<userData>/lessgravity-engine-local/workspaces/...)
+        const localDockerRoot = join(app.getPath("userData"), "lessgravity-engine-local")
+        if (payload?.sandboxPath && rel && rel !== "temp" && !rel.startsWith("temp/")) {
+          const wsMatch = payload.sandboxPath.replace(/\\/g, "/").match(/\/workspaces\/(.+)$/)
+          if (wsMatch?.[1]) {
+            candidates.push(join(localDockerRoot, "workspaces", wsMatch[1], rel))
+          }
+        }
+        if (rel === "temp" || rel.startsWith("temp/")) {
+          const sub = rel === "temp" ? "" : rel.slice(5)
+          const sessionTempRoot = join(app.getPath("userData"), "session-temp")
+          if (payload?.sessionId) {
+            candidates.push(sub ? join(sessionTempRoot, payload.sessionId, sub) : join(sessionTempRoot, payload.sessionId))
+          }
+        }
+
+        for (const c of candidates) {
+          if (c && existsSync(c)) {
+            if (payload?.isDir && rel === "temp") {
+              await shell.openPath(c)
+            } else {
+              shell.showItemInFolder(c)
+            }
+            return { ok: true, path: c }
+          }
+        }
+
+        // Fallback for remote server-only files: download into local cache & reveal in Finder/Explorer
+        if (!payload?.isDir && payload?.rawUrl) {
+          const res = await fetch(payload.rawUrl, {
+            headers: payload.authToken ? { Authorization: `Bearer ${payload.authToken}` } : {},
+          })
+          if (res.ok) {
+            const ab = await res.arrayBuffer()
+            if (ab.byteLength <= 30 * 1024 * 1024) {
+              const safeSid = String(payload.sessionId || "session").replace(/[^a-zA-Z0-9_-]/g, "_")
+              const safeRelParts = rel
+                .split("/")
+                .filter((p) => p && p !== "." && p !== "..")
+                .map((p) => p.replace(/[\\/:*?"<>|\0]/g, "_"))
+              const localDir = join(
+                app.getPath("userData"),
+                "revealed-files",
+                safeSid,
+                ...safeRelParts.slice(0, -1)
+              )
+              mkdirSync(localDir, { recursive: true })
+              const localFile = join(localDir, safeRelParts[safeRelParts.length - 1] || "file")
+              writeFileSync(localFile, Buffer.from(ab))
+              shell.showItemInFolder(localFile)
+              return { ok: true, path: localFile }
+            }
+          }
+        }
+        return { ok: false, error: "Не удалось найти локальный путь к файлу" }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+  )
   ipcMain.handle("dialog:pick-folder", async (_e, defaultPath?: string, title?: string) => {
     const opts: Electron.OpenDialogOptions = {
       title: title || "Выберите папку",

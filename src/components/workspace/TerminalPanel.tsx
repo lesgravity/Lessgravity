@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
+  ArrowDown,
   Bot,
   Check,
   CheckCircle2,
@@ -16,6 +17,7 @@ import {
   Terminal,
   Trash2,
   User,
+  WrapText,
   XCircle,
 } from "lucide-react"
 import type { EngineApiClient } from "../../api"
@@ -223,8 +225,12 @@ export function TerminalPanel({
   const [busy, setBusy] = useState(false)
   const [opening, setOpening] = useState(false)
   const [copiedCmdIdx, setCopiedCmdIdx] = useState<number | null>(null)
+  const [wrapLines, setWrapLines] = useState(true)
+  const [showScrollDown, setShowScrollDown] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const isPinnedToBottomRef = useRef(true)
+  const lastSignatureRef = useRef("")
 
   const activeList = useMemo(
     () => terminals.filter((t) => t.status !== "closed"),
@@ -241,33 +247,58 @@ export function TerminalPanel({
     if (selected && selected.id !== selectedId) {
       setSelectedId(selected.id)
       setHistoryCursor(-1)
+      isPinnedToBottomRef.current = true
+      setShowScrollDown(false)
+      lastSignatureRef.current = ""
     } else if (!selected && selectedId) {
       setSelectedId(null)
       setRawBuffer("")
       setCommands([])
+      lastSignatureRef.current = ""
     }
   }, [selected, selectedId])
 
-  function scrollToBottom() {
+  function scrollToBottom(force = false) {
+    if (!force && !isPinnedToBottomRef.current) return
     requestAnimationFrame(() => {
-      if (scrollRef.current) {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-      }
+      const el = scrollRef.current
+      if (!el) return
+      el.scrollTop = el.scrollHeight
+      isPinnedToBottomRef.current = true
+      setShowScrollDown(false)
     })
   }
 
-  async function refreshOutput(tid: string) {
+  function handleTerminalScroll() {
+    const el = scrollRef.current
+    if (!el) return
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    const nearBottom = distFromBottom < 48
+    isPinnedToBottomRef.current = nearBottom
+    setShowScrollDown(!nearBottom && el.scrollHeight > el.clientHeight + 80)
+  }
+
+  async function refreshOutput(tid: string, forceScroll = false) {
     if (!sessionId) return
     try {
       const res = await client.get<{
         output: string
         commands?: TerminalCommandEntry[]
       }>(`/api/sessions/${sessionId}/terminals/${tid}/output?fromOffset=0&includeRaw=1`)
-      setRawBuffer(res.output || "")
-      if (Array.isArray(res.commands)) {
-        setCommands(res.commands)
+      const nextOut = res.output || ""
+      const nextCmds = Array.isArray(res.commands) ? res.commands : []
+      const lastCmd = nextCmds[nextCmds.length - 1]
+      const sig = `${tid}:${nextOut.length}:${nextCmds.length}:${lastCmd?.index ?? 0}:${lastCmd?.status ?? ""}:${(lastCmd?.rawOutput ?? lastCmd?.output ?? "").length}`
+      if (sig === lastSignatureRef.current) {
+        if (forceScroll) scrollToBottom(true)
+        return
       }
-      scrollToBottom()
+      lastSignatureRef.current = sig
+      setRawBuffer(nextOut)
+      if (Array.isArray(res.commands)) {
+        setCommands(nextCmds)
+      }
+      scrollToBottom(forceScroll)
     } catch {
       // ignore transient poll error
     }
@@ -275,10 +306,10 @@ export function TerminalPanel({
 
   useEffect(() => {
     if (!sessionId || !selected) return
-    refreshOutput(selected.id)
+    refreshOutput(selected.id, false)
     const timer = setInterval(() => {
       if (selected.status === "running") {
-        refreshOutput(selected.id)
+        refreshOutput(selected.id, false)
       }
     }, 1500)
     return () => clearInterval(timer)
@@ -328,14 +359,14 @@ export function TerminalPanel({
       rawOutput: "",
     }
     setCommands((prev) => [...prev, optimisticEntry])
-    scrollToBottom()
+    scrollToBottom(true)
 
     try {
       await client.post(`/api/sessions/${sessionId}/terminals/${selected.id}/exec`, {
         command: cmd,
         waitMs: 12_000,
       })
-      await refreshOutput(selected.id)
+      await refreshOutput(selected.id, true)
       const listRes = await client.get<{ terminals: SessionTerminalInfo[] }>(
         `/api/sessions/${sessionId}/terminals`
       )
@@ -522,7 +553,19 @@ export function TerminalPanel({
                   )}
                   <button
                     type="button"
-                    onClick={() => refreshOutput(selected.id)}
+                    onClick={() => setWrapLines((v) => !v)}
+                    className={`p-1 rounded transition cursor-pointer ${
+                      wrapLines
+                        ? "bg-white/[0.1] text-zinc-100"
+                        : "hover:bg-white/[0.08] text-zinc-500 hover:text-zinc-200"
+                    }`}
+                    title={wrapLines ? "Перенос строк включён (нажмите для горизонтальной прокрутки)" : "Горизонтальная прокрутка (нажмите для переноса строк)"}
+                  >
+                    <WrapText className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => refreshOutput(selected.id, false)}
                     className="p-1 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer"
                     title="Обновить вывод"
                   >
@@ -542,126 +585,161 @@ export function TerminalPanel({
                 </div>
               </div>
 
-              {/* Real Terminal Command Stream */}
-              <div
-                ref={scrollRef}
-                onClick={() => {
-                  const sel = window.getSelection()?.toString()
-                  if (!sel) inputRef.current?.focus()
-                }}
-                className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2 font-mono text-[11px] leading-relaxed bg-[#06070c]"
-              >
-                {commands.length === 0 && !rawBuffer ? (
-                  <div className="py-6 px-2 text-center select-none">
-                    <div className="text-zinc-500 text-[11px] font-sans">
-                      Терминал <span className="font-mono text-zinc-300">«{selected.name}»</span> готов
-                    </div>
-                  </div>
-                ) : commands.length > 0 ? (
-                  commands.map((entry) => {
-                    const isError = entry.status === "error" || entry.status === "blocked" || (entry.exitCode !== null && entry.exitCode !== 0)
-                    const isRunning = entry.status === "running"
-                    const displayRaw = entry.rawOutput ?? entry.output ?? ""
-                    return (
-                      <div
-                        key={entry.index}
-                        className={`group rounded-lg border transition ${
-                          entry.status === "blocked"
-                            ? "border-rose-500/35 bg-rose-950/15"
-                            : isError
-                              ? "border-rose-500/25 bg-[#0a0b12]"
-                              : isRunning
-                                ? "border-amber-500/30 bg-[#0b0d16]"
-                                : "border-white/[0.06] bg-[#0a0b12]/90"
-                        }`}
-                      >
-                        {/* Command Prompt Line */}
-                        <div className="px-2 py-1.5 border-b border-white/[0.05] bg-white/[0.02] flex items-start justify-between gap-2 rounded-t-lg">
-                          <div className="flex items-start gap-1.5 min-w-0 flex-1">
-                            <span className="text-[9px] text-zinc-500 tabular-nums shrink-0 mt-0.5 select-none">
-                              #{entry.index}
-                            </span>
-                            <span
-                              className={`inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-sans font-medium shrink-0 mt-0.2 select-none ${
-                                entry.source === "agent"
-                                  ? "bg-violet-500/20 text-violet-300"
-                                  : "bg-cyan-500/15 text-cyan-300"
-                              }`}
-                              title={entry.source === "agent" ? "Запущено агентом" : "Запущено пользователем"}
-                            >
-                              {entry.source === "agent" ? (
-                                <Bot className="w-2.5 h-2.5" />
-                              ) : (
-                                <User className="w-2.5 h-2.5" />
-                              )}
-                            </span>
-                            <span className="text-emerald-400 shrink-0 select-none">$</span>
-                            <span className="text-zinc-100 font-semibold break-all select-text">
-                              {entry.command}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0 select-none">
-                            {entry.durationMs !== null && (
-                              <span className="text-[9px] text-zinc-500 tabular-nums">
-                                {formatDurationMs(entry.durationMs)}
-                              </span>
-                            )}
-                            {isRunning ? (
-                              <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[9px]">
-                                <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                              </span>
-                            ) : entry.status === "blocked" ? (
-                              <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px]">
-                                <ShieldAlert className="w-2.5 h-2.5" />
-                                <span>126</span>
-                              </span>
-                            ) : isError ? (
-                              <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[9px] tabular-nums">
-                                <XCircle className="w-2.5 h-2.5" />
-                                <span>{entry.exitCode ?? "err"}</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px] tabular-nums">
-                                <CheckCircle2 className="w-2.5 h-2.5" />
-                                <span>0</span>
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                handleCopyCommand(entry)
-                              }}
-                              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/[0.08] text-zinc-500 hover:text-zinc-200 transition cursor-pointer"
-                              title="Копировать команду и вывод"
-                            >
-                              {copiedCmdIdx === entry.index ? (
-                                <Check className="w-2.5 h-2.5 text-emerald-400" />
-                              ) : (
-                                <Copy className="w-2.5 h-2.5" />
-                              )}
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Command Output Body */}
-                        {displayRaw.trim() ? (
-                          <pre className="px-2.5 py-2 text-[11px] leading-relaxed font-mono text-zinc-300 whitespace-pre-wrap break-words overflow-x-auto max-h-[340px] select-text">
-                            {renderAnsiOutput(displayRaw)}
-                          </pre>
-                        ) : !isRunning ? (
-                          <div className="px-2.5 py-1 text-[10px] text-zinc-600 italic flex items-center justify-between select-none">
-                            <span>(нет вывода)</span>
-                            <span>{formatShortTime(entry.startedAt)}</span>
-                          </div>
-                        ) : null}
+              {/* Native-style Spacious Terminal Stream (never steals scroll position when reading history) */}
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <div
+                  ref={scrollRef}
+                  onScroll={handleTerminalScroll}
+                  onClick={() => {
+                    const sel = window.getSelection()?.toString()
+                    if (!sel) inputRef.current?.focus()
+                  }}
+                  className="flex-1 overflow-y-auto overflow-x-auto px-3 py-2.5 space-y-3 font-mono text-[11.5px] leading-[1.5] bg-[#07080d]"
+                >
+                  {commands.length === 0 && !rawBuffer ? (
+                    <div className="py-8 px-2 text-center select-none">
+                      <div className="text-zinc-500 text-xs font-sans">
+                        Терминал <span className="font-mono text-zinc-300">«{selected.name}»</span> готов
                       </div>
-                    )
-                  })
-                ) : (
-                  <pre className="p-2 text-[11px] leading-relaxed font-mono text-zinc-200 whitespace-pre-wrap break-words select-text">
-                    {renderAnsiOutput(rawBuffer)}
-                  </pre>
+                    </div>
+                  ) : commands.length > 0 ? (
+                    commands.map((entry) => {
+                      const isError =
+                        entry.status === "error" ||
+                        entry.status === "blocked" ||
+                        (entry.exitCode !== null && entry.exitCode !== 0)
+                      const isRunning = entry.status === "running"
+                      const displayRaw = entry.rawOutput ?? entry.output ?? ""
+                      return (
+                        <div
+                          key={entry.index}
+                          className={`group rounded-lg border-l-2 pl-2.5 py-0.5 transition ${
+                            entry.status === "blocked"
+                              ? "border-rose-500/70 bg-rose-950/10"
+                              : isError
+                                ? "border-rose-500/55"
+                                : isRunning
+                                  ? "border-amber-400/70"
+                                  : "border-white/[0.12] hover:border-white/[0.24]"
+                          }`}
+                        >
+                          {/* Compact top meta strip so the actual command gets 100% full width underneath */}
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500 select-none mb-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="tabular-nums text-zinc-500">#{entry.index}</span>
+                              <span
+                                className={`inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[9px] font-sans font-medium ${
+                                  entry.source === "agent"
+                                    ? "bg-white/[0.06] text-zinc-300"
+                                    : "bg-cyan-500/15 text-cyan-300"
+                                }`}
+                                title={entry.source === "agent" ? "Запущено агентом" : "Запущено пользователем"}
+                              >
+                                {entry.source === "agent" ? (
+                                  <Bot className="w-2.5 h-2.5" />
+                                ) : (
+                                  <User className="w-2.5 h-2.5" />
+                                )}
+                                <span>{entry.source === "agent" ? "Агент" : "Вы"}</span>
+                              </span>
+                              <span className="text-zinc-600">{formatShortTime(entry.startedAt)}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {entry.durationMs !== null && (
+                                <span className="text-[10px] text-zinc-500 tabular-nums">
+                                  {formatDurationMs(entry.durationMs)}
+                                </span>
+                              )}
+                              {isRunning ? (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 text-[9px]">
+                                  <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                </span>
+                              ) : entry.status === "blocked" ? (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[9px]">
+                                  <ShieldAlert className="w-2.5 h-2.5" />
+                                  <span>126</span>
+                                </span>
+                              ) : isError ? (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-300 text-[9px] tabular-nums">
+                                  <XCircle className="w-2.5 h-2.5" />
+                                  <span>{entry.exitCode ?? "err"}</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 text-[9px] tabular-nums">
+                                  <CheckCircle2 className="w-2.5 h-2.5" />
+                                  <span>0</span>
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleCopyCommand(entry)
+                                }}
+                                className="opacity-50 group-hover:opacity-100 p-0.5 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
+                                title="Копировать команду и вывод"
+                              >
+                                {copiedCmdIdx === entry.index ? (
+                                  <Check className="w-2.5 h-2.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-2.5 h-2.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Full-width native shell command line (no side-badge squeeze!) */}
+                          <div
+                            className={`rounded-md bg-white/[0.035] px-2.5 py-1.5 text-zinc-100 font-semibold select-text ${
+                              wrapLines ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "whitespace-pre overflow-x-auto"
+                            }`}
+                          >
+                            <span className="text-emerald-400 select-none mr-1.5">$</span>
+                            {entry.command}
+                          </div>
+
+                          {/* Full-width native terminal output without cramped nested scrollbox or global pre gradient */}
+                          {displayRaw.trim() ? (
+                            <pre
+                              className={`mt-1.5 px-1 py-0.5 !bg-transparent !bg-none !shadow-none !border-0 text-[11.5px] leading-[1.5] font-mono text-zinc-300 select-text ${
+                                wrapLines
+                                  ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                                  : "whitespace-pre overflow-x-auto"
+                              }`}
+                            >
+                              {renderAnsiOutput(displayRaw)}
+                            </pre>
+                          ) : !isRunning ? (
+                            <div className="mt-1 px-1 text-[10px] text-zinc-600 italic select-none">
+                              (нет вывода)
+                            </div>
+                          ) : null}
+                        </div>
+                      )
+                    })
+                  ) : (
+                    <pre
+                      className={`p-1 !bg-transparent !bg-none !shadow-none !border-0 text-[11.5px] leading-[1.5] font-mono text-zinc-200 select-text ${
+                        wrapLines
+                          ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                          : "whitespace-pre overflow-x-auto"
+                      }`}
+                    >
+                      {renderAnsiOutput(rawBuffer)}
+                    </pre>
+                  )}
+                </div>
+
+                {showScrollDown && (
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom(true)}
+                    className="absolute bottom-2.5 right-3 z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#151722]/95 hover:bg-[#1d2030] border border-white/[0.16] text-[10px] font-sans font-medium text-zinc-200 shadow-lg shadow-black/70 cursor-pointer transition"
+                    title="Прокрутить в конец терминала"
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                    <span>Вниз</span>
+                  </button>
                 )}
               </div>
 

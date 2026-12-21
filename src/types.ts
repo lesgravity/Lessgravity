@@ -29,6 +29,7 @@ export interface DockerDeployOptions {
 }
 
 export interface DesktopBridgeApi {
+  platform?: string
   getInfo: () => Promise<{
     isElectron: boolean
     platform: string
@@ -141,6 +142,18 @@ export interface DesktopBridgeApi {
   cancelOAuthHelper: () => Promise<boolean>
   openExternal: (url: string) => Promise<void>
   openPath: (targetPath: string) => Promise<string>
+  showItemInFolder?: (targetPath: string) => Promise<{ ok: boolean; path?: string; error?: string }>
+  revealSandboxFile?: (payload: {
+    sessionId: string
+    relPath: string
+    isDir?: boolean
+    pcPath?: string
+    tempDirPath?: string
+    projectRootPath?: string
+    sandboxPath?: string
+    rawUrl?: string
+    authToken?: string
+  }) => Promise<{ ok: boolean; path?: string; error?: string }>
   pickFolder: (defaultPath?: string, title?: string) => Promise<string | null>
   pickFile: (options?: {
     title?: string

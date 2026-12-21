@@ -14,8 +14,10 @@ import {
   Loader2,
   PanelLeftOpen,
   PanelRightOpen,
+  Paperclip,
   Pencil,
   Play,
+  Send,
   Settings2,
   ShieldAlert,
   Undo2,
@@ -224,7 +226,7 @@ export function WorkspaceView({
     () => localStorage.getItem("lg:panel:showSandbox") === "true"
   )
   const sessionsPanel = useResizableWidth("lg:panel:sessionsWidth", 256, 190, 440)
-  const sandboxPanel = useResizableWidth("lg:panel:sandboxWidth", 340, 280, 620)
+  const sandboxPanel = useResizableWidth("lg:panel:sandboxWidth", 380, 280, 840)
   const [rightPanelTab, setRightPanelTab] = useState<"files" | "terminals" | "subagents">(
     canUseSandbox ? "files" : "subagents"
   )
@@ -237,6 +239,8 @@ export function WorkspaceView({
 
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
   const [editingText, setEditingText] = useState("")
+  const [editingAttachments, setEditingAttachments] = useState<ChatAttachment[]>([])
+  const editFileInputRef = useRef<HTMLInputElement | null>(null)
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
   const [actionBusyId, setActionBusyId] = useState<string | null>(null)
 
@@ -1777,8 +1781,27 @@ export function WorkspaceView({
     setTimeout(() => setCopiedMsgId((prev) => (prev === id ? null : prev)), 1500)
   }
 
+  function startEditingMessage(m: SessionMessage) {
+    setEditingMsgId(m.id)
+    setEditingText(m.content || "")
+    setEditingAttachments(Array.isArray(m.attachments) ? m.attachments.map((a) => ({ ...a })) : [])
+  }
+
+  function cancelEditingMessage() {
+    setEditingMsgId(null)
+    setEditingText("")
+    setEditingAttachments([])
+  }
+
+  async function handleEditAddFiles(files: FileList | File[]) {
+    const created = await readFilesAsAttachments(files, editingAttachments.length)
+    if (created.length > 0) {
+      setEditingAttachments((prev) => [...prev, ...created].slice(0, MAX_CHAT_ATTACHMENTS))
+    }
+  }
+
   async function handleSaveEditedMessage(msgId: string) {
-    if (!activeSessionId || !editingText.trim()) return
+    if (!activeSessionId || (!editingText.trim() && editingAttachments.length === 0)) return
     setActionBusyId(msgId)
     try {
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
@@ -1789,13 +1812,13 @@ export function WorkspaceView({
       setLiveStage({ phase: "sending", label: "Перезапуск запроса...", startedAt: now })
       await client.post(`/api/sessions/${activeSessionId}/messages/${msgId}/edit`, {
         content: editingText.trim(),
+        attachments: editingAttachments,
         model: selectedModel,
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
         revertFiles: true,
       })
-      setEditingMsgId(null)
-      setEditingText("")
+      cancelEditingMessage()
       await loadSessionDetails(activeSessionId)
     } catch (err) {
       setLiveStage(null)
@@ -2527,21 +2550,6 @@ export function WorkspaceView({
 
         {/* Messages Feed (+ Unified Top-Right Plan Card + Right-Side Hover-Scrub Message Rail) */}
         <div className="flex-1 min-h-0 relative z-0 isolate flex flex-col">
-          {activePlan && (
-            <PlanTrackerWidget
-              plan={activePlan}
-              isRunning={activeSession?.status === "running"}
-            />
-          )}
-          {!initialLoading && !sessionLoading && effectiveTurnIndex.length >= 2 && (
-            <MessageScrubRail
-              turns={effectiveTurnIndex}
-              loadedMinSeq={oldestSeq}
-              scrollContainerRef={scrollRef}
-              onJumpToSeq={handleJumpToTurnSeq}
-              loadingOlder={loadingOlderMessages}
-            />
-          )}
           <div
             ref={scrollRef}
             data-lg-chat-scroll="1"
@@ -2725,6 +2733,9 @@ export function WorkspaceView({
                   })
                 }
 
+                const isEditingMsg = editingMsgId === m.id
+                const displayAttachments = isEditingMsg ? editingAttachments : m.attachments || []
+
                 return (
                   <div
                     key={entry.id}
@@ -2732,13 +2743,185 @@ export function WorkspaceView({
                     className="group flex flex-col items-end w-full min-w-0"
                   >
                     <div className="max-w-[82%] min-w-0 flex flex-col items-end gap-1">
-                      {editingMsgId === m.id ? (
-                        <div className="w-[460px] max-w-full rounded-2xl border border-violet-500/50 bg-[#151629] p-3 space-y-2.5 shadow-lg shadow-black/40">
+                      <div
+                        onContextMenu={
+                          isEditingMsg
+                            ? undefined
+                            : (event) =>
+                                openContextMenu(
+                                  event,
+                                  [
+                                    {
+                                      label: "Копировать сообщение",
+                                      hint: "⌘C",
+                                      icon: <Copy className="w-3.5 h-3.5" />,
+                                      onSelect: () => copyText(m.content, "Сообщение скопировано"),
+                                    },
+                                    {
+                                      label: "Копировать как цитату",
+                                      onSelect: () =>
+                                        copyText(
+                                          m.content
+                                            .split("\n")
+                                            .map((line) => `> ${line}`)
+                                            .join("\n"),
+                                          "Цитата скопирована"
+                                        ),
+                                    },
+                                    {
+                                      label: "Редактировать и перезапустить",
+                                      separatorBefore: true,
+                                      icon: <Pencil className="w-3.5 h-3.5" />,
+                                      onSelect: () => startEditingMessage(m),
+                                    },
+                                  ],
+                                  { title: "Сообщение", subtitle: `${m.content.length} симв.` }
+                                )
+                        }
+                        className={`lg-chat-bubble max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border px-4 py-3 text-sm text-zinc-100 space-y-2 transition ${
+                          isEditingMsg
+                            ? "border-white/30 ring-1 ring-white/15 w-[min(560px,100%)]"
+                            : "border-violet-500/35"
+                        }`}
+                      >
+                        {(displayAttachments.length > 0 || isEditingMsg) && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {displayAttachments.map((att) =>
+                              att.kind === "image" && att.dataUrl ? (
+                                <div key={att.id} className="relative group/img">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setLightboxImage({ src: att.dataUrl!, name: att.name })
+                                    }
+                                    onContextMenu={(event) =>
+                                      openContextMenu(
+                                        event,
+                                        [
+                                          {
+                                            label: "Копировать изображение",
+                                            hint: "⌘C",
+                                            icon: <Copy className="w-3.5 h-3.5" />,
+                                            onSelect: () => copyImageFromSrc(att.dataUrl!),
+                                          },
+                                          {
+                                            label: "Сохранить изображение…",
+                                            icon: <Download className="w-3.5 h-3.5" />,
+                                            onSelect: () =>
+                                              downloadFromSrc(
+                                                att.dataUrl!,
+                                                att.name || guessFileName(att.dataUrl!, "image")
+                                              ),
+                                          },
+                                          {
+                                            label: "Открыть крупно",
+                                            separatorBefore: true,
+                                            onSelect: () =>
+                                              setLightboxImage({
+                                                src: att.dataUrl!,
+                                                name: att.name,
+                                              }),
+                                          },
+                                        ],
+                                        { title: att.name, subtitle: formatAttachmentSize(att.size) }
+                                      )
+                                    }
+                                    className="relative overflow-hidden rounded-xl border border-white/[0.15] bg-black/30 cursor-zoom-in block"
+                                    title={`${att.name} (${formatAttachmentSize(att.size)})`}
+                                  >
+                                    <img
+                                      src={att.dataUrl}
+                                      alt={att.name}
+                                      className="max-w-[220px] max-h-[160px] object-cover block group-hover/img:scale-[1.02] transition"
+                                    />
+                                  </button>
+                                  {isEditingMsg && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingAttachments((prev) =>
+                                          prev.filter((item) => item.id !== att.id)
+                                        )
+                                      }
+                                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#10121a] border border-white/25 hover:bg-rose-500/80 text-zinc-200 hover:text-white flex items-center justify-center shadow cursor-pointer transition"
+                                      title="Убрать вложение"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                <div
+                                  key={att.id}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-black/30 border border-white/[0.12] px-2.5 py-1.5 text-xs text-zinc-200 max-w-[260px]"
+                                  title={att.savedPath || att.name}
+                                >
+                                  {att.kind === "text" ? (
+                                    <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                                  ) : (
+                                    <File className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                                  )}
+                                  <span className="truncate font-mono text-[11px]">{att.name}</span>
+                                  <span className="text-[10px] text-zinc-400 shrink-0">
+                                    {formatAttachmentSize(att.size)}
+                                  </span>
+                                  {isEditingMsg && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingAttachments((prev) =>
+                                          prev.filter((item) => item.id !== att.id)
+                                        )
+                                      }
+                                      className="ml-0.5 p-0.5 rounded hover:bg-white/[0.14] text-zinc-400 hover:text-rose-300 cursor-pointer transition shrink-0"
+                                      title="Убрать вложение"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              )
+                            )}
+                            {isEditingMsg && editingAttachments.length < MAX_CHAT_ATTACHMENTS && (
+                              <>
+                                <input
+                                  ref={editFileInputRef}
+                                  type="file"
+                                  multiple
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    if (e.target.files?.length) {
+                                      handleEditAddFiles(e.target.files).catch(() => {})
+                                    }
+                                    e.target.value = ""
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => editFileInputRef.current?.click()}
+                                  className="inline-flex items-center gap-1 rounded-xl border border-dashed border-white/[0.2] hover:border-white/[0.38] bg-black/20 hover:bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:text-white cursor-pointer transition"
+                                  title="Добавить файл или изображение"
+                                >
+                                  <Paperclip className="w-3 h-3" />
+                                  <span>Вложение</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                        {isEditingMsg ? (
                           <textarea
                             autoFocus
-                            rows={3}
+                            rows={Math.max(2, Math.min(12, editingText.split("\n").length + 1))}
                             value={editingText}
                             onChange={(e) => setEditingText(e.target.value)}
+                            onPaste={(e) => {
+                              const items = e.clipboardData?.files
+                              if (items && items.length > 0) {
+                                e.preventDefault()
+                                handleEditAddFiles(items).catch(() => {})
+                              }
+                            }}
                             onKeyDown={(e) => {
                               if (
                                 e.key === "Enter" &&
@@ -2751,196 +2934,89 @@ export function WorkspaceView({
                                 e.preventDefault()
                                 handleSaveEditedMessage(m.id)
                               } else if (e.key === "Escape") {
-                                setEditingMsgId(null)
+                                cancelEditingMessage()
                               }
                             }}
-                            className="w-full resize-none rounded-xl bg-[#0b0c14] border border-white/[0.1] p-2.5 text-sm text-zinc-100 focus:outline-none focus:border-violet-500/60"
+                            placeholder="Текст сообщения..."
+                            className="w-full resize-none bg-transparent border-0 p-0 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none whitespace-pre-wrap break-words"
                           />
-                          <div className="flex items-center justify-end gap-2 text-xs">
-                            <button
-                              type="button"
-                              onClick={() => setEditingMsgId(null)}
-                              className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 cursor-pointer whitespace-nowrap"
-                            >
-                              Отмена
-                            </button>
-                            <button
-                              type="button"
-                              disabled={actionBusyId === m.id || !editingText.trim()}
-                              onClick={() => handleSaveEditedMessage(m.id)}
-                              className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white font-semibold cursor-pointer whitespace-nowrap"
-                            >
-                              Сохранить и перезапустить
-                            </button>
-                          </div>
+                        ) : (
+                          m.content && (
+                            <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] min-w-0">
+                              {m.content}
+                            </div>
+                          )
+                        )}
+                      </div>
+                      {isEditingMsg ? (
+                        <div className="flex items-center justify-end gap-1.5 pt-0.5 pr-0.5">
+                          <button
+                            type="button"
+                            onClick={cancelEditingMessage}
+                            className="px-3 py-1 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer whitespace-nowrap transition"
+                          >
+                            Отмена
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              actionBusyId === m.id ||
+                              (!editingText.trim() && editingAttachments.length === 0)
+                            }
+                            onClick={() => handleSaveEditedMessage(m.id)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-xl bg-white hover:bg-zinc-200 disabled:opacity-40 text-xs font-semibold text-black cursor-pointer whitespace-nowrap shadow-sm transition"
+                          >
+                            <Send className="w-3 h-3" />
+                            <span>Отправить</span>
+                          </button>
                         </div>
                       ) : (
-                        <>
-                          <div
-                            onContextMenu={(event) =>
-                              openContextMenu(
-                                event,
-                                [
-                                  {
-                                    label: "Копировать сообщение",
-                                    hint: "⌘C",
-                                    icon: <Copy className="w-3.5 h-3.5" />,
-                                    onSelect: () => copyText(m.content, "Сообщение скопировано"),
-                                  },
-                                  {
-                                    label: "Копировать как цитату",
-                                    onSelect: () =>
-                                      copyText(
-                                        m.content
-                                          .split("\n")
-                                          .map((line) => `> ${line}`)
-                                          .join("\n"),
-                                        "Цитата скопирована"
-                                      ),
-                                  },
-                                  {
-                                    label: "Редактировать и перезапустить",
-                                    separatorBefore: true,
-                                    icon: <Pencil className="w-3.5 h-3.5" />,
-                                    disabled: m.id !== (messages[messages.length - 1]?.id ?? ""),
-                                    onSelect: () => {
-                                      setEditingMsgId(m.id)
-                                      setEditingText(m.content)
-                                    },
-                                  },
-                                ],
-                                { title: "Сообщение", subtitle: `${m.content.length} симв.` }
-                              )
-                            }
-                            className="lg-chat-bubble max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border border-violet-500/35 px-4 py-3 text-sm text-zinc-100 space-y-2"
-                          >
-                            {m.attachments && m.attachments.length > 0 && (
-                              <div className="flex flex-wrap gap-2">
-                                {m.attachments.map((att) =>
-                                  att.kind === "image" && att.dataUrl ? (
-                                    <button
-                                      key={att.id}
-                                      type="button"
-                                      onClick={() =>
-                                        setLightboxImage({ src: att.dataUrl!, name: att.name })
-                                      }
-                                      onContextMenu={(event) =>
-                                        openContextMenu(
-                                          event,
-                                          [
-                                            {
-                                              label: "Копировать изображение",
-                                              hint: "⌘C",
-                                              icon: <Copy className="w-3.5 h-3.5" />,
-                                              onSelect: () => copyImageFromSrc(att.dataUrl!),
-                                            },
-                                            {
-                                              label: "Сохранить изображение…",
-                                              icon: <Download className="w-3.5 h-3.5" />,
-                                              onSelect: () =>
-                                                downloadFromSrc(
-                                                  att.dataUrl!,
-                                                  att.name || guessFileName(att.dataUrl!, "image")
-                                                ),
-                                            },
-                                            {
-                                              label: "Открыть крупно",
-                                              separatorBefore: true,
-                                              onSelect: () =>
-                                                setLightboxImage({
-                                                  src: att.dataUrl!,
-                                                  name: att.name,
-                                                }),
-                                            },
-                                          ],
-                                          { title: att.name, subtitle: formatAttachmentSize(att.size) }
-                                        )
-                                      }
-                                      className="group/img relative overflow-hidden rounded-xl border border-white/[0.15] bg-black/30 cursor-zoom-in"
-                                      title={`${att.name} (${formatAttachmentSize(att.size)})`}
-                                    >
-                                      <img
-                                        src={att.dataUrl}
-                                        alt={att.name}
-                                        className="max-w-[220px] max-h-[160px] object-cover block group-hover/img:scale-[1.02] transition"
-                                      />
-                                    </button>
-                                  ) : (
-                                    <div
-                                      key={att.id}
-                                      className="inline-flex items-center gap-1.5 rounded-xl bg-black/30 border border-white/[0.12] px-2.5 py-1.5 text-xs text-zinc-200 max-w-[240px]"
-                                      title={att.savedPath || att.name}
-                                    >
-                                      {att.kind === "text" ? (
-                                        <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                                      ) : (
-                                        <File className="w-3.5 h-3.5 text-violet-300 shrink-0" />
-                                      )}
-                                      <span className="truncate font-mono text-[11px]">{att.name}</span>
-                                      <span className="text-[10px] text-zinc-400 shrink-0">
-                                        {formatAttachmentSize(att.size)}
-                                      </span>
-                                    </div>
-                                  )
+                        uiPrefs.showMessageFooters && (
+                          <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 pr-1 w-full">
+                            {userMetaItems.length > 0 && (
+                              <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[10px] font-mono text-zinc-500 min-w-0">
+                                {userMetaItems.map((item, idx) => (
+                                  <span key={item.key} className="inline-flex items-center gap-1.5 min-w-0">
+                                    {idx > 0 && <span className="text-zinc-600 select-none">·</span>}
+                                    {item.node}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition text-zinc-400 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText(m.id, m.content)}
+                                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                                title={copiedMsgId === m.id ? "Скопировано" : "Копировать сообщение"}
+                              >
+                                {copiedMsgId === m.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
                                 )}
-                              </div>
-                            )}
-                            {m.content && (
-                              <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] min-w-0">
-                                {m.content}
-                              </div>
-                            )}
-                          </div>
-                          {uiPrefs.showMessageFooters && (
-                            <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 pr-1 w-full">
-                              {userMetaItems.length > 0 && (
-                                <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[10px] font-mono text-zinc-500 min-w-0">
-                                  {userMetaItems.map((item, idx) => (
-                                    <span key={item.key} className="inline-flex items-center gap-1.5 min-w-0">
-                                      {idx > 0 && <span className="text-zinc-600 select-none">·</span>}
-                                      {item.node}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                              <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition text-zinc-400 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopyText(m.id, m.content)}
-                                  className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                                  title={copiedMsgId === m.id ? "Скопировано" : "Копировать сообщение"}
-                                >
-                                  {copiedMsgId === m.id ? (
-                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={actionBusyId === m.id}
-                                  onClick={() => {
-                                    setEditingMsgId(m.id)
-                                    setEditingText(m.content)
-                                  }}
-                                  className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                                  title="Изменить запрос и перезапустить отсюда"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={actionBusyId === m.id}
-                                  onClick={() => handleRevertMessage(m, true)}
-                                  className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
-                                  title="Отменить этот шаг и откатить изменения файлов в песочнице"
-                                >
-                                  <Undo2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={actionBusyId === m.id}
+                                onClick={() => startEditingMessage(m)}
+                                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
+                                title="Изменить запрос и перезапустить отсюда"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={actionBusyId === m.id}
+                                onClick={() => handleRevertMessage(m, true)}
+                                className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
+                                title="Отменить этот шаг и откатить изменения файлов в песочнице"
+                              >
+                                <Undo2 className="w-3.5 h-3.5" />
+                              </button>
                             </div>
-                          )}
-                        </>
+                          </div>
+                        )
                       )}
                     </div>
                   </div>
@@ -2972,6 +3048,22 @@ export function WorkspaceView({
           )}
           </div>
           </div>
+
+          {activePlan && (
+            <PlanTrackerWidget
+              plan={activePlan}
+              isRunning={activeSession?.status === "running"}
+            />
+          )}
+          {!initialLoading && !sessionLoading && effectiveTurnIndex.length >= 2 && (
+            <MessageScrubRail
+              turns={effectiveTurnIndex}
+              loadedMinSeq={oldestSeq}
+              scrollContainerRef={scrollRef}
+              onJumpToSeq={handleJumpToTurnSeq}
+              loadingOlder={loadingOlderMessages}
+            />
+          )}
 
           {/* Scroll-to-bottom button — clean bottom-right inside the messages feed */}
           {showScrollBottom && (
@@ -3184,6 +3276,9 @@ export function WorkspaceView({
               replacePreviewFile(null)
               setEditableDraft(null)
             }}
+            tempDirPath={activeTempDir?.location === "pc_appdata" ? activeTempDir.path : undefined}
+            projectRootPath={activeProject?.rootPath || undefined}
+            sandboxPath={activeSession?.sandboxPath || undefined}
           />
         </>
       )}

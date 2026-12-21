@@ -175,7 +175,7 @@ export function SubagentsPanel({
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="font-mono text-[10px] text-zinc-500">
-                    {run.step}/{run.maxSteps}
+                    {run.maxSteps > 0 ? `${run.step}/${run.maxSteps}` : `шаг ${run.step}`}
                   </span>
                   {run.status === "running" && onStopSubagent && (
                     <button
@@ -222,8 +222,10 @@ export function SubagentsPanel({
                   {selectedSummary.role || selectedSummary.name}
                 </div>
                 <div className="text-[10px] font-mono text-zinc-500 truncate">
-                  @{selectedSummary.name} · {selectedSummary.model} · шаг {selectedSummary.step}/
-                  {selectedSummary.maxSteps}
+                  @{selectedSummary.name} · {selectedSummary.model} ·{" "}
+                  {selectedSummary.maxSteps > 0
+                    ? `шаг ${selectedSummary.step}/${selectedSummary.maxSteps}`
+                    : `шаг ${selectedSummary.step}`}
                 </div>
               </div>
             </div>

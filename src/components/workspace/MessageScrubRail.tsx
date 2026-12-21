@@ -41,37 +41,40 @@ export function MessageScrubRail({
   const [pointerRatio, setPointerRatio] = useState<number>(0.5)
 
   // Keep active tick synced with the currently visible user prompt in the chat viewport
-  const syncActiveFromScroll = useCallback(() => {
-    if (isHoveringRef.current) return
-    const container = scrollContainerRef.current
-    if (!container) return
-    const nodes = container.querySelectorAll<HTMLElement>("[data-lg-user-seq]")
-    if (nodes.length === 0) return
+  const syncActiveFromScroll = useCallback(
+    (force = false) => {
+      if (isHoveringRef.current && !force) return
+      const container = scrollContainerRef.current
+      if (!container) return
+      const nodes = container.querySelectorAll<HTMLElement>("[data-lg-user-seq]")
+      if (nodes.length === 0) return
 
-    const containerRect = container.getBoundingClientRect()
-    const anchorY = containerRect.top + Math.min(180, containerRect.height * 0.3)
-    let bestSeq: number | null = null
-    let bestDist = Infinity
+      const containerRect = container.getBoundingClientRect()
+      const anchorY = containerRect.top + Math.min(180, containerRect.height * 0.3)
+      let bestSeq: number | null = null
+      let bestDist = Infinity
 
-    for (const node of nodes) {
-      const seq = Number(node.dataset.lgUserSeq || 0)
-      if (!seq) continue
-      const rect = node.getBoundingClientRect()
-      // Prefer the last prompt at or above the reading anchor line
-      if (rect.top <= anchorY + 24) {
-        bestSeq = seq
-      } else if (bestSeq === null) {
-        const d = Math.abs(rect.top - anchorY)
-        if (d < bestDist) {
-          bestDist = d
+      for (const node of nodes) {
+        const seq = Number(node.dataset.lgUserSeq || 0)
+        if (!seq) continue
+        const rect = node.getBoundingClientRect()
+        // Prefer the last prompt at or above the reading anchor line
+        if (rect.top <= anchorY + 24) {
           bestSeq = seq
+        } else if (bestSeq === null) {
+          const d = Math.abs(rect.top - anchorY)
+          if (d < bestDist) {
+            bestDist = d
+            bestSeq = seq
+          }
         }
       }
-    }
-    if (bestSeq !== null) {
-      setActiveSeq((prev) => (prev === bestSeq ? prev : bestSeq))
-    }
-  }, [scrollContainerRef])
+      if (bestSeq !== null) {
+        setActiveSeq((prev) => (prev === bestSeq ? prev : bestSeq))
+      }
+    },
+    [scrollContainerRef]
+  )
 
   useEffect(() => {
     const container = scrollContainerRef.current
@@ -97,6 +100,43 @@ export function MessageScrubRail({
       if (scrubRafRef.current !== null) cancelAnimationFrame(scrubRafRef.current)
     }
   }, [])
+
+  // Allow mouse-wheel scrolling directly over the right-side scrub rail (scrolls the chat feed smoothly
+  // in place and keeps the active tick & preview synchronized with the scrolled prompt).
+  useEffect(() => {
+    const rail = railRef.current
+    if (!rail) return
+    const onWheel = (e: WheelEvent) => {
+      const container = scrollContainerRef.current
+      if (!container) return
+      e.preventDefault()
+      const deltaY = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * container.clientHeight : e.deltaY
+      container.scrollTop += deltaY
+      // Also step the hovered preview smoothly when scrolling the rail directly
+      syncActiveFromScroll(true)
+      const nodes = container.querySelectorAll<HTMLElement>("[data-lg-user-seq]")
+      if (nodes.length > 0 && turns.length > 0) {
+        const cRect = container.getBoundingClientRect()
+        const anchorY = cRect.top + Math.min(180, cRect.height * 0.3)
+        let bestSeq: number | null = null
+        for (const node of nodes) {
+          const seq = Number(node.dataset.lgUserSeq || 0)
+          if (!seq) continue
+          if (node.getBoundingClientRect().top <= anchorY + 24) bestSeq = seq
+        }
+        if (bestSeq !== null) {
+          const idx = turns.findIndex((t) => t.seq === bestSeq)
+          if (idx >= 0) {
+            setHoveredIdx(idx)
+            setPointerRatio(turns.length > 1 ? idx / (turns.length - 1) : 0.5)
+            lastScrubSeqRef.current = bestSeq
+          }
+        }
+      }
+    }
+    rail.addEventListener("wheel", onWheel, { passive: false })
+    return () => rail.removeEventListener("wheel", onWheel)
+  }, [scrollContainerRef, syncActiveFromScroll, turns])
 
   const scrollToLoadedSeq = useCallback(
     (seq: number) => {
@@ -181,8 +221,6 @@ export function MessageScrubRail({
   const ultraDense = turns.length > 75
 
   const hoveredItem = hoveredIdx !== null ? turns[hoveredIdx] || null : null
-  const hoveredIsLoaded =
-    hoveredItem !== null && (loadedMinSeq === null || hoveredItem.seq >= loadedMinSeq)
   const hoveredTs = useMemo(
     () => (hoveredItem ? formatMessageTimestamp(hoveredItem.createdAt) : null),
     [hoveredItem]
@@ -192,28 +230,26 @@ export function MessageScrubRail({
 
   return (
     <div
-      className="absolute right-1.5 top-1/2 -translate-y-1/2 z-30 flex items-center select-none pointer-events-none"
+      className="absolute right-1.5 top-1/2 -translate-y-1/2 z-40 flex items-center select-none pointer-events-none"
       style={{ maxHeight: "62%" }}
     >
       {/* Floating hovered prompt preview tooltip */}
       {hoveredItem && (
         <div
-          className="pointer-events-none mr-2 w-[260px] max-w-[44vw] rounded-xl border border-white/[0.15] bg-[#11121a]/96 backdrop-blur-xl px-3 py-2 shadow-2xl shadow-black/85 transition-[transform,opacity] duration-100"
+          className="pointer-events-none mr-2 w-[268px] max-w-[44vw] rounded-xl border border-white/[0.15] bg-[#11121a]/96 backdrop-blur-xl px-3 py-2 shadow-2xl shadow-black/85 transition-[transform,opacity] duration-100"
           style={{
             transform: `translateY(${Math.round((pointerRatio - 0.5) * Math.min(220, turns.length * 8))}px)`,
           }}
         >
-          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 mb-1">
-            <span className="text-zinc-200 font-semibold">
+          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 mb-1 whitespace-nowrap">
+            <span className="text-zinc-200 font-semibold shrink-0">
               #{hoveredItem.index} / {turns.length}
             </span>
-            <div className="flex items-center gap-1.5">
-              {!hoveredIsLoaded && (
-                <span className="px-1.5 py-0.2 rounded bg-white/[0.07] text-zinc-300 border border-white/[0.1]">
-                  {loadingOlder ? "Загрузка..." : "Клик — перейти"}
-                </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {loadingOlder && (
+                <span className="text-[10px] text-zinc-400">Загрузка…</span>
               )}
-              {hoveredTs && <span>{hoveredTs.short}</span>}
+              {hoveredTs && <span className="text-zinc-400">{hoveredTs.short}</span>}
             </div>
           </div>
           <div className="text-xs text-zinc-100 leading-snug line-clamp-2 break-words">

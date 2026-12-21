@@ -1925,18 +1925,19 @@ export function SettingsModal({
                           />
                         </div>
                         <div className="flex items-center justify-between gap-4 py-2">
-                          <div className="text-xs font-medium text-zinc-100">Макс. шагов на сабагента (1–25)</div>
+                          <div className="text-xs font-medium text-zinc-100">Макс. шагов на сабагента (0 = без лимита)</div>
                           <input
                             type="number"
-                            min={1}
-                            max={25}
-                            value={serverSettings.maxSubagentSteps ?? 15}
-                            onChange={(e) =>
+                            min={0}
+                            max={200}
+                            value={serverSettings.maxSubagentSteps ?? 0}
+                            onChange={(e) => {
+                              const raw = Number(e.target.value)
                               patchServerField(
                                 "maxSubagentSteps",
-                                Math.max(1, Math.min(25, Number(e.target.value) || 15))
+                                Number.isFinite(raw) ? Math.max(0, Math.min(200, Math.round(raw))) : 0
                               )
-                            }
+                            }}
                             className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono"
                           />
                         </div>

@@ -295,13 +295,13 @@ export function SessionResourcesModal({
                   Стоимость
                 </div>
                 <div className="mt-1 text-2xl font-semibold text-emerald-300 tabular-nums leading-none">
-                  {pureSubscription ? formatMoney(0, currency) : formatUsd(costUsd)}
+                  {formatUsd(costUsd)}
                 </div>
                 <div className="mt-1 text-[10px] text-zinc-500">
                   {pureSubscription
-                    ? "включено в подписку"
+                    ? "оценка по тарифу (подписка)"
                     : mixedSubscription
-                      ? "платные API-шаги (часть по подписке)"
+                      ? "оценка по тарифу (API + подписка)"
                       : "оценка по тарифу модели"}
                 </div>
               </div>
