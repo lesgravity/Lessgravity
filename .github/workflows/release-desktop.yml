@@ -1,12 +1,12 @@
 name: CI & Release Desktop
 
-# Runs on every push to main, every PR and on demand.
-# - verify: typecheck + production build must pass
-# - notify-docker-web: dispatches `web-updated` to lesgravity/lessgravity-engine so the
-#                      Docker image automatically rebuilds with the latest Web UI
-# - build:  Windows / Linux / macOS artifacts are produced natively with 2-digit versioning (MAJOR.MINOR)
-# - release: on main (or manual dispatch with release=true) artifacts are published to GitHub
-#            Releases under a clean 2-digit tag (v2.0, v2.1, ...)
+# Streamlined 5-job pipeline (down from 7):
+# - build-linux:   typecheck + build + smoke test + notify Engine Docker Web UI + Linux AppImage/deb
+# - build-windows: Windows portable .exe (runs in parallel)
+# - build-macos:   Apple Silicon (arm64) dmg/zip on macos-26 (runs in parallel)
+# - build-macos-fallback: if GitHub's arm64 macOS pool hits capacity limits, cross-packs the
+#                         exact same Apple Silicon (arm64) dmg/zip on the separate macos-26-intel pool
+# - publish-release: publishes all artifacts under the 2-digit version tag (v2.xx)
 on:
   push:
     branches: [main]
@@ -31,15 +31,18 @@ env:
   CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
 jobs:
-  verify:
-    name: Verify (typecheck + build)
+  build-linux:
+    name: Verify & Build Linux
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - uses: ./.github/actions/prepare-version
       - run: npm ci
       - name: Typecheck
         run: npm run typecheck
@@ -50,15 +53,9 @@ jobs:
           test -f dist/index.html
           test -f dist-electron/main.cjs
           test -f dist-electron/preload.cjs
-
-  notify-docker-web:
-    name: Trigger Engine Docker Web UI Rebuild
-    needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - name: Dispatch web-updated to lesgravity/lessgravity-engine
+      - name: Trigger Engine Docker Web UI Rebuild
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         env:
           DISPATCH_TOKEN: ${{ secrets.ENGINE_DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
@@ -75,10 +72,20 @@ jobs:
           if [ "${STATUS}" != "204" ]; then
             echo "::notice::Cross-repo dispatch returned HTTP ${STATUS}. Add ENGINE_DISPATCH_TOKEN secret with repo scope to auto-trigger Docker rebuilds on frontend push."
           fi
+      - name: Package Linux (AppImage + deb)
+        run: node scripts/run-builder.mjs --linux AppImage deb --x64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: |
+            release/*.AppImage
+            release/*.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
 
   build-windows:
     name: Build Windows (.exe)
-    needs: verify
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -100,39 +107,11 @@ jobs:
           compression-level: 0
           retention-days: 14
 
-  build-linux:
-    name: Build Linux (AppImage + deb)
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: ./.github/actions/prepare-version
-      - run: npm ci
-      - run: npm run build
-      - run: node scripts/run-builder.mjs --linux AppImage deb --x64 --publish never
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-artifacts
-          path: |
-            release/*.AppImage
-            release/*.deb
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-
   build-macos:
     name: Build macOS (arm64)
-    needs: verify
-    # Apple Silicon (arm64) only — Intel x64 macOS builds are dropped.
-    # Uses macos-14 (M1) first because macos-15/macos-latest queues frequently hit
-    # hosted runner capacity limits, with automatic fallback to macos-15.
-    runs-on: macos-14
+    # macos-26 is GitHub's primary 2026 Apple Silicon pool (macos-14 was retired Nov 2026).
+    # Produces Apple Silicon (arm64) dmg + zip only.
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -143,13 +122,12 @@ jobs:
           artifact-name: macos-artifacts
 
   build-macos-fallback:
-    name: Build macOS Fallback (macos-15 arm64)
-    needs: [verify, build-macos]
-    if: >-
-      always() &&
-      needs.verify.result == 'success' &&
-      needs.build-macos.result != 'success'
-    runs-on: macos-15
+    name: Build macOS Fallback (arm64)
+    needs: [build-macos]
+    if: always() && needs.build-macos.result != 'success'
+    # Separate Intel hardware pool (not affected by GitHub arm64 queue exhaustion),
+    # cross-packages the exact same Apple Silicon (--arm64) dmg + zip (zero x64 output).
+    runs-on: macos-26-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -161,12 +139,12 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-linux, build-macos, build-macos-fallback]
+    needs: [build-linux, build-windows, build-macos, build-macos-fallback]
     runs-on: ubuntu-latest
     if: >-
       always() &&
-      needs.build-windows.result == 'success' &&
       needs.build-linux.result == 'success' &&
+      needs.build-windows.result == 'success' &&
       (needs.build-macos.result == 'success' || needs.build-macos-fallback.result == 'success') &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release))
     steps:
