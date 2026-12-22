@@ -996,6 +996,13 @@ export function App() {
             description: parts.join(" · "),
           })
         }
+      } else if (event.type === "pc_bridge.status") {
+        const nextOnline = Boolean(p.online)
+        setAuth((prev) =>
+          prev && prev.server.pcOnline !== nextOnline
+            ? { ...prev, server: { ...prev.server, pcOnline: nextOnline } }
+            : prev
+        )
       } else if (event.type === "pc_approval.requested") {
         const toolName = typeof p.toolName === "string" ? p.toolName : "действие на ПК"
         const reason = typeof p.reason === "string" ? p.reason : toolName

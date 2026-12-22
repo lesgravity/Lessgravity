@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell } from "electron"
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, shell, Tray } from "electron"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -40,11 +40,95 @@ if (!gotSingleInstanceLock) {
 }
 
 let mainWindow: BrowserWindow | null = null
+let tray: Tray | null = null
+let isQuitting = false
 let dockerManager: DockerDeployManager
 let pcBridge: PcBridgeClient
 let desktopUpdater: DesktopUpdater
 let desktopPluginRuntime: DesktopPluginRuntime
 let profilesPath: string
+
+function showMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    return
+  }
+  createWindow()
+}
+
+function buildTrayIcon(): Electron.NativeImage {
+  const iconCandidate = join(__dirname, "../build/icon.png")
+  if (existsSync(iconCandidate)) {
+    const img = nativeImage.createFromPath(iconCandidate)
+    if (!img.isEmpty()) {
+      const size = process.platform === "darwin" ? 18 : process.platform === "win32" ? 16 : 22
+      return img.resize({ width: size, height: size, quality: "best" })
+    }
+  }
+  return nativeImage.createEmpty()
+}
+
+function updateTrayMenu(): void {
+  if (!tray) return
+  const st = pcBridge?.getState()
+  const bridgeLabel = st
+    ? st.connected
+      ? `PC Bridge: подключён (${st.hostname})`
+      : st.enabled
+        ? "PC Bridge: ожидание подключения"
+        : "PC Bridge: выключен"
+    : "PC Bridge: инициализация"
+  tray.setToolTip(`Lessgravity — ${bridgeLabel}`)
+  const menu = Menu.buildFromTemplate([
+    { label: "Lessgravity", enabled: false },
+    { label: bridgeLabel, enabled: false },
+    { type: "separator" },
+    {
+      label: "Открыть окно",
+      click: () => showMainWindow(),
+    },
+    ...(st
+      ? [
+          {
+            label: "PC Bridge",
+            type: "checkbox" as const,
+            checked: st.enabled,
+            click: () => {
+              pcBridge?.setEnabled(!st.enabled)
+              updateTrayMenu()
+            },
+          },
+        ]
+      : []),
+    { type: "separator" },
+    {
+      label: "Закрыть",
+      click: () => {
+        isQuitting = true
+        app.quit()
+      },
+    },
+  ])
+  tray.setContextMenu(menu)
+}
+
+function setupTray(): void {
+  // Windows & Linux: keep Lessgravity alive in system tray (bottom-right on Windows) until user clicks "Закрыть".
+  // macOS: stays natively alive in the Dock (and keeps PC Bridge online) until explicit Cmd+Q / Dock Quit.
+  if (process.platform === "darwin" || tray) return
+  tray = new Tray(buildTrayIcon())
+  updateTrayMenu()
+  tray.on("click", () => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
+      mainWindow.hide()
+    } else {
+      showMainWindow()
+    }
+  })
+  tray.on("double-click", () => showMainWindow())
+}
 
 function loadProfiles(): SavedServerProfile[] {
   if (!existsSync(profilesPath)) return []
@@ -155,6 +239,24 @@ function createWindow(): void {
     return { action: "deny" }
   })
 
+  mainWindow.on("close", (event) => {
+    if (isQuitting) return
+    // Keep app + PC Bridge running in background until explicitly quit:
+    // - macOS: hide window to Dock until Cmd+Q / Quit (exiting fullscreen cleanly first)
+    // - Windows/Linux: hide window to system tray until Tray -> "Закрыть"
+    event.preventDefault()
+    if (process.platform === "darwin" && mainWindow?.isFullScreen()) {
+      mainWindow.once("leave-full-screen", () => {
+        if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.hide()
+        }
+      })
+      mainWindow.setFullScreen(false)
+    } else {
+      mainWindow?.hide()
+    }
+  })
+
   mainWindow.on("closed", () => {
     mainWindow = null
   })
@@ -191,6 +293,11 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("pc-bridge:state", state)
     }
+    updateTrayMenu()
+  })
+  setupTray()
+  powerMonitor.on("resume", () => {
+    pcBridge?.handleSystemResume()
   })
   desktopUpdater = new DesktopUpdater(userData)
   desktopPluginRuntime = new DesktopPluginRuntime(userData)
@@ -379,6 +486,10 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   ipcMain.handle("updater:get-progress", () => desktopUpdater.getProgress())
   ipcMain.handle("updater:cancel", () => desktopUpdater.cancelActiveDownload())
   ipcMain.handle("updater:relaunch", () => {
+    isQuitting = true
+    tray?.destroy()
+    tray = null
+    pcBridge?.shutdown()
     desktopUpdater.relaunchApp()
     return true
   })
@@ -559,12 +670,16 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 })
 
 app.on("before-quit", () => {
+  isQuitting = true
+  tray?.destroy()
+  tray = null
   void cancelActiveOAuthHelper()
   pcBridge?.shutdown()
 })
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
+  // Stay running in background (Dock on macOS, System Tray on Windows/Linux) until explicit Quit / "Закрыть"
+  if (isQuitting) {
     app.quit()
   }
 })

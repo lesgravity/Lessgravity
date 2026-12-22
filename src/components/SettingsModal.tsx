@@ -12,11 +12,14 @@ import {
   Eye,
   EyeOff,
   FolderOpen,
+  GitBranch,
   Globe,
+  KeyRound,
   Languages,
   Laptop,
   Loader2,
   Play,
+  Plus,
   Puzzle,
   RefreshCw,
   RotateCw,
@@ -50,6 +53,8 @@ import type {
   DockerStatus,
   DockerUpdateProgress,
   EffortLevel,
+  GitCredentialRecord,
+  GitProviderKind,
   InstalledPlugin,
   PcBridgeState,
   PcPermissionMode,
@@ -79,6 +84,7 @@ export type SettingsSectionId =
   | "general"
   | "agent"
   | "sandbox"
+  | "git"
   | "import"
   | "gateway"
   | "updates"
@@ -112,6 +118,7 @@ const CORE_SECTIONS: Array<{
     | "settings.section.interface"
     | "settings.section.agent"
     | "settings.section.sandbox"
+    | "settings.section.git"
     | "settings.section.import"
     | "settings.section.gateway"
     | "settings.section.updates"
@@ -132,6 +139,7 @@ const CORE_SECTIONS: Array<{
   },
   { id: "agent", labelKey: "settings.section.agent", keywords: "контекст сжатие ротация модели сабагенты системный промпт effort", icon: Bot },
   { id: "sandbox", labelKey: "settings.section.sandbox", keywords: "песочница изоляция терминалы харнессы плагины cli токены bridge безопасность", icon: Terminal },
+  { id: "git", labelKey: "settings.section.git", keywords: "git github gitlab bitbucket gitea репозитории токен pat push pull clone синхронизация", icon: GitBranch },
   { id: "import", labelKey: "settings.section.import", keywords: "импорт claude codex antigravity gemini copilot zcode сессии проекты", icon: Download },
   { id: "gateway", labelKey: "settings.section.gateway", keywords: "postgresql бд база прокси автороутер auto-router smart-dns doh ipv4 квоты логи lan сеть порт проброс внешний 0.0.0.0", icon: Database },
   { id: "updates", labelKey: "settings.section.updates", keywords: "версия автообновление docker клиент сервер релиз update version", icon: ArrowUpCircle },
@@ -235,13 +243,29 @@ export function SettingsModal({
   const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null)
   const [togglingLan, setTogglingLan] = useState(false)
 
+  // Git encrypted token credentials
+  const [gitCreds, setGitCreds] = useState<GitCredentialRecord[]>([])
+  const [gitAuthAllowed, setGitAuthAllowed] = useState(true)
+  const [gitLoading, setGitLoading] = useState(false)
+  const [gitSaving, setGitSaving] = useState(false)
+  const [gitTestingId, setGitTestingId] = useState<string | null>(null)
+  const [gitProvider, setGitProvider] = useState<GitProviderKind>("github")
+  const [gitHost, setGitHost] = useState("github.com")
+  const [gitLabel, setGitLabel] = useState("")
+  const [gitUsername, setGitUsername] = useState("x-access-token")
+  const [gitToken, setGitToken] = useState("")
+  const [gitShowToken, setGitShowToken] = useState(false)
+  const [gitAuthorName, setGitAuthorName] = useState("")
+  const [gitAuthorEmail, setGitAuthorEmail] = useState("")
+  const [gitIsShared, setGitIsShared] = useState(false)
+
   const isElectron = Boolean(window.lessgravityDesktop)
   const canManageUpdates = isElectron || isAdmin
 
   const visibleCoreSections = useMemo(
     () =>
       CORE_SECTIONS.filter((s) => {
-        if (s.id === "app" || s.id === "interface" || s.id === "agent" || s.id === "import") {
+        if (s.id === "app" || s.id === "interface" || s.id === "agent" || s.id === "git" || s.id === "import") {
           return true
         }
         if (s.id === "updates") return canManageUpdates
@@ -250,6 +274,104 @@ export function SettingsModal({
       }),
     [isAdmin, isElectron, canManageUpdates]
   )
+
+  async function refreshGitCredentials() {
+    setGitLoading(true)
+    try {
+      const res = await client.get<{
+        credentials: GitCredentialRecord[]
+        allowSandboxGitAuth: boolean
+      }>("/api/git/credentials")
+      setGitCreds(res.credentials || [])
+      setGitAuthAllowed(res.allowSandboxGitAuth !== false)
+    } catch {
+      // ignore on older servers without /api/git/credentials
+    } finally {
+      setGitLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!open || section !== "git") return
+    refreshGitCredentials()
+  }, [open, section])
+
+  async function handleAddGitCredential() {
+    if (!gitToken.trim()) {
+      toast.info("Введите токен доступа (PAT)")
+      return
+    }
+    if (!gitHost.trim()) {
+      toast.info("Укажите хост Git (например github.com)")
+      return
+    }
+    setGitSaving(true)
+    try {
+      const res = await client.post<{ ok: boolean; credential: GitCredentialRecord }>("/api/git/credentials", {
+        provider: gitProvider,
+        host: gitHost.trim(),
+        label: gitLabel.trim() || `${gitProvider} (${gitHost.trim()})`,
+        username: gitUsername.trim() || undefined,
+        token: gitToken.trim(),
+        authorName: gitAuthorName.trim() || undefined,
+        authorEmail: gitAuthorEmail.trim() || undefined,
+        isShared: isAdmin ? gitIsShared : false,
+      })
+      if (res.credential) {
+        setGitCreds((prev) => [res.credential, ...prev])
+      }
+      setGitToken("")
+      setGitLabel("")
+      toast.success("Git-токен зашифрован и сохранён")
+    } catch (err) {
+      toast.error(err, "Не удалось сохранить Git-токен")
+    } finally {
+      setGitSaving(false)
+    }
+  }
+
+  async function handleToggleGitCredential(cred: GitCredentialRecord) {
+    try {
+      const res = await client.patch<{ ok: boolean; credential: GitCredentialRecord }>(
+        `/api/git/credentials/${encodeURIComponent(cred.id)}`,
+        { enabled: !cred.enabled }
+      )
+      if (res.credential) {
+        setGitCreds((prev) => prev.map((c) => (c.id === cred.id ? res.credential : c)))
+      }
+    } catch (err) {
+      toast.error(err, "Не удалось обновить статус токена")
+    }
+  }
+
+  async function handleDeleteGitCredential(cred: GitCredentialRecord) {
+    try {
+      await client.del(`/api/git/credentials/${encodeURIComponent(cred.id)}`)
+      setGitCreds((prev) => prev.filter((c) => c.id !== cred.id))
+      toast.success("Git-токен удалён")
+    } catch (err) {
+      toast.error(err, "Не удалось удалить Git-токен")
+    }
+  }
+
+  async function handleTestGitCredential(cred: GitCredentialRecord) {
+    setGitTestingId(cred.id)
+    try {
+      const res = await client.post<{ ok: boolean; host: string; login?: string; latencyMs: number; error?: string }>(
+        `/api/git/credentials/${encodeURIComponent(cred.id)}/test`,
+        {}
+      )
+      if (res.ok) {
+        toast.success(`Токен активен: ${res.login || cred.username} @ ${res.host} (${res.latencyMs} мс)`)
+      } else {
+        toast.error(res.error || "Проверка токена не прошла")
+      }
+    } catch (err) {
+      toast.error(err, "Ошибка проверки Git-токена")
+    } finally {
+      setGitTestingId(null)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -2059,6 +2181,256 @@ export function SettingsModal({
                         disabled={!isAdmin}
                         onChange={(v) => patchServerField("allowUserHarnesses", v)}
                       />
+                      <ToggleRow
+                        label="Разрешить Git-авторизацию по токенам в песочнице"
+                        desc="Передаёт в песочницу одноразовый локальный тикет GIT_ASKPASS без раскрытия самого PAT"
+                        checked={serverSettings.allowSandboxGitAuth !== false}
+                        disabled={!isAdmin}
+                        onChange={(v) => {
+                          patchServerField("allowSandboxGitAuth", v)
+                          setGitAuthAllowed(v)
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* 3B. GIT CREDENTIALS & REPOSITORY SYNC */}
+                {section === "git" && (
+                  <div className="space-y-4">
+                    {!gitAuthAllowed && (
+                      <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-center gap-2.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>Администратор отключил Git-авторизацию в песочнице на уровне сервера.</span>
+                      </div>
+                    )}
+
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <GitBranch className="w-4 h-4 text-zinc-200" />
+                          <span className="text-xs font-semibold text-white">Добавить Git-токен (PAT)</span>
+                        </div>
+                        <span className="text-[10.5px] text-zinc-500">AES-256-GCM · доступ без ПК</span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">Провайдер</label>
+                          <select
+                            value={gitProvider}
+                            onChange={(e) => {
+                              const next = e.target.value as GitProviderKind
+                              setGitProvider(next)
+                              if (next === "github") {
+                                setGitHost("github.com")
+                                setGitUsername("x-access-token")
+                              } else if (next === "gitlab") {
+                                setGitHost("gitlab.com")
+                                setGitUsername("oauth2")
+                              } else if (next === "bitbucket") {
+                                setGitHost("bitbucket.org")
+                                setGitUsername("x-token-auth")
+                              } else {
+                                setGitUsername("git")
+                              }
+                            }}
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
+                          >
+                            <option value="github">GitHub</option>
+                            <option value="gitlab">GitLab</option>
+                            <option value="bitbucket">Bitbucket</option>
+                            <option value="gitea">Gitea / Forgejo</option>
+                            <option value="custom">Другой HTTPS Git</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">Хост</label>
+                          <input
+                            value={gitHost}
+                            onChange={(e) => setGitHost(e.target.value)}
+                            placeholder="github.com"
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">Название</label>
+                          <input
+                            value={gitLabel}
+                            onChange={(e) => setGitLabel(e.target.value)}
+                            placeholder="Мой GitHub"
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">Username</label>
+                          <input
+                            value={gitUsername}
+                            onChange={(e) => setGitUsername(e.target.value)}
+                            placeholder="x-access-token"
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">Personal Access Token</label>
+                        <div className="relative">
+                          <input
+                            type={gitShowToken ? "text" : "password"}
+                            value={gitToken}
+                            onChange={(e) => setGitToken(e.target.value)}
+                            placeholder="ghp_... / github_pat_... / glpat-..."
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] pl-3 pr-9 py-1.5 text-xs text-zinc-100 font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setGitShowToken((v) => !v)}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                          >
+                            {gitShowToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">Git Author Name (опц.)</label>
+                          <input
+                            value={gitAuthorName}
+                            onChange={(e) => setGitAuthorName(e.target.value)}
+                            placeholder="Artem"
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">Git Author Email (опц.)</label>
+                          <input
+                            value={gitAuthorEmail}
+                            onChange={(e) => setGitAuthorEmail(e.target.value)}
+                            placeholder="you@example.com"
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 pt-1">
+                        {isAdmin ? (
+                          <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={gitIsShared}
+                              onChange={(e) => setGitIsShared(e.target.checked)}
+                              className="rounded border-white/20 bg-[#090a10]"
+                            />
+                            <span>Общий для всех пользователей сервера</span>
+                          </label>
+                        ) : (
+                          <span className="text-[11px] text-zinc-500">Токен доступен только в ваших сессиях</span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={gitSaving || !gitToken.trim()}
+                          onClick={handleAddGitCredential}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/[0.1] hover:bg-white/[0.16] border border-white/[0.14] text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+                        >
+                          {gitSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                          <span>Сохранить токен</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                          <KeyRound className="w-3.5 h-3.5 text-zinc-300" />
+                          <span>Сохранённые токены ({gitCreds.length})</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={refreshGitCredentials}
+                          disabled={gitLoading}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${gitLoading ? "animate-spin" : ""}`} />
+                          <span>Обновить</span>
+                        </button>
+                      </div>
+
+                      {gitCreds.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-white/[0.08] py-6 text-center text-xs text-zinc-500">
+                          Нет подключённых Git-токенов
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {gitCreds.map((c) => (
+                            <div
+                              key={c.id}
+                              className="px-3 py-2.5 rounded-xl bg-[#090a10] border border-white/[0.06] flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-xs font-semibold text-zinc-100">{c.label}</span>
+                                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] font-mono text-[10px] text-zinc-300">
+                                    {c.host}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                                      c.isShared
+                                        ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
+                                        : "bg-white/[0.05] text-zinc-300 border-white/[0.1]"
+                                    }`}
+                                  >
+                                    {c.isShared ? "Общий" : "Личный"}
+                                  </span>
+                                </div>
+                                <div className="text-[10.5px] font-mono text-zinc-500 mt-0.5">
+                                  {c.username} · {c.tokenPrefix}
+                                  {c.authorName || c.authorEmail ? ` · ${c.authorName} <${c.authorEmail}>` : ""}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={gitTestingId === c.id}
+                                  onClick={() => handleTestGitCredential(c)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-zinc-200 cursor-pointer disabled:opacity-40"
+                                >
+                                  {gitTestingId === c.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                  )}
+                                  <span>Проверить</span>
+                                </button>
+                                {c.canEdit && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleGitCredential(c)}
+                                      className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold border cursor-pointer ${
+                                        c.enabled
+                                          ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-200"
+                                          : "bg-zinc-800 border-white/[0.08] text-zinc-400"
+                                      }`}
+                                    >
+                                      {c.enabled ? "ON" : "OFF"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteGitCredential(c)}
+                                      className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                                      title="Удалить"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

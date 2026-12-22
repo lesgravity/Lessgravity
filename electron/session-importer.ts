@@ -541,6 +541,7 @@ function collectBoundedDirFiles(
     maxTotalBytes?: number
     skipNames?: Set<string>
     skipSuffixes?: string[]
+    skipPatterns?: RegExp[]
     countOnly?: boolean
   } = {}
 ): { files: Array<{ path: string; encoding: "base64"; data: string }>; count: number } {
@@ -558,6 +559,7 @@ function collectBoundedDirFiles(
   const maxTotalBytes = opts.maxTotalBytes ?? 8 * 1024 * 1024
   const skipNames = opts.skipNames ?? SKIP_MIGRATE_DIRS
   const skipSuffixes = opts.skipSuffixes ?? []
+  const skipPatterns = opts.skipPatterns ?? []
   const prefix = opts.prefix ? opts.prefix.replace(/^\/+|\/+$/g, "") : ""
 
   const picked: Array<{ rel: string; full: string }> = []
@@ -577,6 +579,7 @@ function collectBoundedDirFiles(
       if (skipNames.has(e.name) || e.name === ".DS_Store") continue
       const lowerName = e.name.toLowerCase()
       if (skipSuffixes.some((sfx) => lowerName.endsWith(sfx))) continue
+      if (skipPatterns.some((re) => re.test(e.name))) continue
       const full = join(dir, e.name)
       try {
         if (e.isSymbolicLink()) continue
@@ -1665,26 +1668,39 @@ function attachAntigravityUploadedImages(
     if (item.size <= 0 || item.size > MAX_FILE_BYTES || totalBytes + item.size > MAX_TOTAL_BYTES) continue
     const isImage = /\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(item.name)
 
-    // Find the earliest user message posted shortly after (or nearest to) the upload timestamp
+    // Find the earliest user message posted shortly after (or nearest to) the upload timestamp.
+    // If no timestamp falls within 30 minutes, fall back to the nearest user message by absolute diff
+    // instead of dumping unrelated old uploads onto the final message.
     let bestMsgIdx = userIndices[userIndices.length - 1].idx
     let bestScore = Infinity
+    let nearestMsgIdx = bestMsgIdx
+    let nearestAbsDiff = Infinity
     for (const u of userIndices) {
       if (!Number.isFinite(u.tsMs)) continue
       const diff = u.tsMs - item.mediaMs
+      const absDiff = Math.abs(diff)
+      if (absDiff < nearestAbsDiff) {
+        nearestAbsDiff = absDiff
+        nearestMsgIdx = u.idx
+      }
       if (diff >= -15_000 && diff <= 30 * 60_000) {
-        const score = diff >= 0 ? diff : Math.abs(diff) + 60_000
+        const score = diff >= 0 ? diff : absDiff + 60_000
         if (score < bestScore) {
           bestScore = score
           bestMsgIdx = u.idx
         }
       }
     }
+    if (!Number.isFinite(bestScore) && nearestAbsDiff < 24 * 60 * 60_000) {
+      bestMsgIdx = nearestMsgIdx
+    }
 
     try {
       const buf = readFileSync(item.full)
       const b64 = buf.toString("base64")
+      const relTempPath = `attachments/${item.name}`
       uploadedTempFiles.push({
-        path: `attachments/${item.name}`,
+        path: relTempPath,
         encoding: "base64",
         data: b64,
       })
@@ -1698,6 +1714,7 @@ function attachAntigravityUploadedImages(
           mimeType: mime,
           size: item.size,
           kind: "image",
+          savedPath: `temp/${relTempPath}`,
           dataUrl: `data:${mime};base64,${b64}`,
         })
       } else if (!isImage && targetMsg.attachments.length < 10) {
@@ -1708,6 +1725,7 @@ function attachAntigravityUploadedImages(
           mimeType: mime,
           size: item.size,
           kind: isText ? "text" : "binary",
+          savedPath: `temp/${relTempPath}`,
         })
       }
       count++
@@ -2088,7 +2106,8 @@ function parseAntigravityFile(
           maxFileBytes: 3.5 * 1024 * 1024,
           maxTotalBytes: 24 * 1024 * 1024,
           skipNames: artifactSkip,
-          skipSuffixes: [".pb", ".metadata.json", ".resolved", ".resolved.0", ".resolved.1"],
+          skipSuffixes: [".pb", ".metadata.json"],
+          skipPatterns: [/\.resolved(?:\.\d+)?$/i],
           countOnly: !fullMode,
         })
       : { files: [], count: 0 }

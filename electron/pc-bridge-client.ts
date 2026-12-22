@@ -917,10 +917,14 @@ export class PcBridgeClient {
   private ws: WebSocket | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private pingTimer: ReturnType<typeof setInterval> | null = null
+  private registerRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private registerDeadlineTimer: ReturnType<typeof setTimeout> | null = null
   private enabled = true
   private serverUrl: string | null = null
   private apiKey: string | null = null
   private readonly clientId: string
+  private registered = false
+  private lastAckAt = 0
   private connected = false
   private lastConnectedAt: string | null = null
   private lastError: string | null = null
@@ -1000,6 +1004,82 @@ export class PcBridgeClient {
     return this.getState()
   }
 
+  private clearRegisterTimers(): void {
+    if (this.registerRetryTimer) {
+      clearTimeout(this.registerRetryTimer)
+      this.registerRetryTimer = null
+    }
+    if (this.registerDeadlineTimer) {
+      clearTimeout(this.registerDeadlineTimer)
+      this.registerDeadlineTimer = null
+    }
+  }
+
+  private sendRegisterPayload(ws: WebSocket, normalizedServerUrl: string): void {
+    if (ws.readyState !== WebSocket.OPEN) return
+    ws.send(
+      JSON.stringify({
+        type: "register",
+        clientId: this.clientId,
+        hostname: os.hostname(),
+        platform: process.platform,
+        arch: process.arch,
+        homeDir: os.homedir(),
+        appDataDir: this.appDataDir,
+        serverUrl: normalizedServerUrl,
+        capabilities: [
+          "pc_list_dir",
+          "pc_read_file",
+          "pc_read_files",
+          "pc_file_outline",
+          "pc_write_file",
+          "pc_edit_file",
+          "pc_apply_patch",
+          "pc_grep",
+          "pc_glob",
+          "pc_delete_file",
+          "pc_run_command",
+          "pc_http_probe",
+          "pc_copy_to_sandbox",
+          "session_temp_list",
+          "session_temp_read",
+          "session_temp_read_raw",
+          "session_temp_write",
+          "session_temp_delete",
+          "session_temp_prune_orphans",
+          "followg_stat_read",
+          "followg_write_file",
+          "followg_delete_file",
+          "followg_scan_tree",
+          "pc_terminal_open",
+          "pc_terminal_exec",
+          "pc_terminal_read",
+          "pc_terminal_write",
+          "pc_terminal_close",
+          "scan_local_apis",
+          "harness_exec",
+          "harness_uninstall",
+        ],
+      })
+    )
+  }
+
+  handleSystemResume(): void {
+    if (!this.enabled || !this.serverUrl || !this.apiKey) return
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.registered) {
+      this.connect()
+      return
+    }
+    try {
+      this.ws.send(JSON.stringify({ type: "heartbeat", timestamp: Date.now() }))
+      if (Date.now() - this.lastAckAt > 45_000) {
+        this.ws.terminate()
+      }
+    } catch {
+      this.connect()
+    }
+  }
+
   private disconnectSocket(): void {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
@@ -1009,6 +1089,7 @@ export class PcBridgeClient {
       clearInterval(this.pingTimer)
       this.pingTimer = null
     }
+    this.clearRegisterTimers()
     this.killAllHarnessProcesses()
     if (this.ws) {
       try {
@@ -1018,6 +1099,7 @@ export class PcBridgeClient {
       }
       this.ws = null
     }
+    this.registered = false
     this.connected = false
   }
 
@@ -1027,69 +1109,52 @@ export class PcBridgeClient {
 
     const normalizedServerUrl = this.serverUrl.replace(/\/+$/, "")
     const wsBase = normalizedServerUrl.replace(/^http/, "ws")
-    const wsUrl = `${wsBase}/ws/pc-bridge?token=${encodeURIComponent(this.apiKey)}`
+    const wsUrl = `${wsBase}/ws/pc-bridge?token=${encodeURIComponent(this.apiKey)}&serverUrl=${encodeURIComponent(normalizedServerUrl)}`
 
     try {
       const ws = new WebSocket(wsUrl)
       this.ws = ws
 
       ws.on("open", () => {
-        this.connected = true
-        this.lastConnectedAt = new Date().toISOString()
+        if (this.ws !== ws) return
+        this.registered = false
+        this.lastAckAt = Date.now()
         this.lastError = null
-        ws.send(
-          JSON.stringify({
-            type: "register",
-            clientId: this.clientId,
-            hostname: os.hostname(),
-            platform: process.platform,
-            arch: process.arch,
-            homeDir: os.homedir(),
-            appDataDir: this.appDataDir,
-            serverUrl: normalizedServerUrl,
-            capabilities: [
-              "pc_list_dir",
-              "pc_read_file",
-              "pc_read_files",
-              "pc_file_outline",
-              "pc_write_file",
-              "pc_edit_file",
-              "pc_apply_patch",
-              "pc_grep",
-              "pc_glob",
-              "pc_delete_file",
-              "pc_run_command",
-              "pc_http_probe",
-              "pc_copy_to_sandbox",
-              "session_temp_list",
-              "session_temp_read",
-              "session_temp_write",
-              "session_temp_delete",
-              "followg_stat_read",
-              "followg_write_file",
-              "followg_delete_file",
-              "followg_scan_tree",
-              "pc_terminal_open",
-              "pc_terminal_exec",
-              "pc_terminal_read",
-              "pc_terminal_write",
-              "pc_terminal_close",
-              "scan_local_apis",
-              "harness_exec",
-              "harness_uninstall",
-            ],
-          })
-        )
-        this.pingTimer = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "heartbeat", timestamp: Date.now() }))
+        this.sendRegisterPayload(ws, normalizedServerUrl)
+
+        this.registerRetryTimer = setTimeout(() => {
+          if (this.ws === ws && !this.registered && ws.readyState === WebSocket.OPEN) {
+            this.sendRegisterPayload(ws, normalizedServerUrl)
           }
+        }, 1_500)
+
+        this.registerDeadlineTimer = setTimeout(() => {
+          if (this.ws === ws && !this.registered && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.terminate()
+            } catch {
+              // ignore
+            }
+          }
+        }, 6_000)
+
+        this.pingTimer = setInterval(() => {
+          if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return
+          if (this.registered && this.lastAckAt > 0 && Date.now() - this.lastAckAt > 45_000) {
+            this.lastError = "PC Bridge heartbeat timeout — reconnecting..."
+            try {
+              ws.terminate()
+            } catch {
+              // ignore
+            }
+            return
+          }
+          ws.send(JSON.stringify({ type: "heartbeat", timestamp: Date.now() }))
         }, 15_000)
-        this.emit()
       })
 
       ws.on("message", (raw) => {
-        this.handleMessage(raw.toString("utf8")).catch((err) => {
+        this.handleMessage(raw.toString("utf8"), ws, normalizedServerUrl).catch((err) => {
           console.error("[PcBridge] Message handler error:", err)
         })
       })
@@ -1097,7 +1162,9 @@ export class PcBridgeClient {
       ws.on("close", () => {
         if (this.ws !== ws) return
         this.ws = null
+        this.registered = false
         this.connected = false
+        this.clearRegisterTimers()
         if (this.pingTimer) {
           clearInterval(this.pingTimer)
           this.pingTimer = null
@@ -1105,7 +1172,7 @@ export class PcBridgeClient {
         this.killAllHarnessProcesses()
         this.emit()
         if (this.enabled && this.serverUrl && this.apiKey) {
-          this.reconnectTimer = setTimeout(() => this.connect(), 5000)
+          this.reconnectTimer = setTimeout(() => this.connect(), 3_000)
         }
       })
 
@@ -1119,7 +1186,7 @@ export class PcBridgeClient {
     }
   }
 
-  private async handleMessage(raw: string): Promise<void> {
+  private async handleMessage(raw: string, ws?: WebSocket, normalizedServerUrl?: string): Promise<void> {
     const msg = JSON.parse(raw) as {
       type: string
       requestId?: string
@@ -1140,6 +1207,45 @@ export class PcBridgeClient {
       extraPorts?: number[]
       extraUrls?: string[]
       timeoutMs?: number
+    }
+
+    if (msg.type === "registered") {
+      this.registered = true
+      this.connected = true
+      this.lastAckAt = Date.now()
+      this.lastConnectedAt = new Date().toISOString()
+      this.lastError = null
+      this.clearRegisterTimers()
+      this.emit()
+      return
+    }
+
+    if (msg.type === "re_register") {
+      this.registered = false
+      if (ws && normalizedServerUrl) {
+        this.sendRegisterPayload(ws, normalizedServerUrl)
+      }
+      return
+    }
+
+    if (msg.type === "heartbeat_ack") {
+      this.lastAckAt = Date.now()
+      if (!this.connected) {
+        this.registered = true
+        this.connected = true
+        this.clearRegisterTimers()
+        this.emit()
+      }
+      return
+    }
+
+    // Any real RPC frame from the server proves registration succeeded (backwards-compat with older servers)
+    this.lastAckAt = Date.now()
+    if (!this.connected) {
+      this.registered = true
+      this.connected = true
+      this.clearRegisterTimers()
+      this.emit()
     }
 
     if (msg.type === "cancel_tool" && msg.requestId) {
@@ -2609,11 +2715,69 @@ export class PcBridgeClient {
 
       case "session_temp_list":
       case "session_temp_read":
+      case "session_temp_read_raw":
       case "session_temp_write":
-      case "session_temp_delete": {
+      case "session_temp_delete":
+      case "session_temp_prune_orphans": {
+        const tempRoot = resolve(this.appDataDir, "session-temp")
+
+        if (toolName === "session_temp_prune_orphans") {
+          const validScopes = new Set(
+            (Array.isArray(args.validScopeKeys) ? args.validScopeKeys : [])
+              .map((v) => String(v || "").replace(/[^a-zA-Z0-9_-]/g, "_"))
+              .filter(Boolean)
+          )
+          const validSessions = new Set(
+            (Array.isArray(args.validSessionIds) ? args.validSessionIds : [])
+              .map((v) => String(v || "").replace(/[^a-zA-Z0-9_-]/g, "_"))
+              .filter(Boolean)
+          )
+          if (!existsSync(tempRoot) || (validScopes.size === 0 && validSessions.size === 0)) {
+            return { ok: true, removedScopes: 0, removedNestedSessions: 0 }
+          }
+          let removedScopes = 0
+          let removedNestedSessions = 0
+          for (const entry of readdirSync(tempRoot, { withFileTypes: true })) {
+            if (!entry.isDirectory() || entry.name.startsWith(".")) continue
+            const full = resolve(tempRoot, entry.name)
+            if (!full.startsWith(tempRoot + sep)) continue
+            const isManaged = entry.name.startsWith("proj_") || entry.name.startsWith("sess_")
+            if (isManaged && !validScopes.has(entry.name)) {
+              try {
+                rmSync(full, { recursive: true, force: true })
+                removedScopes++
+              } catch {
+                // ignore
+              }
+              continue
+            }
+            if (entry.name.startsWith("proj_") && validSessions.size > 0) {
+              try {
+                for (const child of readdirSync(full, { withFileTypes: true })) {
+                  if (!child.isDirectory() || !child.name.startsWith("sess_")) continue
+                  if (!validSessions.has(child.name)) {
+                    rmSync(resolve(full, child.name), { recursive: true, force: true })
+                    removedNestedSessions++
+                  }
+                }
+                if (args.retireLegacyProjectRoots === true) {
+                  for (const legacyName of ["MEMORY.md", "PLAN.md", "NOTES.md"]) {
+                    const legacyFull = resolve(full, legacyName)
+                    if (existsSync(legacyFull)) {
+                      rmSync(legacyFull, { force: true })
+                    }
+                  }
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+          return { ok: true, removedScopes, removedNestedSessions }
+        }
+
         const sessionId = String(args.sessionId || "").replace(/[^a-zA-Z0-9_-]/g, "_")
         if (!sessionId) throw new Error("sessionId is required for session_temp tools")
-        const tempRoot = resolve(this.appDataDir, "session-temp")
         const sessDir = resolve(tempRoot, sessionId)
         if (!sessDir.startsWith(tempRoot + sep)) {
           throw new Error("Invalid session temp directory")
@@ -2632,23 +2796,32 @@ export class PcBridgeClient {
           if (!existsSync(sessDir)) {
             return { ok: true, location: "pc_appdata", dir: sessDir, exists: false, files: [] }
           }
-          const files: Array<{ path: string; type: "file" | "dir"; size: number }> = []
+          const files: Array<{ path: string; type: "file" | "dir"; size: number; mtimeMs?: number }> = []
           const walk = (dir: string, depth: number) => {
-            if (depth > 4 || files.length >= 200) return
-            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (depth > 6 || files.length >= 2000) return
+            let entries
+            try {
+              entries = readdirSync(dir, { withFileTypes: true })
+            } catch {
+              return
+            }
+            for (const entry of entries) {
+              if (files.length >= 2000) break
+              if (entry.name === ".DS_Store" || entry.name === "Thumbs.db") continue
               const full = resolve(dir, entry.name)
-              const rel = relative(sessDir, full)
-              if (entry.isDirectory()) {
-                files.push({ path: rel, type: "dir", size: 0 })
+              let st
+              try {
+                st = statSync(full)
+              } catch {
+                // Skip broken/dangling symlinks or vanished files so they never appear as ghosts
+                continue
+              }
+              const rel = relative(sessDir, full).replace(/\\/g, "/")
+              if (st.isDirectory()) {
+                files.push({ path: rel, type: "dir", size: 0, mtimeMs: st.mtimeMs })
                 walk(full, depth + 1)
-              } else {
-                let size = 0
-                try {
-                  size = statSync(full).size
-                } catch {
-                  // ignore
-                }
-                files.push({ path: rel, type: "file", size })
+              } else if (st.isFile()) {
+                files.push({ path: rel, type: "file", size: st.size, mtimeMs: st.mtimeMs })
               }
             }
           }
@@ -2660,14 +2833,13 @@ export class PcBridgeClient {
           const filename = String(args.filename || "")
           if (!filename.trim()) throw new Error("filename is required")
           const full = safeFilePath(filename)
-          // Lazily create session temp folder ONLY when the model writes a temporary file!
           mkdirSync(dirname(full), { recursive: true })
           const content = String(args.content ?? "")
           writeFileSync(full, content, "utf8")
           return {
             ok: true,
             location: "pc_appdata",
-            path: relative(sessDir, full),
+            path: relative(sessDir, full).replace(/\\/g, "/"),
             fullPath: full,
             bytes: Buffer.byteLength(content, "utf8"),
           }
@@ -2678,25 +2850,71 @@ export class PcBridgeClient {
           const full = safeFilePath(filename)
           if (!existsSync(full)) throw new Error(`Session temp file not found: ${filename}`)
           const st = statSync(full)
-          if (st.size > 512 * 1024) throw new Error(`File too large (${st.size} bytes)`)
+          if (st.isDirectory()) throw new Error(`Path is a directory: ${filename}`)
+          const rel = relative(sessDir, full).replace(/\\/g, "/")
+          if (st.size > 512 * 1024) {
+            const fd = openSync(full, "r")
+            try {
+              const sample = Buffer.alloc(Math.min(st.size, 64 * 1024))
+              const n = readSync(fd, sample, 0, sample.length, 0)
+              return {
+                ok: true,
+                location: "pc_appdata",
+                path: rel,
+                fullPath: full,
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                truncated: true,
+                hasMore: true,
+                content: sample.subarray(0, n).toString("utf8"),
+              }
+            } finally {
+              closeSync(fd)
+            }
+          }
           return {
             ok: true,
             location: "pc_appdata",
-            path: relative(sessDir, full),
+            path: rel,
             fullPath: full,
             size: st.size,
+            mtimeMs: st.mtimeMs,
             content: readFileSync(full, "utf8"),
           }
         }
 
-        // session_temp_delete
-        const filename = String(args.filename || "")
-        const full = safeFilePath(filename)
+        if (toolName === "session_temp_read_raw") {
+          const filename = String(args.filename || "")
+          const full = safeFilePath(filename)
+          if (!existsSync(full)) throw new Error(`Session temp file not found: ${filename}`)
+          const st = statSync(full)
+          if (st.isDirectory()) throw new Error(`Path is a directory: ${filename}`)
+          const maxBytes = Math.min(25 * 1024 * 1024, Math.max(1024, Number(args.maxBytes || 25 * 1024 * 1024)))
+          if (st.size > maxBytes) throw new Error(`File too large (${st.size} bytes)`)
+          return {
+            ok: true,
+            location: "pc_appdata",
+            path: relative(sessDir, full).replace(/\\/g, "/"),
+            fullPath: full,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            dataBase64: readFileSync(full).toString("base64"),
+          }
+        }
+
+        // session_temp_delete (when filename is empty/".", removes entire scope folder!)
+        const filename = String(args.filename || "").trim()
+        const full = filename && filename !== "." ? safeFilePath(filename) : sessDir
         if (!existsSync(full)) {
-          return { ok: true, location: "pc_appdata", deleted: false, path: filename }
+          return { ok: true, location: "pc_appdata", deleted: false, path: filename || "." }
         }
         rmSync(full, { recursive: true, force: true })
-        return { ok: true, location: "pc_appdata", deleted: true, path: relative(sessDir, full) }
+        return {
+          ok: true,
+          location: "pc_appdata",
+          deleted: true,
+          path: full === sessDir ? "." : relative(sessDir, full).replace(/\\/g, "/"),
+        }
       }
 
       case "pc_terminal_open": {

@@ -158,7 +158,7 @@ export function SessionImportPanel({
       const [res, existingRes] = await Promise.all([
         window.lessgravityDesktop.importerScanAiApps(),
         client
-          .get<{ sessions: Array<{ metadata?: { importedFrom?: { externalKey?: string } } }> }>("/api/sessions")
+          .get<{ sessions: Array<{ metadata?: { importedFrom?: { externalKey?: string } } }> }>("/api/sessions?limit=2000")
           .catch(() => ({ sessions: [] })),
       ])
       const alreadyImported = new Set<string>()
@@ -497,24 +497,46 @@ export function SessionImportPanel({
       let importedSubagents = 0
       let importedFiles = 0
       let curIdx = 0
+      const succeededKeys = new Set<string>()
+      const failedItems: string[] = []
 
       // Read & stream 1 PC session at a time to eliminate memory spikes and 413 Body Too Large errors
       for (const s of chosenPc) {
         curIdx++
         if (!window.lessgravityDesktop?.importerReadSessions) continue
-        setProgressText(`Чтение ${curIdx}/${totalCount}: ${s.title}`)
-        const payloads = await window.lessgravityDesktop.importerReadSessions([
-          {
-            externalKey: s.externalKey,
-            sourceApp: s.sourceApp,
-            filePath: s.filePath,
-            projectRootPath: s.projectRootPath,
-            full: true,
-            ...(s.sourceWorkspaceDir ? { sourceWorkspaceDir: s.sourceWorkspaceDir } : {}),
-          },
-        ])
-        for (const item of payloads) {
-          const r = await uploadSessionChunked(item, `Сессия ${curIdx}/${totalCount}: ${item.title.slice(0, 32)}`)
+        try {
+          setProgressText(`Чтение ${curIdx}/${totalCount}: ${s.title}`)
+          const payloads = await window.lessgravityDesktop.importerReadSessions([
+            {
+              externalKey: s.externalKey,
+              sourceApp: s.sourceApp,
+              filePath: s.filePath,
+              projectRootPath: s.projectRootPath,
+              full: true,
+              ...(s.sourceWorkspaceDir ? { sourceWorkspaceDir: s.sourceWorkspaceDir } : {}),
+            },
+          ])
+          for (const item of payloads) {
+            const r = await uploadSessionChunked(item, `Сессия ${curIdx}/${totalCount}: ${item.title.slice(0, 32)}`)
+            importedSessions += r.importedSessions
+            updatedSessions += r.updatedSessions
+            skippedDuplicates += r.skippedDuplicates
+            createdProjects += r.createdProjects
+            importedMessages += r.importedMessages
+            importedSubagents += r.importedSubagents
+            importedFiles += r.importedFiles
+          }
+          succeededKeys.add(s.externalKey)
+        } catch (itemErr) {
+          const msg = itemErr instanceof Error ? itemErr.message : String(itemErr)
+          failedItems.push(`${s.title}: ${msg}`)
+        }
+      }
+
+      for (const b of chosenBundles) {
+        curIdx++
+        try {
+          const r = await uploadSessionChunked(b.item, `Файл ${curIdx}/${totalCount}: ${b.item.title.slice(0, 32)}`)
           importedSessions += r.importedSessions
           updatedSessions += r.updatedSessions
           skippedDuplicates += r.skippedDuplicates
@@ -522,19 +544,23 @@ export function SessionImportPanel({
           importedMessages += r.importedMessages
           importedSubagents += r.importedSubagents
           importedFiles += r.importedFiles
+        } catch (itemErr) {
+          const msg = itemErr instanceof Error ? itemErr.message : String(itemErr)
+          failedItems.push(`${b.item.title}: ${msg}`)
         }
       }
 
-      for (const b of chosenBundles) {
-        curIdx++
-        const r = await uploadSessionChunked(b.item, `Файл ${curIdx}/${totalCount}: ${b.item.title.slice(0, 32)}`)
-        importedSessions += r.importedSessions
-        updatedSessions += r.updatedSessions
-        skippedDuplicates += r.skippedDuplicates
-        createdProjects += r.createdProjects
-        importedMessages += r.importedMessages
-        importedSubagents += r.importedSubagents
-        importedFiles += r.importedFiles
+      if (succeededKeys.size > 0) {
+        setImportedKeys((prev) => {
+          const next = new Set(prev)
+          for (const k of succeededKeys) next.add(k)
+          return next
+        })
+        setSelectedKeys((prev) => {
+          const next = new Set(prev)
+          for (const k of succeededKeys) next.delete(k)
+          return next
+        })
       }
 
       const summary = {
@@ -548,15 +574,27 @@ export function SessionImportPanel({
       }
       setLastResult(summary)
       setProgressText("")
-      toast.success(
-        `Новых: ${importedSessions}, обновлено: ${updatedSessions}, проектов: ${createdProjects}`,
-        {
-          id: tid,
-          description: `Сообщений: ${importedMessages} · Файлов: ${importedFiles} · Субагентов: ${importedSubagents}${
-            skippedDuplicates > 0 ? ` · Пропущено: ${skippedDuplicates}` : ""
-          }`,
-        }
-      )
+      if (failedItems.length > 0 && importedSessions + updatedSessions === 0) {
+        toast.error(`Не удалось импортировать: ${failedItems[0]}`, { id: tid })
+      } else if (failedItems.length > 0) {
+        toast.warning(
+          `Импортировано: ${importedSessions + updatedSessions}, ошибок: ${failedItems.length}`,
+          {
+            id: tid,
+            description: failedItems.slice(0, 2).join(" · "),
+          }
+        )
+      } else {
+        toast.success(
+          `Новых: ${importedSessions}, обновлено: ${updatedSessions}, проектов: ${createdProjects}`,
+          {
+            id: tid,
+            description: `Сообщений: ${importedMessages} · Файлов: ${importedFiles} · Субагентов: ${importedSubagents}${
+              skippedDuplicates > 0 ? ` · Пропущено: ${skippedDuplicates}` : ""
+            }`,
+          }
+        )
+      }
       onImported()
     } catch (err) {
       setProgressText("")

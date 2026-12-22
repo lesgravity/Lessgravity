@@ -2039,23 +2039,31 @@ export function WorkspaceView({
 
   async function handleOpenOrCreateFollowg() {
     if (!activeSessionId) return
-    if (sandboxFiles.some((f) => f.path === "temp/.followg")) {
-      await openSandboxFile("temp/.followg")
-      return
-    }
     const starter = "# Пути к файлам для синхронизации с ПК (по одному на строку, папки игнорируются)\n"
+    if (sandboxFiles.some((f) => f.path === "temp/.followg")) {
+      try {
+        await openSandboxFile("temp/.followg")
+        return
+      } catch {
+        // Fall back to starter template if stale list referenced a vanished file
+      }
+    }
     replacePreviewFile({ path: "temp/.followg", kind: "text", content: starter })
     setEditableDraft(starter)
   }
 
   async function handleOpenOrCreateIgnoreg() {
     if (!activeSessionId) return
-    if (sandboxFiles.some((f) => f.path === "temp/.ignoreg")) {
-      await openSandboxFile("temp/.ignoreg")
-      return
-    }
     const starter =
       "# Шаблоны игнорируемых папок и файлов (как .gitignore)\nnode_modules/\n.git/\ndist/\nbuild/\nrelease/\n*.log\n"
+    if (sandboxFiles.some((f) => f.path === "temp/.ignoreg")) {
+      try {
+        await openSandboxFile("temp/.ignoreg")
+        return
+      } catch {
+        // Fall back to starter template if stale list referenced a vanished file
+      }
+    }
     replacePreviewFile({ path: "temp/.ignoreg", kind: "text", content: starter })
     setEditableDraft(starter)
   }

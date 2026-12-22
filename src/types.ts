@@ -253,6 +253,7 @@ export interface UserQuotas {
   canUseSandbox: boolean
   canUsePcBridge: boolean
   canManageOwnProxies: boolean
+  canUseGitAuth?: boolean
   maxConcurrentSessions: number
 }
 
@@ -821,6 +822,7 @@ export interface ServerSettings {
   terminalCompactOutput?: boolean
   allowUserServerPlugins?: boolean
   allowUserHarnesses?: boolean
+  allowSandboxGitAuth?: boolean
   avoidAutoRouterProxies?: boolean
   smartDnsBypassEnabled?: boolean
   subagentsEnabled?: boolean
@@ -857,6 +859,27 @@ export interface UserAgentPreferences {
   desktopNotifications?: boolean
   clientAutoUpdatePolicy?: AutoUpdatePolicy
   pluginAutoUpdate?: AutoUpdatePolicy
+}
+
+export type GitProviderKind = "github" | "gitlab" | "bitbucket" | "gitea" | "custom"
+
+export interface GitCredentialRecord {
+  id: string
+  ownerUserId: string | null
+  isShared: boolean
+  label: string
+  provider: GitProviderKind
+  host: string
+  username: string
+  tokenPrefix: string
+  authorName: string
+  authorEmail: string
+  defaultBranch: string
+  enabled: boolean
+  lastUsedAt: string | null
+  createdAt: string
+  updatedAt: string
+  canEdit: boolean
 }
 
 export interface SubagentTranscriptEntry {
