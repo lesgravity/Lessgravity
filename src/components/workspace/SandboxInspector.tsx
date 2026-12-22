@@ -520,7 +520,7 @@ export function SandboxInspector({
               <button
                 type="button"
                 onClick={() => toggleDir(node.path)}
-                className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                className="lg-plain-hit flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
               >
                 <ChevronRight
                   className={`w-3.5 h-3.5 text-zinc-500 shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
@@ -667,7 +667,7 @@ export function SandboxInspector({
           <button
             type="button"
             onClick={() => onOpenFile(node.path, node.size)}
-            className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+            className="lg-plain-hit flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
             title={`${node.pcPath ? `${node.path} ↔ ${node.pcPath}` : node.path}\nПеретащите файл в чат или в Finder/Explorer`}
           >
             <FileIcon name={node.name} />

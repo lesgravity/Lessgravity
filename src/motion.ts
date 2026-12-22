@@ -14,7 +14,7 @@ const INTERACTIVE_SELECTOR =
   'button:not(:disabled), a[href], [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not(:disabled), select:not(:disabled), summary, .cursor-pointer'
 
 const REACTIVE_CONTROL_SELECTOR =
-  'button:not(:disabled):not(.lg-toggle-track):not(.lg-sticky-timeline-bar):not([data-lg-no-spotlight="1"]), a[href]:not([data-lg-no-spotlight="1"]), [role="button"]:not([aria-disabled="true"]):not([data-lg-no-spotlight="1"]), [role="menuitem"]:not(:disabled):not([data-lg-no-spotlight="1"])'
+  'button:not(:disabled):not(.lg-toggle-track):not(.lg-sticky-timeline-bar):not(.lg-plain-hit):not(.lg-spotlight-card):not([data-lg-no-spotlight="1"]), a[href]:not([data-lg-no-spotlight="1"]), [role="button"]:not([aria-disabled="true"]):not(.lg-spotlight-card):not([data-lg-no-spotlight="1"]), [role="menuitem"]:not(:disabled):not([data-lg-no-spotlight="1"])'
 
 const REACTIVE_CARD_SELECTOR = [
   '.grid > div.rounded-2xl.border:not([data-lg-no-spotlight="1"])',

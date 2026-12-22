@@ -900,15 +900,24 @@ aside > div.border-t {
     background-color 220ms ease;
 }
 
-/* Interactive grid cards lift quietly on hover, EXCEPT inside Settings/modals (prevents flicker) */
+/* Interactive grid cards & spotlight cards lift quietly on hover, EXCEPT inside Settings/modals (prevents flicker) */
 .grid > div.rounded-2xl.border:hover,
-.grid > button.rounded-xl.border:hover {
+.grid > button.rounded-xl.border:hover,
+.lg-spotlight-card:hover {
   border-color: rgba(255, 255, 255, 0.145) !important;
   box-shadow: var(--lg-shadow-card-hover);
   transform: translateY(-2px);
 }
+.lg-spotlight-card {
+  transition:
+    transform 240ms var(--ease-regal),
+    border-color 220ms ease,
+    box-shadow 260ms var(--ease-regal),
+    background-color 220ms ease;
+}
 .lg-modal-panel .grid > div.rounded-2xl.border:hover,
-.lg-modal-panel .grid > button.rounded-xl.border:hover {
+.lg-modal-panel .grid > button.rounded-xl.border:hover,
+.lg-modal-panel .lg-spotlight-card:hover {
   transform: none !important;
   box-shadow: var(--lg-shadow-card) !important;
 }
@@ -1463,11 +1472,14 @@ a {
     opacity 180ms ease;
 }
 
-/* Crisp mechanical press compression on EVERY interactive control (except sticky headers) */
-button:active:not(:disabled):not(.lg-sticky-timeline-bar),
-[role="button"]:active:not([aria-disabled="true"]),
+/* Crisp mechanical press compression on EVERY interactive control (except sticky headers & plain card-interior hits) */
+button:active:not(:disabled):not(.lg-sticky-timeline-bar):not(.lg-plain-hit),
+[role="button"]:active:not([aria-disabled="true"]):not(.lg-spotlight-card),
 [role="menuitem"]:active:not(:disabled) {
   transform: translateY(1px) scale(0.968) !important;
+}
+.lg-spotlight-card[role="button"]:active:not([aria-disabled="true"]) {
+  transform: translateY(0px) scale(0.986) !important;
 }
 
 /* Context menu & dropdown list rows glide crisply */
@@ -1689,8 +1701,8 @@ textarea:focus,
  * Uses background-image layers directly so ::before/::after stay free for indicators.
  * ===================================================================== */
 
-html:not(.lg-no-spotlight) button[data-lg-lit="1"]:not(.lg-toggle-track):not(.lg-sticky-timeline-bar):not([class*="bg-violet-600"]):not([class*="bg-emerald-600"]):not([class*="bg-rose-600"]):not(.bg-gradient-to-r):not(.from-violet-600\/25),
-html:not(.lg-no-spotlight) [role="button"][data-lg-lit="1"]:not(.lg-modal-panel) {
+html:not(.lg-no-spotlight) button[data-lg-lit="1"]:not(.lg-toggle-track):not(.lg-sticky-timeline-bar):not(.lg-plain-hit):not(.lg-spotlight-card):not([class*="bg-violet-600"]):not([class*="bg-emerald-600"]):not([class*="bg-rose-600"]):not(.bg-gradient-to-r):not(.from-violet-600\/25),
+html:not(.lg-no-spotlight) [role="button"][data-lg-lit="1"]:not(.lg-modal-panel):not(.lg-spotlight-card) {
   background-image:
     radial-gradient(140px circle at var(--lg-mx, 50%) var(--lg-my, 50%), rgba(255, 255, 255, 0.095), transparent 64%),
     linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0%, rgba(255, 255, 255, 0.008) 100%) !important;

@@ -650,14 +650,14 @@ export function AdminView({
               return (
                 <div
                   key={u.id}
-                  className="rounded-2xl border border-white/[0.08] bg-[#11131d] hover:border-violet-500/35 transition overflow-hidden"
+                  className="lg-spotlight-card rounded-2xl border border-white/[0.08] bg-[#11131d] overflow-hidden"
                 >
                   {/* Clickable User Header -> Opens full DashboardView for this specific user */}
                   <div className="px-4 py-3.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
                     <button
                       type="button"
                       onClick={() => setInspectedUser(u)}
-                      className="flex-1 min-w-0 text-left group cursor-pointer"
+                      className="lg-plain-hit flex-1 min-w-0 text-left group cursor-pointer"
                       title={`Открыть обзор квот пользователя @${u.username}`}
                     >
                       <div className="flex items-center gap-2 flex-wrap">

@@ -591,15 +591,20 @@ export function ConnectScreen({
               {sameOriginProfiles.map((p) => (
                 <div
                   key={p.id}
-                  className="flex items-center justify-between gap-2 rounded-xl bg-[#0b0c12] border border-white/[0.07] hover:border-violet-500/40 px-3 py-2 transition"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => connectToEngine(p.url, p.apiKey, p.name, p.isLocalDocker, p.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault()
+                      connectToEngine(p.url, p.apiKey, p.name, p.isLocalDocker, p.id)
+                    }
+                  }}
+                  className="lg-spotlight-card group flex items-center justify-between gap-2 rounded-xl bg-[#12131d] border border-white/[0.08] px-3 py-2 cursor-pointer"
                 >
-                  <button
-                    type="button"
-                    onClick={() => connectToEngine(p.url, p.apiKey, p.name, p.isLocalDocker, p.id)}
-                    className="flex-1 min-w-0 text-left cursor-pointer"
-                  >
+                  <div className="flex-1 min-w-0 text-left">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <User className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                      <User className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                       <span className="text-xs font-medium text-zinc-100 truncate">
                         {p.username ? `@${p.username}` : p.name || "Сохранённый ключ"}
                       </span>
@@ -608,20 +613,26 @@ export function ConnectScreen({
                     <div className="text-[10px] font-mono text-zinc-500 truncate mt-0.5 pl-5">
                       {maskApiKey(p.apiKey)}
                     </div>
-                  </button>
+                  </div>
                   <div className="flex items-center gap-0.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => openEditProfileModal(p)}
-                      className="p-1 text-zinc-500 hover:text-violet-300 cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        openEditProfileModal(p)
+                      }}
+                      className="p-1 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition cursor-pointer"
                       title="Изменить"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteProfile(p.id)}
-                      className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onDeleteProfile(p.id)
+                      }}
+                      className="p-1 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
                       title="Забыть ключ"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -686,15 +697,20 @@ export function ConnectScreen({
               {profiles.map((p) => (
                 <div
                   key={p.id}
-                  className="group flex items-start justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#12131d] hover:border-violet-500/40 px-4 py-3 transition"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => connectToEngine(p.url, p.apiKey, p.name, p.isLocalDocker, p.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault()
+                      connectToEngine(p.url, p.apiKey, p.name, p.isLocalDocker, p.id)
+                    }
+                  }}
+                  className="lg-spotlight-card group flex items-start justify-between gap-2 rounded-2xl border border-white/[0.08] bg-[#12131d] px-4 py-3 cursor-pointer"
                 >
-                  <button
-                    type="button"
-                    onClick={() => connectToEngine(p.url, p.apiKey, p.name, p.isLocalDocker, p.id)}
-                    className="text-left flex-1 min-w-0 cursor-pointer"
-                  >
+                  <div className="text-left flex-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <Server className="w-4 h-4 text-violet-400 shrink-0" />
+                      <Server className="w-4 h-4 text-zinc-300 shrink-0" />
                       <span className="text-sm font-medium text-zinc-100 truncate">{p.name}</span>
                     </div>
                     <div className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">{p.url}</div>
@@ -716,19 +732,25 @@ export function ConnectScreen({
                         </span>
                       )}
                     </div>
-                  </button>
+                  </div>
                   <div className="flex items-center gap-0.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => openEditProfileModal(p)}
-                      className="p-1.5 rounded-lg text-zinc-500 hover:text-violet-300 hover:bg-violet-500/10 transition cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        openEditProfileModal(p)
+                      }}
+                      className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition cursor-pointer"
                       title="Изменить настройки сервера"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteProfile(p.id)}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onDeleteProfile(p.id)
+                      }}
                       className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
                       title="Удалить профиль"
                     >
