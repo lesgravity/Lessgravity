@@ -93,6 +93,7 @@ export function ConnectScreen({
   const [apiKey, setApiKey] = useState("")
   const [showKey, setShowKey] = useState(false)
   const [profileName, setProfileName] = useState("My Lessgravity Engine")
+  const [connectWithPcBridge, setConnectWithPcBridge] = useState(true)
   const [connecting, setConnecting] = useState(false)
 
   // Detect if Web UI is served directly by a running lessgravity-engine on the same origin
@@ -233,12 +234,21 @@ export function ConnectScreen({
     targetKey: string,
     name: string,
     isLocalDocker: boolean,
-    existingId?: string
+    existingId?: string,
+    connectPcBridgeOverride?: boolean
   ) {
     setConnecting(true)
     try {
       const client = new EngineApiClient(targetUrl.trim(), targetKey.trim())
       const auth = await client.get<AuthMeResponse>("/api/auth/me")
+      const existingProfile = existingId ? profiles.find((p) => p.id === existingId) : undefined
+      const wantsBridge = isElectron
+        ? connectPcBridgeOverride !== undefined
+          ? connectPcBridgeOverride
+          : existingProfile?.connectPcBridge !== undefined
+            ? existingProfile.connectPcBridge
+            : connectWithPcBridge
+        : false
       const profile: ServerProfile = {
         id: existingId || `srv_${Date.now()}`,
         name: name.trim() || auth.server.name || targetUrl,
@@ -248,6 +258,7 @@ export function ConnectScreen({
         username: auth.user.username,
         role: auth.user.role,
         isMasterAdmin: auth.user.isMasterAdmin,
+        ...(isElectron ? { connectPcBridge: wantsBridge } : {}),
       }
       onConnected(profile, auth)
     } catch (err) {
@@ -827,10 +838,29 @@ export function ConnectScreen({
                 </div>
               </div>
 
+              {isElectron && (
+                <label className="flex items-start gap-2.5 rounded-xl bg-[#0b0c12] border border-white/[0.08] px-3 py-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={connectWithPcBridge}
+                    onChange={(e) => setConnectWithPcBridge(e.target.checked)}
+                    className="mt-0.5 accent-violet-500"
+                  />
+                  <div className="min-w-0 leading-snug">
+                    <div className="text-xs font-medium text-zinc-200">
+                      Подключить этот ПК к агенту (PC Bridge)
+                    </div>
+                    <div className="text-[10.5px] text-zinc-500 mt-0.5">
+                      К одному аккаунту привязывается только 1 ПК с PC Bridge. Без PC Bridge можно входить с любого числа устройств.
+                    </div>
+                  </div>
+                </label>
+              )}
+
               <button
                 type="button"
                 disabled={connecting || !url.trim() || !apiKey.trim()}
-                onClick={() => connectToEngine(url, apiKey, profileName, false)}
+                onClick={() => connectToEngine(url, apiKey, profileName, false, undefined, connectWithPcBridge)}
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-40 py-2.5 text-sm font-semibold text-white transition cursor-pointer"
               >
                 {connecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}

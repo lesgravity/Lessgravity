@@ -208,6 +208,7 @@ export function DashboardView({
 
   function handleChangeCurrency(next: DisplayCurrency) {
     setCurrency(next)
+    client.patch("/api/user/preferences", { displayCurrency: next }).catch(() => {})
   }
 
   async function load() {

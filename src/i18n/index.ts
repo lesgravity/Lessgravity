@@ -90,7 +90,7 @@ const DICT = {
     // Settings Navigation
     "settings.title": "Настройки",
     "settings.search": "Поиск по настройкам...",
-    "settings.group.core": "Приложение и движок",
+    "settings.group.core": "Личные настройки",
     "settings.group.plugins": "Плагины",
     "settings.noPlugins": "Нет плагинов",
     "settings.section.app": "Приложение",
@@ -187,7 +187,7 @@ const DICT = {
     // Settings Navigation
     "settings.title": "Settings",
     "settings.search": "Search settings...",
-    "settings.group.core": "App & Engine",
+    "settings.group.core": "Personal Settings",
     "settings.group.plugins": "Plugins",
     "settings.noPlugins": "No plugins",
     "settings.section.app": "App",

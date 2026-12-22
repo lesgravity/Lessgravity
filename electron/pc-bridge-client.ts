@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   accessSync,
   closeSync,
@@ -894,6 +894,16 @@ export interface PcHarnessExecSpec {
   defaultPluginRepo?: string
 }
 
+export interface BoundPcBridgeInfo {
+  machineId: string
+  hostname: string
+  platform: string
+  arch: string
+  boundAt: string
+  lastSeenAt: string
+  online?: boolean
+}
+
 export interface PcBridgeState {
   enabled: boolean
   connected: boolean
@@ -904,6 +914,44 @@ export interface PcBridgeState {
   arch: string
   lastConnectedAt: string | null
   lastError: string | null
+  rejectedCode?: "PC_BRIDGE_ALREADY_BOUND" | "PC_BRIDGE_DISABLED" | "PC_BRIDGE_UNBOUND" | null
+  boundPc?: BoundPcBridgeInfo | null
+}
+
+function loadOrCreatePersistentMachineId(appDataDir: string): string {
+  const idFile = join(appDataDir, "pc-bridge-machine-id.json")
+  try {
+    if (existsSync(idFile)) {
+      const parsed = JSON.parse(readFileSync(idFile, "utf8")) as { machineId?: string }
+      if (typeof parsed?.machineId === "string" && parsed.machineId.trim().length >= 8) {
+        return parsed.machineId.trim()
+      }
+    }
+  } catch {
+    // regenerate below if corrupted
+  }
+  const machineId = `pc_${randomUUID().replace(/-/g, "").slice(0, 20)}_${process.platform}`
+  try {
+    mkdirSync(appDataDir, { recursive: true })
+    writeFileSync(
+      idFile,
+      JSON.stringify(
+        {
+          machineId,
+          hostname: os.hostname(),
+          platform: process.platform,
+          arch: process.arch,
+          createdAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      "utf8"
+    )
+  } catch {
+    // fallback still stable for this process
+  }
+  return machineId
 }
 
 /**
@@ -928,6 +976,8 @@ export class PcBridgeClient {
   private connected = false
   private lastConnectedAt: string | null = null
   private lastError: string | null = null
+  private rejectedCode: PcBridgeState["rejectedCode"] = null
+  private boundPc: BoundPcBridgeInfo | null = null
   /** requestId -> kill handle of a currently running local command, so the engine can cancel it on Stop */
   private readonly runningCommands = new Map<string, { kill: (sig?: NodeJS.Signals) => void }>()
   /** runId -> spawned local CLI harness process (claude, codex, opencode, gemini) */
@@ -961,7 +1011,7 @@ export class PcBridgeClient {
     private readonly appDataDir: string,
     private readonly onStateChange: (state: PcBridgeState) => void
   ) {
-    this.clientId = `pc_${os.hostname().replace(/[^a-zA-Z0-9_-]/g, "_")}_${process.platform}`
+    this.clientId = loadOrCreatePersistentMachineId(appDataDir)
   }
 
   getState(): PcBridgeState {
@@ -975,6 +1025,8 @@ export class PcBridgeClient {
       arch: process.arch,
       lastConnectedAt: this.lastConnectedAt,
       lastError: this.lastError,
+      rejectedCode: this.rejectedCode,
+      boundPc: this.boundPc,
     }
   }
 
@@ -982,9 +1034,17 @@ export class PcBridgeClient {
     this.onStateChange(this.getState())
   }
 
-  configure(serverUrl: string | null, apiKey: string | null): void {
+  configure(serverUrl: string | null, apiKey: string | null, opts?: { enabled?: boolean }): void {
     this.serverUrl = serverUrl ? serverUrl.replace(/\/+$/, "") : null
     this.apiKey = apiKey
+    this.rejectedCode = null
+    this.boundPc = null
+    this.lastError = null
+    if (typeof opts?.enabled === "boolean") {
+      this.enabled = opts.enabled
+    } else if (!this.serverUrl || !this.apiKey) {
+      // keep existing toggle state when disconnecting unless explicitly overridden
+    }
     this.disconnectSocket()
     if (this.enabled && this.serverUrl && this.apiKey) {
       this.connect()
@@ -995,6 +1055,10 @@ export class PcBridgeClient {
 
   setEnabled(enabled: boolean): PcBridgeState {
     this.enabled = enabled
+    if (enabled) {
+      this.rejectedCode = null
+      this.lastError = null
+    }
     if (!enabled) {
       this.disconnectSocket()
     } else if (this.serverUrl && this.apiKey) {
@@ -1159,7 +1223,7 @@ export class PcBridgeClient {
         })
       })
 
-      ws.on("close", () => {
+      ws.on("close", (code, reasonBuf) => {
         if (this.ws !== ws) return
         this.ws = null
         this.registered = false
@@ -1170,6 +1234,28 @@ export class PcBridgeClient {
           this.pingTimer = null
         }
         this.killAllHarnessProcesses()
+        const reasonText = reasonBuf ? reasonBuf.toString("utf8") : ""
+        // Hard server rejections (single-PC lock 4409, unbound 4410, forbidden/disabled 4403) MUST NOT auto-reconnect
+        if (code === 4409) {
+          this.enabled = false
+          this.rejectedCode = "PC_BRIDGE_ALREADY_BOUND"
+          if (!this.lastError) {
+            this.lastError =
+              reasonText || "К этому аккаунту уже привязан другой ПК (разрешён только 1 ПК для PC Bridge)."
+          }
+        } else if (code === 4410) {
+          this.enabled = false
+          this.rejectedCode = "PC_BRIDGE_UNBOUND"
+          if (!this.lastError) {
+            this.lastError = reasonText || "Этот ПК был отвязан от аккаунта."
+          }
+        } else if (code === 4403) {
+          this.enabled = false
+          this.rejectedCode = "PC_BRIDGE_DISABLED"
+          if (!this.lastError) {
+            this.lastError = reasonText || "PC Bridge отключён для этого аккаунта или сервера."
+          }
+        }
         this.emit()
         if (this.enabled && this.serverUrl && this.apiKey) {
           this.reconnectTimer = setTimeout(() => this.connect(), 3_000)
@@ -1189,6 +1275,9 @@ export class PcBridgeClient {
   private async handleMessage(raw: string, ws?: WebSocket, normalizedServerUrl?: string): Promise<void> {
     const msg = JSON.parse(raw) as {
       type: string
+      code?: string
+      message?: string
+      boundPc?: BoundPcBridgeInfo | null
       requestId?: string
       reqId?: string
       runId?: string
@@ -1209,12 +1298,43 @@ export class PcBridgeClient {
       timeoutMs?: number
     }
 
+    if (msg.type === "rejected") {
+      this.registered = false
+      this.connected = false
+      this.enabled = false
+      this.clearRegisterTimers()
+      this.rejectedCode =
+        msg.code === "PC_BRIDGE_ALREADY_BOUND"
+          ? "PC_BRIDGE_ALREADY_BOUND"
+          : msg.code === "PC_BRIDGE_DISABLED"
+            ? "PC_BRIDGE_DISABLED"
+            : null
+      if (msg.boundPc) this.boundPc = msg.boundPc
+      this.lastError = msg.message || "Подключение PC Bridge отклонено сервером."
+      this.emit()
+      return
+    }
+
+    if (msg.type === "unbound") {
+      this.registered = false
+      this.connected = false
+      this.enabled = false
+      this.clearRegisterTimers()
+      this.rejectedCode = "PC_BRIDGE_UNBOUND"
+      this.boundPc = null
+      this.lastError = msg.message || "Этот ПК был отвязан от аккаунта."
+      this.emit()
+      return
+    }
+
     if (msg.type === "registered") {
       this.registered = true
       this.connected = true
       this.lastAckAt = Date.now()
       this.lastConnectedAt = new Date().toISOString()
       this.lastError = null
+      this.rejectedCode = null
+      if (msg.boundPc) this.boundPc = msg.boundPc
       this.clearRegisterTimers()
       this.emit()
       return

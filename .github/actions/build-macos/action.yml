@@ -1,7 +1,7 @@
-name: Build macOS Desktop Artifacts
+name: Build macOS Desktop Artifacts (arm64)
 description: >-
   Installs dependencies, computes the 2-digit version, builds Electron + Web,
-  packages macOS dmg & zip for both arm64 and x64, and uploads release artifacts.
+  packages macOS Apple Silicon (arm64) dmg & zip, and uploads release artifacts.
 
 inputs:
   artifact-name:
@@ -23,9 +23,9 @@ runs:
     - name: Build Web & Electron
       shell: bash
       run: npm run build
-    - name: Package macOS (arm64 + x64)
+    - name: Package macOS (arm64)
       shell: bash
-      run: node scripts/run-builder.mjs --mac dmg zip --arm64 --x64 --publish never
+      run: node scripts/run-builder.mjs --mac dmg zip --arm64 --publish never
     - uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.artifact-name }}

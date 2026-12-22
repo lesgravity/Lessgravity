@@ -127,13 +127,13 @@ jobs:
           retention-days: 14
 
   build-macos:
-    name: Build macOS (arm64 + x64)
+    name: Build macOS (arm64)
     needs: verify
-    # Build both arm64 and x64 on a single Apple Silicon runner (no native C++ addons
-    # in Desktop). Uses macos-15 first to avoid congested macos-latest (macos-26) queues,
-    # with automatic cascading fallbacks to macos-latest and macos-26-intel if GitHub
-    # cancels the job due to hosted macOS capacity constraints.
-    runs-on: macos-15
+    # Apple Silicon (arm64) only — Intel x64 macOS builds are dropped.
+    # Uses macos-14 (M1) first because macos-15/macos-latest queues frequently hit
+    # hosted runner capacity limits, with automatic fallback to macos-15.
+    runs-on: macos-14
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -143,47 +143,31 @@ jobs:
           artifact-name: macos-artifacts
 
   build-macos-fallback:
-    name: Build macOS Fallback (macos-latest)
+    name: Build macOS Fallback (macos-15 arm64)
     needs: [verify, build-macos]
     if: >-
       always() &&
       needs.verify.result == 'success' &&
-      (needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'failure')
-    runs-on: macos-latest
+      needs.build-macos.result != 'success'
+    runs-on: macos-15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: ./.github/actions/build-macos
         with:
-          artifact-name: macos-artifacts-latest
-
-  build-macos-fallback-intel:
-    name: Build macOS Fallback (macos-26-intel)
-    needs: [verify, build-macos, build-macos-fallback]
-    if: >-
-      always() &&
-      needs.verify.result == 'success' &&
-      (needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'failure') &&
-      (needs.build-macos-fallback.result == 'cancelled' || needs.build-macos-fallback.result == 'failure')
-    runs-on: macos-26-intel
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/build-macos
-        with:
-          artifact-name: macos-artifacts-intel
+          artifact-name: macos-artifacts-fallback
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-linux, build-macos, build-macos-fallback, build-macos-fallback-intel]
+    needs: [build-windows, build-linux, build-macos, build-macos-fallback]
     runs-on: ubuntu-latest
     if: >-
       always() &&
       needs.build-windows.result == 'success' &&
       needs.build-linux.result == 'success' &&
-      (needs.build-macos.result == 'success' || needs.build-macos-fallback.result == 'success' || needs.build-macos-fallback-intel.result == 'success') &&
+      (needs.build-macos.result == 'success' || needs.build-macos-fallback.result == 'success') &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release))
     steps:
       - uses: actions/checkout@v4

@@ -27,10 +27,11 @@ import {
   Shield,
   X,
 } from "lucide-react"
-import { EngineApiClient, updateGlobalFxRates } from "./api"
+import { EngineApiClient, saveDisplayCurrency, updateGlobalFxRates, type DisplayCurrency } from "./api"
 import { useIsMobile } from "./hooks/useIsMobile"
 import { BootSplash } from "./components/BootSplash"
 import { applyAppLanguage, useI18n, type AppLanguageSetting } from "./i18n"
+import { saveLocalUiPreferences } from "./theme"
 import {
   subscribeNotificationHistory,
   toast,
@@ -72,13 +73,18 @@ const SettingsModal = lazy(() =>
 )
 import type {
   AuthMeResponse,
+  BoundPcBridgeInfo,
+  ChatWidthMode,
   ClientUpdateProgress,
   DockerUpdateProgress,
+  EffortLevel,
   NavTab,
   PcBridgeState,
+  PcPermissionMode,
   ServerProfile,
   ServerSelfUpdateProgress,
   UpdateStatusResponse,
+  UserAgentPreferences,
 } from "./types"
 import {
   areVersionsCompatible,
@@ -398,7 +404,65 @@ export function App() {
     }
   }
 
-  // Hydrate global live FX rates & synced user app preferences once per server connection
+  const lastBridgeRejectToastRef = useRef<string | null>(null)
+
+  function applySyncedUserPreferences(p: Partial<UserAgentPreferences> | null | undefined) {
+    if (!p || typeof p !== "object") return
+    if (p.appLanguage === "auto" || p.appLanguage === "ru" || p.appLanguage === "en") {
+      applyAppLanguage(p.appLanguage)
+    }
+    if (
+      p.displayCurrency === "USD" ||
+      p.displayCurrency === "RUB" ||
+      p.displayCurrency === "CNY" ||
+      p.displayCurrency === "EUR"
+    ) {
+      saveDisplayCurrency(p.displayCurrency as DisplayCurrency)
+    }
+    if (typeof p.desktopNotifications === "boolean") {
+      localStorage.setItem("lg:desktopNotifications", p.desktopNotifications ? "1" : "0")
+    }
+    if (
+      p.clientAutoUpdatePolicy === "always" ||
+      p.clientAutoUpdatePolicy === "incompatible_only" ||
+      p.clientAutoUpdatePolicy === "manual"
+    ) {
+      localStorage.setItem("lg:clientAutoUpdatePolicy", p.clientAutoUpdatePolicy)
+      localStorage.setItem("lg:clientAutoUpdate", p.clientAutoUpdatePolicy !== "manual" ? "1" : "0")
+    }
+    if (typeof p.defaultReasoningEffort === "string") {
+      if (p.defaultReasoningEffort) localStorage.setItem("lg:reasoningEffort", p.defaultReasoningEffort)
+      else localStorage.removeItem("lg:reasoningEffort")
+    }
+    if (typeof p.defaultPermissionMode === "string") {
+      if (p.defaultPermissionMode) localStorage.setItem("lg:permissionMode", p.defaultPermissionMode)
+      else localStorage.removeItem("lg:permissionMode")
+    }
+    const uiPatch: Record<string, unknown> = {}
+    if (typeof p.cursorSpotlight === "boolean") uiPatch.cursorSpotlight = p.cursorSpotlight
+    if (typeof p.reduceMotion === "boolean") uiPatch.reduceMotion = p.reduceMotion
+    if (typeof p.compactUi === "boolean") uiPatch.compactUi = p.compactUi
+    if (p.chatWidth && ["compact", "standard", "wide", "full"].includes(p.chatWidth)) {
+      uiPatch.chatWidth = p.chatWidth as ChatWidthMode
+    }
+    if (typeof p.autoScroll === "boolean") uiPatch.autoScroll = p.autoScroll
+    if (typeof p.autoExpandThinking === "boolean") uiPatch.autoExpandThinking = p.autoExpandThinking
+    if (typeof p.showMessageFooters === "boolean") uiPatch.showMessageFooters = p.showMessageFooters
+    if (typeof p.sendOnEnter === "boolean") uiPatch.sendOnEnter = p.sendOnEnter
+    if (typeof p.soundEffects === "boolean") uiPatch.soundEffects = p.soundEffects
+    if (typeof p.subagentLiveStream === "boolean") uiPatch.subagentLiveStream = p.subagentLiveStream
+    if (p.defaultReasoningEffort !== undefined) {
+      uiPatch.defaultReasoningEffort = p.defaultReasoningEffort as EffortLevel | ""
+    }
+    if (p.defaultPermissionMode !== undefined) {
+      uiPatch.defaultPermissionMode = p.defaultPermissionMode as PcPermissionMode | ""
+    }
+    if (Object.keys(uiPatch).length > 0) {
+      saveLocalUiPreferences(uiPatch)
+    }
+  }
+
+  // Hydrate global live FX rates & ALL server-synced personal user preferences on server connect
   useEffect(() => {
     if (!client) return
     client
@@ -408,19 +472,55 @@ export function App() {
       })
       .catch(() => {})
     client
-      .get<{
-        preferences?: {
-          appLanguage?: AppLanguageSetting
-          clientAutoUpdatePolicy?: "always" | "incompatible_only" | "manual"
-        }
-      }>("/api/user/preferences")
+      .get<{ preferences?: Partial<UserAgentPreferences> }>("/api/user/preferences")
       .then((res) => {
-        const p = res?.preferences
-        if (!p) return
-        if (p.appLanguage && !localStorage.getItem("lg:appLanguage")) applyAppLanguage(p.appLanguage)
+        applySyncedUserPreferences(res?.preferences)
       })
       .catch(() => {})
   }, [client])
+
+  // Notify cleanly (once) if Desktop PC Bridge was rejected because another PC is already bound
+  useEffect(() => {
+    if (!pcBridgeState) return
+    if (pcBridgeState.rejectedCode === "PC_BRIDGE_ALREADY_BOUND") {
+      const boundHost = pcBridgeState.boundPc?.hostname || "другой ПК"
+      const key = `${pcBridgeState.serverUrl}:${boundHost}`
+      if (lastBridgeRejectToastRef.current !== key) {
+        lastBridgeRejectToastRef.current = key
+        toast.warning(`Вход выполнен без PC Bridge`, {
+          id: "lg:pc-bridge-bound-conflict",
+          description: `К этому аккаунту уже привязан ПК «${boundHost}». Для одного пользователя доступен 1 ПК с PC Bridge; отвязать его можно в Настройках.`,
+          durationMs: 9000,
+        })
+      }
+      if (pcBridgeState.boundPc) {
+        setAuth((prev) =>
+          prev
+            ? {
+                ...prev,
+                user: { ...prev.user, boundPcBridge: pcBridgeState.boundPc },
+              }
+            : prev
+        )
+      }
+    } else if (pcBridgeState.connected) {
+      lastBridgeRejectToastRef.current = null
+      if (pcBridgeState.boundPc) {
+        setAuth((prev) =>
+          prev
+            ? {
+                ...prev,
+                user: {
+                  ...prev.user,
+                  boundPcBridge: { ...pcBridgeState.boundPc!, online: true },
+                },
+                server: { ...prev.server, pcOnline: true },
+              }
+            : prev
+        )
+      }
+    }
+  }, [pcBridgeState?.rejectedCode, pcBridgeState?.connected, pcBridgeState?.boundPc?.machineId])
 
   useEffect(() => {
     if (!client || !auth) {
@@ -1006,11 +1106,30 @@ export function App() {
         }
       } else if (event.type === "pc_bridge.status") {
         const nextOnline = Boolean(p.online)
-        setAuth((prev) =>
-          prev && prev.server.pcOnline !== nextOnline
-            ? { ...prev, server: { ...prev.server, pcOnline: nextOnline } }
-            : prev
-        )
+        const nextBound =
+          p.boundPc === null
+            ? null
+            : p.boundPc && typeof p.boundPc === "object"
+              ? { ...(p.boundPc as BoundPcBridgeInfo), online: nextOnline }
+              : undefined
+        setAuth((prev) => {
+          if (!prev) return prev
+          return {
+            ...prev,
+            user:
+              nextBound !== undefined
+                ? { ...prev.user, boundPcBridge: nextBound }
+                : prev.user.boundPcBridge
+                  ? { ...prev.user, boundPcBridge: { ...prev.user.boundPcBridge, online: nextOnline } }
+                  : prev.user,
+            server: { ...prev.server, pcOnline: nextOnline },
+          }
+        })
+      } else if (event.type === "user.preferences.updated") {
+        const updatedPrefs = p.preferences as Partial<UserAgentPreferences> | undefined
+        if (updatedPrefs) {
+          applySyncedUserPreferences(updatedPrefs)
+        }
       } else if (event.type === "pc_approval.requested") {
         const toolName = typeof p.toolName === "string" ? p.toolName : "действие на ПК"
         const reason = typeof p.reason === "string" ? p.reason : toolName
@@ -1140,11 +1259,39 @@ export function App() {
     await persistProfiles(deduped)
 
     if (window.lessgravityDesktop) {
+      const wantsBridge =
+        enriched.connectPcBridge !== false &&
+        Boolean(authInfo.user.quotas.canUsePcBridge) &&
+        authInfo.server.allowPcBridge !== false
       const state = await window.lessgravityDesktop.pcBridgeConfigure({
         serverUrl: enriched.url,
         apiKey: enriched.apiKey,
+        enabled: wantsBridge,
       })
       setPcBridgeState(state)
+    }
+  }
+
+  async function handleUnbindPcBridge() {
+    if (!client) return
+    try {
+      await client.del("/api/pc-bridge/binding")
+      setAuth((prev) =>
+        prev
+          ? {
+              ...prev,
+              user: { ...prev.user, boundPcBridge: null },
+              server: { ...prev.server, pcOnline: false },
+            }
+          : prev
+      )
+      if (window.lessgravityDesktop) {
+        const st = await window.lessgravityDesktop.pcBridgeSetEnabled(false)
+        setPcBridgeState(st)
+      }
+      toast.success("ПК отвязан от аккаунта — теперь вы можете привязать другой компьютер")
+    } catch (err) {
+      toast.error(err, "Не удалось отвязать ПК")
     }
   }
 
@@ -1188,6 +1335,11 @@ export function App() {
     try {
       const next = await window.lessgravityDesktop.pcBridgeSetEnabled(enabled)
       setPcBridgeState(next)
+      if (activeProfile) {
+        const updatedProfile: ServerProfile = { ...activeProfile, connectPcBridge: enabled }
+        setActiveProfile(updatedProfile)
+        await handleUpdateProfile(updatedProfile)
+      }
     } catch (err) {
       toast.error(err, "Ошибка переключения PC Bridge")
     }
@@ -1405,7 +1557,11 @@ export function App() {
             icon: <ArrowUpCircle className="w-3.5 h-3.5" />,
             keywords: "update version docker client sync обновления версии",
             onRun: () => {
-              setSettingsState({ open: true, section: "updates" })
+              if (!isElectron && isAdmin) {
+                switchTab("admin")
+              } else {
+                setSettingsState({ open: true, section: "app" })
+              }
               refreshUpdateStatus(true).catch(() => {})
             },
           },
@@ -1460,45 +1616,45 @@ export function App() {
 
   return (
     <div className="lg-h-screen w-full flex flex-col md:flex-row bg-[#09090d] text-zinc-100 overflow-hidden relative">
-      {/* Mobile Top Header Bar (< 768px) — clean navigation drawer trigger + quick actions */}
+      {/* Mobile Top Header Bar (< 768px) — slim navigation drawer trigger + quick actions */}
       <header className="md:hidden shrink-0 lg-safe-top border-b border-white/[0.08] bg-[#0b0c12]/95 backdrop-blur-xl z-40">
-        <div className="h-12 px-2.5 flex items-center justify-between gap-2">
+        <div className="h-11 px-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Открыть меню навигации"
-              className="w-9 h-9 rounded-xl border border-white/[0.09] bg-[#12131d] active:scale-95 flex items-center justify-center text-zinc-200 cursor-pointer shrink-0 transition"
+              className="w-8 h-8 rounded-xl border border-white/[0.09] bg-[#12131d] active:scale-95 flex items-center justify-center text-zinc-200 cursor-pointer shrink-0 transition"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <LessgravityLogo size={22} />
+            <LessgravityLogo size={20} />
             <div className="min-w-0 leading-tight">
               <div className="text-[13px] font-semibold text-white truncate">{activeNavTitle}</div>
-              <div className="text-[10px] text-zinc-500 truncate">
+              <div className="text-[9.5px] text-zinc-500 truncate">
                 {activeProfile.name} · v{serverVersionDisplay}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
               aria-label="Команды"
-              className="w-9 h-9 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
+              className="w-8 h-8 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
             >
-              <Search className="w-4 h-4" />
+              <Search className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
               onClick={() => setNotificationsOpen((v) => !v)}
               aria-label="Уведомления"
-              className="relative w-9 h-9 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
+              className="relative w-8 h-8 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
             >
-              <Bell className="w-4 h-4" />
+              <Bell className="w-3.5 h-3.5" />
               {unreadNotifCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-violet-500 text-[9px] font-mono font-bold text-white flex items-center justify-center shadow">
+                <span className="absolute -top-1 -right-1 min-w-[15px] h-3.5 px-1 rounded-full bg-violet-500 text-[9px] font-mono font-bold text-white flex items-center justify-center shadow">
                   {Math.min(99, unreadNotifCount)}
                 </span>
               )}
@@ -1507,12 +1663,12 @@ export function App() {
               type="button"
               onClick={() => setSettingsState({ open: true, section: "app" })}
               aria-label="Настройки"
-              className="relative w-9 h-9 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
+              className="relative w-8 h-8 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
             >
-              <Settings className="w-4 h-4" />
+              <Settings className="w-3.5 h-3.5" />
               {(!versionsCompatible || isClientReadyToRelaunch) && (
                 <span
-                  className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ${
+                  className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ${
                     isClientReadyToRelaunch ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
                   }`}
                 />
@@ -2162,7 +2318,10 @@ export function App() {
               {canManageUpdates && (
                 <button
                   type="button"
-                  onClick={() => setSettingsState({ open: true, section: "updates" })}
+                  onClick={() => {
+                    if (!isElectron && isAdmin) switchTab("admin")
+                    else setSettingsState({ open: true, section: "app" })
+                  }}
                   className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-amber-100 text-[11px] transition cursor-pointer"
                 >
                   Настройки версий
@@ -2278,7 +2437,13 @@ export function App() {
             <ErrorBoundary sectionName="Админка">
               <AdminView
                 client={client}
+                auth={auth}
                 isLocalDeploy={Boolean(activeProfile.isLocalDocker || auth.server.isLocalDeploy)}
+                updateStatus={updateStatus}
+                dockerUpdateProgress={dockerUpdateProgress}
+                serverSelfUpdateProgress={serverSelfUpdateProgress}
+                onTriggerServerSelfUpdate={triggerServerSelfUpdate}
+                onRefreshUpdateStatus={refreshUpdateStatus}
                 onNavigate={(next) => switchTab(next)}
               />
             </ErrorBoundary>
@@ -2331,6 +2496,7 @@ export function App() {
               serverSelfUpdateProgress={serverSelfUpdateProgress}
               onTriggerServerSelfUpdate={triggerServerSelfUpdate}
               onTogglePcBridge={handleTogglePcBridge}
+              onUnbindPcBridge={handleUnbindPcBridge}
               onOpenSessionImport={() => {
                 setSettingsState({ open: true, section: "import" })
               }}

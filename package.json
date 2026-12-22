@@ -20,8 +20,8 @@
     "build": "npm run build:web && npm run build:electron",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "preview": "vite preview --host 127.0.0.1 --port 5173",
-    "package:mac": "npm run build && node scripts/run-builder.mjs --mac",
-    "package:mac:app": "npm run build && node scripts/run-builder.mjs --mac --dir",
+    "package:mac": "npm run build && node scripts/run-builder.mjs --mac --arm64",
+    "package:mac:app": "npm run build && node scripts/run-builder.mjs --mac --arm64 --dir",
     "package:win": "npm run build && node scripts/run-builder.mjs --win",
     "package:linux": "npm run build && node scripts/run-builder.mjs --linux"
   },

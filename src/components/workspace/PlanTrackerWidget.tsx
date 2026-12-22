@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   CheckCircle2,
   ChevronDown,
@@ -43,23 +43,58 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
     return typeof window !== "undefined" && window.innerWidth < 768
   })
 
+  const focusStepElRef = useRef<HTMLDivElement | null>(null)
+
   useEffect(() => {
     localStorage.setItem("lg:planTracker:collapsed", String(collapsed))
   }, [collapsed])
 
-  if (!plan || !plan.steps || plan.steps.length === 0) return null
+  const steps = plan?.steps || []
+  const total = steps.length
+  const doneCount = steps.filter((s) => s.status === "done").length
+  const skippedCount = steps.filter((s) => s.status === "skipped").length
+  const failedCount = steps.filter((s) => s.status === "failed").length
 
-  const total = plan.steps.length
-  const doneCount = plan.steps.filter((s) => s.status === "done").length
-  const skippedCount = plan.steps.filter((s) => s.status === "skipped").length
-  const failedCount = plan.steps.filter((s) => s.status === "failed").length
-  const activeStep = plan.steps.find((s) => s.status === "in_progress") || null
-  const allCompleted = doneCount + skippedCount === total && failedCount === 0
+  // Always highlight & show the LATEST currently running step, or otherwise the LATEST completed step
+  let focusStepIdx = -1
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i].status === "in_progress") {
+      focusStepIdx = i
+      break
+    }
+  }
+  if (focusStepIdx === -1) {
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].status === "done") {
+        focusStepIdx = i
+        break
+      }
+    }
+  }
+  if (focusStepIdx === -1) {
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].status === "failed") {
+        focusStepIdx = i
+        break
+      }
+    }
+  }
+  const focusStep = focusStepIdx >= 0 ? steps[focusStepIdx] : null
+  const activeStep = focusStep?.status === "in_progress" ? focusStep : null
+  const allCompleted = total > 0 && doneCount + skippedCount === total && failedCount === 0
   const pct = Math.round(((doneCount + skippedCount) / Math.max(1, total)) * 100)
+
+  useEffect(() => {
+    if (!collapsed && focusStepElRef.current) {
+      focusStepElRef.current.scrollIntoView({ block: "nearest", behavior: "smooth" })
+    }
+  }, [collapsed, focusStepIdx, focusStep?.title, focusStep?.status])
+
+  if (!plan || total === 0) return null
 
   // Single unified collapsible top-right floating card (never splits into two separate boxes)
   return (
-    <div className="absolute top-2 right-2 left-2 sm:left-auto sm:top-2.5 sm:right-4 z-35 pointer-events-none flex justify-end max-w-[calc(100%-1rem)] sm:max-w-[calc(100%-2rem)]">
+    <div className="absolute top-1.5 right-2 left-2 sm:left-auto sm:top-2.5 sm:right-4 z-35 pointer-events-none flex justify-end max-w-[calc(100%-1rem)] sm:max-w-[calc(100%-2rem)]">
       <div
         className={`pointer-events-auto rounded-2xl border backdrop-blur-xl shadow-2xl shadow-black/80 overflow-hidden transition-[width,border-color,background-color] duration-200 ${
           collapsed ? "w-auto max-w-full sm:max-w-[340px]" : "w-full sm:w-[340px] max-w-full"
@@ -74,27 +109,25 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
         <button
           type="button"
           onClick={() => setCollapsed((c) => !c)}
-          className="w-full px-3 py-2 flex items-center justify-between gap-2.5 text-xs hover:bg-white/[0.03] transition cursor-pointer text-left"
+          className="w-full px-2.5 sm:px-3 py-1.5 sm:py-2 flex items-center justify-between gap-2 text-xs hover:bg-white/[0.03] transition cursor-pointer text-left"
           title={
             collapsed
-              ? `План: ${plan.title} (${doneCount}/${total}) — нажмите, чтобы развернуть`
+              ? `${plan.title || "План выполнения"} (${doneCount}/${total})${focusStep ? ` · ${focusStep.title}` : ""} — нажмите, чтобы развернуть`
               : "Свернуть список шагов плана"
           }
         >
           <div className="flex items-center gap-2 min-w-0">
-            {allCompleted ? (
+            {activeStep ? (
+              <Loader2 className={`w-3.5 h-3.5 text-zinc-200 shrink-0 ${isRunning ? "animate-spin" : ""}`} />
+            ) : focusStep?.status === "done" || allCompleted ? (
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            ) : activeStep && isRunning ? (
-              <Loader2 className="w-3.5 h-3.5 text-zinc-200 animate-spin shrink-0" />
+            ) : focusStep?.status === "failed" ? (
+              <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
             ) : (
               <ListTodo className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
             )}
             <span className="font-medium text-zinc-100 truncate">
-              {collapsed
-                ? activeStep
-                  ? activeStep.title
-                  : plan.title || "План выполнения"
-                : plan.title || "План выполнения"}
+              {focusStep ? focusStep.title : plan.title || "План выполнения"}
             </span>
           </div>
 
@@ -132,12 +165,15 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
               return (
                 <div
                   key={`${step.id}-${idx}`}
+                  ref={idx === focusStepIdx ? focusStepElRef : null}
                   className={`rounded-xl px-2.5 py-1.5 flex items-start gap-2 text-xs transition ${
                     isActive
                       ? "bg-violet-500/15 border border-violet-500/30 text-white"
                       : isFailed
                         ? "bg-rose-500/10 border border-rose-500/25 text-rose-200"
-                        : "border border-transparent"
+                        : idx === focusStepIdx
+                          ? "bg-white/[0.05] border border-white/[0.12] text-zinc-100"
+                          : "border border-transparent"
                   }`}
                 >
                   <StepStatusIcon status={step.status} isRunning={isRunning} />

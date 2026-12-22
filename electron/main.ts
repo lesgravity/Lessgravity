@@ -495,10 +495,13 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   })
 
   ipcMain.handle("pc-bridge:state", () => pcBridge.getState())
-  ipcMain.handle("pc-bridge:configure", (_e, cfg: { serverUrl: string | null; apiKey: string | null }) => {
-    pcBridge.configure(cfg.serverUrl, cfg.apiKey)
-    return pcBridge.getState()
-  })
+  ipcMain.handle(
+    "pc-bridge:configure",
+    (_e, cfg: { serverUrl: string | null; apiKey: string | null; enabled?: boolean }) => {
+      pcBridge.configure(cfg.serverUrl, cfg.apiKey, { enabled: cfg.enabled })
+      return pcBridge.getState()
+    }
+  )
   ipcMain.handle("pc-bridge:set-enabled", (_e, enabled: boolean) => pcBridge.setEnabled(enabled))
 
   ipcMain.handle("oauth:launch", (_e, options: LocalOAuthFlowOptions) =>

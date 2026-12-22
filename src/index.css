@@ -1898,7 +1898,14 @@ html.lg-compact .lg-chat-bubble {
   animation: lg-sheet-right 260ms var(--ease-regal) both;
 }
 
-/* Mobile ergonomics: smooth momentum scrolling, clean tables, no horizontal bleed */
+/* Mobile ergonomics: proportional scale, smooth momentum scrolling, clean tables, no horizontal bleed */
+@media (max-width: 639px) {
+  /* Harmoniously scale rem-based spacing, chrome & typography (~87.5%) on phones so the UI breathes without degrading quality */
+  html {
+    font-size: 14px;
+  }
+}
+
 @media (max-width: 767px) {
   .overflow-y-auto,
   .overflow-x-auto,

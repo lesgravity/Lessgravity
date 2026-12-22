@@ -67,7 +67,7 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
     return () => ipcRenderer.removeListener("updater:progress", listener)
   },
   pcBridgeGetState: () => ipcRenderer.invoke("pc-bridge:state"),
-  pcBridgeConfigure: (cfg: { serverUrl: string | null; apiKey: string | null }) =>
+  pcBridgeConfigure: (cfg: { serverUrl: string | null; apiKey: string | null; enabled?: boolean }) =>
     ipcRenderer.invoke("pc-bridge:configure", cfg),
   pcBridgeSetEnabled: (enabled: boolean) => ipcRenderer.invoke("pc-bridge:set-enabled", enabled),
   onPcBridgeState: (cb: (state: unknown) => void) => {

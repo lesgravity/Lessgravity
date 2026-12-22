@@ -7,6 +7,8 @@ export interface ServerProfile {
   username?: string
   role?: "admin" | "user"
   isMasterAdmin?: boolean
+  /** Desktop only: whether to connect this computer as the user's single PC Bridge host (default true). */
+  connectPcBridge?: boolean
 }
 
 export interface LocalDockerImageInfo {
@@ -136,7 +138,11 @@ export interface DesktopBridgeApi {
   updaterRelaunch?: () => Promise<boolean>
   onUpdaterProgress?: (cb: (progress: ClientUpdateProgress) => void) => () => void
   pcBridgeGetState: () => Promise<PcBridgeState>
-  pcBridgeConfigure: (cfg: { serverUrl: string | null; apiKey: string | null }) => Promise<PcBridgeState>
+  pcBridgeConfigure: (cfg: {
+    serverUrl: string | null
+    apiKey: string | null
+    enabled?: boolean
+  }) => Promise<PcBridgeState>
   pcBridgeSetEnabled: (enabled: boolean) => Promise<PcBridgeState>
   onPcBridgeState: (cb: (state: PcBridgeState) => void) => () => void
   launchOAuthHelper: (options: {
@@ -194,6 +200,16 @@ export interface DockerStatus {
   error?: string
 }
 
+export interface BoundPcBridgeInfo {
+  machineId: string
+  hostname: string
+  platform: string
+  arch: string
+  boundAt: string
+  lastSeenAt: string
+  online?: boolean
+}
+
 export interface PcBridgeState {
   enabled: boolean
   connected: boolean
@@ -204,6 +220,8 @@ export interface PcBridgeState {
   arch: string
   lastConnectedAt: string | null
   lastError: string | null
+  rejectedCode?: "PC_BRIDGE_ALREADY_BOUND" | "PC_BRIDGE_DISABLED" | "PC_BRIDGE_UNBOUND" | null
+  boundPc?: BoundPcBridgeInfo | null
 }
 
 export interface AuthMeResponse {
@@ -215,10 +233,12 @@ export interface AuthMeResponse {
     isMasterAdmin: boolean
     scopes: string[]
     quotas: UserQuotas
+    boundPcBridge?: BoundPcBridgeInfo | null
   }
   server: {
     name: string
     version: string
+    allowPcBridge?: boolean
     database?: {
       backend?: "postgres" | "pglite"
       engine?: "postgresql"
@@ -854,11 +874,15 @@ export interface UserAgentPreferences {
   sendOnEnter?: boolean
   soundEffects?: boolean
   subagentLiveStream?: boolean
-  displayCurrency?: "USD" | "RUB" | "EUR" | "CNY" | "KZT" | "BYN"
+  displayCurrency?: "USD" | "RUB" | "EUR" | "CNY"
   appLanguage?: "auto" | "ru" | "en"
   desktopNotifications?: boolean
   clientAutoUpdatePolicy?: AutoUpdatePolicy
-  pluginAutoUpdate?: AutoUpdatePolicy
+  pluginAutoUpdate?: boolean
+  rotationStrategy?: ServerSettings["rotationStrategy"]
+  autoRotateOn429?: boolean
+  autoRefreshOn401?: boolean
+  autoSkipOn403?: boolean
 }
 
 export type GitProviderKind = "github" | "gitlab" | "bitbucket" | "gitea" | "custom"

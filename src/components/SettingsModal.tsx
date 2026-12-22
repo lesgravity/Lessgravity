@@ -5,15 +5,12 @@ import {
   Bot,
   Check,
   CheckCircle2,
-  Copy,
   Cpu,
-  Database,
   Download,
   Eye,
   EyeOff,
   FolderOpen,
   GitBranch,
-  Globe,
   KeyRound,
   Languages,
   Laptop,
@@ -32,6 +29,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Unlink,
   User,
   X,
 } from "lucide-react"
@@ -50,7 +48,6 @@ import type {
   ClientUpdateProgress,
   ClientUpdaterConfig,
   DesktopPluginAssetsStatus,
-  DockerStatus,
   DockerUpdateProgress,
   EffortLevel,
   GitCredentialRecord,
@@ -67,7 +64,7 @@ import type {
   UpdateStatusResponse,
   UserAgentPreferences,
 } from "../types"
-import { areVersionsCompatible, CLIENT_VERSION, formatTwoDigitVersion } from "../version"
+import { CLIENT_VERSION, formatTwoDigitVersion } from "../version"
 import { SessionImportPanel } from "./workspace/SessionImportModal"
 import { BootSplash } from "./BootSplash"
 
@@ -83,10 +80,8 @@ export type SettingsSectionId =
   | "interface"
   | "general"
   | "agent"
-  | "sandbox"
   | "git"
   | "import"
-  | "gateway"
   | "updates"
   | `plugin:${string}`
 
@@ -105,6 +100,7 @@ interface SettingsModalProps {
   serverSelfUpdateProgress?: ServerSelfUpdateProgress | null
   onTriggerServerSelfUpdate?: (targetVersion: string) => Promise<{ ok: boolean; error?: string }>
   onTogglePcBridge: (enabled: boolean) => void
+  onUnbindPcBridge?: () => Promise<void> | void
   onOpenSessionImport: () => void
   onSessionsImported?: () => void
   onRefreshUpdateStatus: (force?: boolean) => Promise<void>
@@ -112,23 +108,20 @@ interface SettingsModalProps {
 }
 
 const CORE_SECTIONS: Array<{
-  id: Exclude<SettingsSectionId, `plugin:${string}` | "general">
+  id: Exclude<SettingsSectionId, `plugin:${string}` | "general" | "updates">
   labelKey:
     | "settings.section.app"
     | "settings.section.interface"
     | "settings.section.agent"
-    | "settings.section.sandbox"
     | "settings.section.git"
     | "settings.section.import"
-    | "settings.section.gateway"
-    | "settings.section.updates"
   keywords: string
   icon: typeof Settings
 }> = [
   {
     id: "app",
     labelKey: "settings.section.app",
-    keywords: "приложение app язык language валюта обновления плагины автообновление bridge",
+    keywords: "приложение app язык language валюта обновления плагины автообновление bridge пк",
     icon: Sliders,
   },
   {
@@ -137,12 +130,24 @@ const CORE_SECTIONS: Array<{
     keywords: "интерфейс чат свечение курсор spotlight компактность анимации ширина enter скролл размышления",
     icon: Sparkles,
   },
-  { id: "agent", labelKey: "settings.section.agent", keywords: "контекст сжатие ротация модели сабагенты системный промпт effort", icon: Bot },
-  { id: "sandbox", labelKey: "settings.section.sandbox", keywords: "песочница изоляция терминалы харнессы плагины cli токены bridge безопасность", icon: Terminal },
-  { id: "git", labelKey: "settings.section.git", keywords: "git github gitlab bitbucket gitea репозитории токен pat push pull clone синхронизация", icon: GitBranch },
-  { id: "import", labelKey: "settings.section.import", keywords: "импорт claude codex antigravity gemini copilot zcode сессии проекты", icon: Download },
-  { id: "gateway", labelKey: "settings.section.gateway", keywords: "postgresql бд база прокси автороутер auto-router smart-dns doh ipv4 квоты логи lan сеть порт проброс внешний 0.0.0.0", icon: Database },
-  { id: "updates", labelKey: "settings.section.updates", keywords: "версия автообновление docker клиент сервер релиз update version", icon: ArrowUpCircle },
+  {
+    id: "agent",
+    labelKey: "settings.section.agent",
+    keywords: "контекст сжатие ротация модели системный промпт effort разрешения",
+    icon: Bot,
+  },
+  {
+    id: "git",
+    labelKey: "settings.section.git",
+    keywords: "git github gitlab bitbucket gitea репозитории токен pat push pull clone синхронизация",
+    icon: GitBranch,
+  },
+  {
+    id: "import",
+    labelKey: "settings.section.import",
+    keywords: "импорт claude codex antigravity gemini copilot zcode сессии проекты",
+    icon: Download,
+  },
 ]
 
 export function SettingsModal({
@@ -151,15 +156,16 @@ export function SettingsModal({
   client,
   auth,
   isAdmin,
-  isLocalDocker,
+  isLocalDocker: _isLocalDocker,
   pcBridgeState,
   updateStatus,
   runtimeClientVersion,
   clientUpdateProgress,
-  dockerUpdateProgress,
-  serverSelfUpdateProgress,
-  onTriggerServerSelfUpdate,
+  dockerUpdateProgress: _dockerUpdateProgress,
+  serverSelfUpdateProgress: _serverSelfUpdateProgress,
+  onTriggerServerSelfUpdate: _onTriggerServerSelfUpdate,
   onTogglePcBridge,
+  onUnbindPcBridge,
   onOpenSessionImport: _onOpenSessionImport,
   onSessionsImported,
   onRefreshUpdateStatus,
@@ -167,12 +173,12 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const { t, lang, langSetting, setLangSetting } = useI18n()
   const [section, setSection] = useState<SettingsSectionId>(
-    initialSection === "general" ? "app" : initialSection
+    initialSection === "general" || initialSection === "updates" ? "app" : initialSection
   )
   const [search, setSearch] = useState("")
   const [loading, setLoading] = useState(false)
-  const [savingServer, setSavingServer] = useState(false)
-  const [serverSettings, setServerSettings] = useState<ServerSettings | null>(null)
+  const [savingUserPrefs, setSavingUserPrefs] = useState(false)
+  const [unbindingPc, setUnbindingPc] = useState(false)
   const [userAgentPrefs, setUserAgentPrefs] = useState<{
     autoCompactEnabled: boolean
     autoCompactAtPct: number
@@ -184,16 +190,8 @@ export function SettingsModal({
     pluginAutoUpdate: boolean
     desktopNotifications: boolean
   } | null>(null)
-  const [dbInfo, setDbInfo] = useState<{
-    backend?: "postgres" | "pglite"
-    engine?: string
-    mode?: string
-    version: string
-    target?: string
-    location?: string
-  } | null>(auth.server.database || null)
 
-  // Local client & UI preferences
+  // Personal UI preferences (mirrored to server /api/user/preferences + local cache)
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => readLocalUiPreferences())
   const { currency, setCurrency } = useDisplayCurrency()
   const [defaultEffort, setDefaultEffort] = useState<string>(
@@ -222,12 +220,9 @@ export function SettingsModal({
   const [checkingPlugins, setCheckingPlugins] = useState(false)
   const [updatingPluginId, setUpdatingPluginId] = useState<string | null>(null)
 
-  // Version switching / updating state
+  // Client desktop version switching state
   const [selectedClientVer, setSelectedClientVer] = useState("")
-  const [selectedServerVer, setSelectedServerVer] = useState("latest")
   const [updatingClient, setUpdatingClient] = useState(false)
-  const [updatingServer, setUpdatingServer] = useState(false)
-  const [serverUpdateCommands, setServerUpdateCommands] = useState<string[] | null>(null)
 
   // Dynamic plugin settings & runtime controls
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([])
@@ -240,8 +235,6 @@ export function SettingsModal({
   const [actionBusyKey, setActionBusyKey] = useState<string | null>(null)
   const [desktopAssetsMap, setDesktopAssetsMap] = useState<Record<string, DesktopPluginAssetsStatus>>({})
   const [installingAssetsId, setInstallingAssetsId] = useState<string | null>(null)
-  const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null)
-  const [togglingLan, setTogglingLan] = useState(false)
 
   // Git encrypted token credentials
   const [gitCreds, setGitCreds] = useState<GitCredentialRecord[]>([])
@@ -260,20 +253,7 @@ export function SettingsModal({
   const [gitIsShared, setGitIsShared] = useState(false)
 
   const isElectron = Boolean(window.lessgravityDesktop)
-  const canManageUpdates = isElectron || isAdmin
-
-  const visibleCoreSections = useMemo(
-    () =>
-      CORE_SECTIONS.filter((s) => {
-        if (s.id === "app" || s.id === "interface" || s.id === "agent" || s.id === "git" || s.id === "import") {
-          return true
-        }
-        if (s.id === "updates") return canManageUpdates
-        // "sandbox", "gateway" are server-wide admin configurations
-        return isAdmin
-      }),
-    [isAdmin, isElectron, canManageUpdates]
-  )
+  const visibleCoreSections = CORE_SECTIONS
 
   async function refreshGitCredentials() {
     setGitLoading(true)
@@ -379,35 +359,22 @@ export function SettingsModal({
       setSection(initialSection)
       return
     }
-    const mapped = initialSection === "general" ? "app" : initialSection
+    const mapped = initialSection === "general" || initialSection === "updates" ? "app" : initialSection
     const allowed = visibleCoreSections.some((s) => s.id === mapped)
     setSection(allowed ? mapped : "app")
-  }, [open, initialSection, visibleCoreSections])
+  }, [open, initialSection])
 
   useEffect(() => {
-    if (!open || (section !== "updates" && section !== "app")) return
+    if (!open || section !== "app" || !isElectron) return
     onRefreshUpdateStatus(false).catch(() => {})
-  }, [open, section])
+  }, [open, section, isElectron])
 
   useEffect(() => {
     if (!open) return
     let cancelled = false
     setLoading(true)
     const loadAll = async () => {
-      const [setRes, prefRes, plgRes, updCfg, dckSt] = await Promise.all([
-        client
-          .get<{
-            settings: ServerSettings
-            database?: {
-              backend?: "postgres" | "pglite"
-              engine?: string
-              mode?: string
-              version: string
-              target?: string
-              location?: string
-            }
-          }>("/api/settings")
-          .catch(() => null),
+      const [prefRes, plgRes, updCfg] = await Promise.all([
         client
           .get<{
             preferences?: Partial<UserAgentPreferences>
@@ -421,19 +388,17 @@ export function SettingsModal({
               autoSkipOn403: boolean
               pluginAutoUpdate?: boolean
               desktopNotifications?: boolean
+              displayCurrency?: DisplayCurrency
+              appLanguage?: AppLanguageSetting
+              defaultReasoningEffort?: EffortLevel | ""
+              clientAutoUpdatePolicy?: AutoUpdatePolicy
             }
           }>("/api/user/preferences")
           .catch(() => null),
         client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null),
         window.lessgravityDesktop?.updaterGetConfig?.().catch(() => null) ?? Promise.resolve(null),
-        isLocalDocker && window.lessgravityDesktop?.dockerStatus
-          ? window.lessgravityDesktop.dockerStatus().catch(() => null)
-          : Promise.resolve(null),
       ])
       if (cancelled) return
-      if (dckSt) setDockerStatus(dckSt)
-      if (setRes?.settings) setServerSettings(setRes.settings)
-      if (setRes?.database) setDbInfo(setRes.database)
       if (prefRes?.preferences) {
         const p = prefRes.preferences
         const synced = saveLocalUiPreferences({
@@ -461,6 +426,20 @@ export function SettingsModal({
             : {}),
         })
         setUiPrefs(synced)
+        if (typeof p.desktopNotifications === "boolean") {
+          setDesktopNotif(p.desktopNotifications)
+          localStorage.setItem("lg:desktopNotifications", p.desktopNotifications ? "1" : "0")
+        }
+        if (typeof p.defaultReasoningEffort === "string" && p.defaultReasoningEffort) {
+          setDefaultEffort(p.defaultReasoningEffort)
+          localStorage.setItem("lg:reasoningEffort", p.defaultReasoningEffort)
+        }
+        if (p.displayCurrency && ["USD", "RUB", "CNY", "EUR"].includes(p.displayCurrency)) {
+          setCurrency(p.displayCurrency as DisplayCurrency)
+        }
+        if (p.appLanguage && ["auto", "ru", "en"].includes(p.appLanguage)) {
+          setLangSetting(p.appLanguage)
+        }
       }
       if (prefRes?.effective) {
         setUserAgentPrefs({
@@ -468,15 +447,15 @@ export function SettingsModal({
           pluginAutoUpdate: prefRes.effective.pluginAutoUpdate !== false,
           desktopNotifications: prefRes.effective.desktopNotifications !== false,
         })
-      } else if (setRes?.settings) {
+      } else {
         setUserAgentPrefs({
-          autoCompactEnabled: setRes.settings.autoCompactEnabled !== false,
-          autoCompactAtPct: setRes.settings.autoCompactAtPct ?? 0.75,
+          autoCompactEnabled: true,
+          autoCompactAtPct: 0.75,
           customSystemPromptPrefix: "",
-          rotationStrategy: setRes.settings.rotationStrategy || "highest_quota",
-          autoRotateOn429: setRes.settings.autoRotateOn429 !== false,
-          autoRefreshOn401: setRes.settings.autoRefreshOn401 !== false,
-          autoSkipOn403: setRes.settings.autoSkipOn403 !== false,
+          rotationStrategy: "highest_quota",
+          autoRotateOn429: true,
+          autoRefreshOn401: true,
+          autoSkipOn403: true,
           pluginAutoUpdate: true,
           desktopNotifications: true,
         })
@@ -540,10 +519,6 @@ export function SettingsModal({
     client.patch("/api/user/preferences", { [key]: value }).catch(() => {})
   }
 
-  function patchServerField<K extends keyof ServerSettings>(key: K, value: ServerSettings[K]) {
-    setServerSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
-  }
-
   function patchUserAgentPref<K extends keyof NonNullable<typeof userAgentPrefs>>(
     key: K,
     value: NonNullable<typeof userAgentPrefs>[K]
@@ -551,33 +526,20 @@ export function SettingsModal({
     setUserAgentPrefs((prev) => (prev ? { ...prev, [key]: value } : prev))
   }
 
-  async function saveServerSettings() {
-    if (!isAdmin && section === "agent" && userAgentPrefs) {
-      setSavingServer(true)
-      try {
-        const res = await client.patch<{ effective: NonNullable<typeof userAgentPrefs> }>(
-          "/api/user/preferences",
-          userAgentPrefs
-        )
-        if (res.effective) setUserAgentPrefs(res.effective)
-        toast.success("Ваши настройки агента сохранены")
-      } catch (err) {
-        toast.error(err, "Не удалось сохранить настройки агента")
-      } finally {
-        setSavingServer(false)
-      }
-      return
-    }
-    if (!serverSettings || !isAdmin) return
-    setSavingServer(true)
+  async function savePersonalAgentSettings() {
+    if (!userAgentPrefs) return
+    setSavingUserPrefs(true)
     try {
-      const res = await client.patch<{ settings: ServerSettings }>("/api/settings", serverSettings)
-      setServerSettings(res.settings)
-      toast.success("Настройки сервера сохранены")
+      const res = await client.patch<{ effective: NonNullable<typeof userAgentPrefs> }>(
+        "/api/user/preferences",
+        userAgentPrefs
+      )
+      if (res.effective) setUserAgentPrefs(res.effective)
+      toast.success("Ваши настройки сохранены на сервере")
     } catch (err) {
-      toast.error(err, "Не удалось сохранить настройки сервера")
+      toast.error(err, "Не удалось сохранить настройки")
     } finally {
-      setSavingServer(false)
+      setSavingUserPrefs(false)
     }
   }
 
@@ -617,29 +579,6 @@ export function SettingsModal({
     )
   }
 
-  async function handleServerAutoUpdatePolicy(nextPolicy: AutoUpdatePolicy) {
-    if (!isAdmin) return
-    const enabled = nextPolicy !== "manual"
-    try {
-      await client.patch("/api/updates/config", {
-        serverAutoUpdateEnabled: enabled,
-        serverAutoUpdatePolicy: nextPolicy,
-      })
-      patchServerField("serverAutoUpdateEnabled", enabled)
-      patchServerField("serverAutoUpdatePolicy", nextPolicy)
-      await onRefreshUpdateStatus(false)
-      toast.success(
-        nextPolicy === "always"
-          ? "Автообновление сервера: Всегда"
-          : nextPolicy === "incompatible_only"
-            ? "Автообновление сервера: Только при несовместимости"
-            : "Автообновление сервера отключено"
-      )
-    } catch (err) {
-      toast.error(err, "Не удалось обновить настройку сервера")
-    }
-  }
-
   async function handleToggleUserPluginAutoUpdate(next: boolean) {
     setUserAgentPrefs((prev) => (prev ? { ...prev, pluginAutoUpdate: next } : prev))
     try {
@@ -655,28 +594,6 @@ export function SettingsModal({
       )
     } catch (err) {
       toast.error(err, "Не удалось сохранить настройку автообновления плагинов")
-    }
-  }
-
-  async function handleToggleServerPluginAutoUpdate(next: boolean) {
-    if (!isAdmin) return
-    patchServerField("serverPluginAutoUpdate", next)
-    try {
-      const res = await client.patch<{ settings: ServerSettings }>("/api/settings", {
-        serverPluginAutoUpdate: next,
-      })
-      if (res.settings) setServerSettings(res.settings)
-      const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
-      if (refreshed?.plugins) {
-        setPlugins(refreshed.plugins)
-      }
-      toast.success(
-        next
-          ? "Автообновление серверных плагинов включено"
-          : "Автообновление серверных плагинов отключено"
-      )
-    } catch (err) {
-      toast.error(err, "Не удалось сохранить настройку серверных плагинов")
     }
   }
 
@@ -717,9 +634,7 @@ export function SettingsModal({
                 autoUpdate: next,
                 effectiveAutoUpdate:
                   next &&
-                  (p.scope === "global"
-                    ? serverSettings?.serverPluginAutoUpdate !== false
-                    : userAgentPrefs?.pluginAutoUpdate !== false),
+                  (p.scope === "global" ? true : userAgentPrefs?.pluginAutoUpdate !== false),
                 canEdit: plugin.canEdit,
                 canDelete: plugin.canDelete,
               }
@@ -801,20 +716,6 @@ export function SettingsModal({
         ["checking", "downloading", "installing"].includes(clientUpdateProgress.status)
     )
   const clientReadyToRelaunch = clientUpdateProgress?.status === "ready_to_relaunch"
-  const serverBusy =
-    updatingServer ||
-    Boolean(
-      (dockerUpdateProgress &&
-        ["pulling", "building", "recreating", "waiting_health"].includes(
-          dockerUpdateProgress.status
-        )) ||
-        (serverSelfUpdateProgress &&
-          ["pulling", "preparing", "restarting"].includes(serverSelfUpdateProgress.status))
-    )
-  const canApplyServerDirectly = Boolean(
-    (updateStatus?.selfUpdateSupported && isAdmin) ||
-      (isLocalDocker && Boolean(window.lessgravityDesktop?.dockerUpdateVersion))
-  )
 
   async function handleDownloadClientVersion(ver?: string) {
     if (clientBusy) {
@@ -852,70 +753,6 @@ export function SettingsModal({
       toast.error(err, { id: tid })
     } finally {
       setUpdatingClient(false)
-    }
-  }
-
-  async function handleUpdateServerVersion(ver?: string) {
-    if (serverBusy) {
-      toast.info("Обновление сервера уже выполняется", { id: "lg:docker-update" })
-      return
-    }
-    const raw = (ver || selectedServerVer || updateStatus?.recommendedServerVersion || "latest").trim()
-    const target = raw === "latest" || !raw ? "latest" : formatTwoDigitVersion(raw)
-    setUpdatingServer(true)
-    try {
-      // Priority 1: Server updates itself directly (works on VPS, Web & Desktop!)
-      if (updateStatus?.selfUpdateSupported && isAdmin && onTriggerServerSelfUpdate) {
-        await onTriggerServerSelfUpdate(target)
-        return
-      }
-      // Priority 2: Local Docker Engine managed by Desktop app (e.g. upgrading from v1.0)
-      if (isLocalDocker && window.lessgravityDesktop?.dockerUpdateVersion) {
-        const tid = toast.loading(
-          `Обновление сервера до ${target === "latest" ? "последней версии" : `v${target}`}...`,
-          { id: "lg:docker-update" }
-        )
-        const res = await window.lessgravityDesktop.dockerUpdateVersion(target)
-        if (res.ok) {
-          toast.success(`Сервер обновлён (${res.image})`, { id: tid })
-          await onRefreshUpdateStatus(true)
-        } else {
-          toast.error(res.error || "Ошибка обновления сервера", { id: tid })
-        }
-      } else if (isAdmin) {
-        const tid = toast.loading("Подготовка команд обновления...", { id: "lg:docker-update" })
-        const plan = await client.post<{ dockerCommands: string[]; image: string }>(
-          "/api/updates/plan-server",
-          { targetVersion: target }
-        )
-        setServerUpdateCommands(plan.dockerCommands || [])
-        toast.success(`Команда обновления до ${plan.image} готова ниже`, { id: tid })
-      } else {
-        toast.info("Изменять версию сервера может только администратор", { id: "lg:docker-update" })
-      }
-    } catch (err) {
-      toast.error(err, { id: "lg:docker-update" })
-    } finally {
-      setUpdatingServer(false)
-    }
-  }
-
-  async function handleSyncCommonRelease() {
-    if (!updateStatus) return
-    const targetClient = updateStatus.recommendedClientVersion || updateStatus.recommendedCommonVersion
-    const targetServer = updateStatus.recommendedServerVersion || updateStatus.recommendedCommonVersion
-    const serverNeeds =
-      Boolean(targetServer) && !areVersionsCompatible(serverVersionDisplay, targetServer)
-    const clientNeeds =
-      Boolean(targetClient) && !areVersionsCompatible(clientVersionDisplay, targetClient)
-    if (serverNeeds && isAdmin) {
-      await handleUpdateServerVersion(targetServer)
-    }
-    if (clientNeeds && isElectron) {
-      await handleDownloadClientVersion(targetClient)
-    }
-    if ((!serverNeeds || !isAdmin) && (!clientNeeds || !isElectron)) {
-      await onRefreshUpdateStatus(true)
     }
   }
 
@@ -1271,9 +1108,6 @@ export function SettingsModal({
     updateStatus?.serverVersion || auth.server.version
   )
   const clientVersionDisplay = formatTwoDigitVersion(runtimeClientVersion || CLIENT_VERSION)
-  const versionsCompatible = updateStatus
-    ? updateStatus.compatible
-    : areVersionsCompatible(clientVersionDisplay, serverVersionDisplay)
 
   const uniqueDesktopVersions = Array.from(
     new Map(
@@ -1283,29 +1117,26 @@ export function SettingsModal({
       })
     ).values()
   )
-  const uniqueEngineVersions = Array.from(
-    new Map(
-      (updateStatus?.availableEngineVersions || []).map((r) => {
-        const ver = formatTwoDigitVersion(r.version)
-        return [ver, { ...r, version: ver }]
-      })
-    ).values()
-  )
   const latestDesktopVer = formatTwoDigitVersion(
     updateStatus?.latestDesktop?.version || clientVersionDisplay
-  )
-  const latestEngineVer = formatTwoDigitVersion(
-    updateStatus?.latestEngine?.version || serverVersionDisplay
   )
   const effectiveClientTargetVer = selectedClientVer
     ? formatTwoDigitVersion(selectedClientVer)
     : latestDesktopVer
-  const effectiveServerTargetVer =
-    selectedServerVer && selectedServerVer !== "latest"
-      ? formatTwoDigitVersion(selectedServerVer)
-      : latestEngineVer
   const isClientUpToDate = effectiveClientTargetVer === clientVersionDisplay
-  const isServerUpToDate = effectiveServerTargetVer === serverVersionDisplay
+  const effectiveBoundPc = auth.user.boundPcBridge || pcBridgeState?.boundPc || null
+  const isThisPcBound = Boolean(
+    isElectron &&
+      effectiveBoundPc &&
+      pcBridgeState?.clientId &&
+      effectiveBoundPc.machineId === pcBridgeState.clientId
+  )
+  const isOtherPcBound = Boolean(
+    isElectron &&
+      effectiveBoundPc &&
+      pcBridgeState?.clientId &&
+      effectiveBoundPc.machineId !== pcBridgeState.clientId
+  )
 
   const ToggleRow = ({
     label,
@@ -1397,9 +1228,6 @@ export function SettingsModal({
                     {item.id === "app" && clientReadyToRelaunch && (
                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                     )}
-                    {item.id === "updates" && !versionsCompatible && (
-                      <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-                    )}
                   </button>
                 )
               })}
@@ -1466,10 +1294,16 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Version summary footer inside Settings sidebar */}
-          <div className="p-3 border-t border-white/[0.06] text-[10px] text-zinc-500 flex items-center justify-between gap-2 font-mono">
-            <span className="whitespace-nowrap">{t("settings.footer.client")} v{clientVersionDisplay}</span>
-            <span className="whitespace-nowrap">{t("settings.footer.server")} v{serverVersionDisplay}</span>
+          {/* Synced account & version footer inside Settings sidebar */}
+          <div className="p-3 border-t border-white/[0.06] space-y-1 text-[10px] text-zinc-500">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium text-zinc-400">@{auth.user.username}</span>
+              <span className="text-[9.5px] text-emerald-400/80 whitespace-nowrap">Синхр. с сервером</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 font-mono">
+              <span className="whitespace-nowrap">{t("settings.footer.client")} v{clientVersionDisplay}</span>
+              <span className="whitespace-nowrap">{t("settings.footer.server")} v{serverVersionDisplay}</span>
+            </div>
           </div>
         </aside>
 
@@ -1484,22 +1318,21 @@ export function SettingsModal({
                   ? `Плагин: ${activePlugin.name}`
                   : (() => {
                       const found = visibleCoreSections.find(
-                        (c) => c.id === (section === "general" ? "app" : section)
+                        (c) => c.id === (section === "general" || section === "updates" ? "app" : section)
                       )
                       return found ? t(found.labelKey) : t("settings.title")
                     })()}
               </h2>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              {((isAdmin && serverSettings && (section === "agent" || section === "sandbox" || section === "gateway")) ||
-                (!isAdmin && userAgentPrefs && section === "agent")) && (
+              {userAgentPrefs && section === "agent" && (
                 <button
                   type="button"
-                  disabled={savingServer}
-                  onClick={saveServerSettings}
+                  disabled={savingUserPrefs}
+                  onClick={savePersonalAgentSettings}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
                 >
-                  {savingServer ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  {savingUserPrefs ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                   <span>Сохранить</span>
                 </button>
               )}
@@ -1518,7 +1351,8 @@ export function SettingsModal({
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               {visibleCoreSections.map((item) => {
                 const Icon = item.icon
-                const active = section === item.id || (section === "general" && item.id === "app")
+                const active =
+                  section === item.id || ((section === "general" || section === "updates") && item.id === "app")
                 return (
                   <button
                     key={item.id}
@@ -1534,9 +1368,6 @@ export function SettingsModal({
                     <span>{t(item.labelKey)}</span>
                     {item.id === "app" && clientReadyToRelaunch && (
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    )}
-                    {item.id === "updates" && !versionsCompatible && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                     )}
                   </button>
                 )
@@ -1588,22 +1419,25 @@ export function SettingsModal({
             </div>
           ) : (
           <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5">
-            {loading && !serverSettings ? (
+            {loading && !userAgentPrefs ? (
               <BootSplash
                 variant="panel"
                 title="Настройки"
-                subtitle="Загрузка конфигурации..."
+                subtitle="Загрузка ваших настроек с сервера..."
               />
             ) : (
               <>
-                {/* 1. DEDICATED APP PAGE ("Приложение") — Language, Currency, Auto-Update, Notifications & Desktop */}
-                {(section === "app" || section === "general") && (
+                {/* 1. DEDICATED PERSONAL APP PAGE ("Приложение") — Synced to server per user! */}
+                {(section === "app" || section === "general" || section === "updates") && (
                   <div className="space-y-4">
                     {/* 1A. Language, Currency, Reasoning Effort & Notifications */}
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-white mb-1">
-                        <Languages className="w-4 h-4 text-cyan-400" />
-                        <span>{t("app.language.title")}</span>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                          <Languages className="w-4 h-4 text-cyan-400" />
+                          <span>Персональные предпочтения</span>
+                        </div>
+                        <span className="text-[10px] text-zinc-500">Сохраняются в аккаунте</span>
                       </div>
 
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
@@ -1644,6 +1478,7 @@ export function SettingsModal({
                           onChange={(e) => {
                             const next = e.target.value as DisplayCurrency
                             setCurrency(next)
+                            client.patch("/api/user/preferences", { displayCurrency: next }).catch(() => {})
                             toast.success(`Валюта отображения: ${next}`)
                           }}
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
@@ -1660,9 +1495,11 @@ export function SettingsModal({
                         <select
                           value={defaultEffort}
                           onChange={(e) => {
-                            setDefaultEffort(e.target.value)
-                            localStorage.setItem("lg:reasoningEffort", e.target.value)
-                            toast.success(`Effort: ${e.target.value}`)
+                            const val = e.target.value as EffortLevel
+                            setDefaultEffort(val)
+                            localStorage.setItem("lg:reasoningEffort", val)
+                            updateUiPref("defaultReasoningEffort", val)
+                            toast.success(`Effort: ${val}`)
                           }}
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
                         >
@@ -1671,6 +1508,7 @@ export function SettingsModal({
                           <option value="medium">Medium</option>
                           <option value="high">High</option>
                           <option value="xhigh">XHigh</option>
+                          <option value="max">Max</option>
                         </select>
                       </div>
 
@@ -1685,7 +1523,126 @@ export function SettingsModal({
                       />
                     </div>
 
-                    {/* 1C. Application Updates & "Always Auto-Update" Policy */}
+                    {/* 1B. Single-PC Bridge Binding Status & Control (Desktop + Web/Mobile visibility) */}
+                    {(isAdmin || auth.user.quotas.canUsePcBridge) && (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                            <Laptop className="w-4 h-4 text-cyan-400" />
+                            <span>{t("app.bridge.title")}</span>
+                          </div>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full border border-white/[0.1] bg-white/[0.04] text-zinc-400">
+                            Макс. 1 ПК на аккаунт
+                          </span>
+                        </div>
+
+                        {effectiveBoundPc ? (
+                          <div className="rounded-xl border border-white/[0.08] bg-[#090a10] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    auth.server.pcOnline || pcBridgeState?.connected
+                                      ? "bg-emerald-400 shadow-[0_0_6px_#34d399]"
+                                      : "bg-zinc-600"
+                                  }`}
+                                />
+                                <span className="text-xs font-semibold text-white truncate">
+                                  {effectiveBoundPc.hostname}
+                                </span>
+                                <span className="text-[10px] font-mono text-zinc-500">
+                                  {effectiveBoundPc.platform}/{effectiveBoundPc.arch}
+                                </span>
+                                {isThisPcBound && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                                    Этот ПК
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10.5px] text-zinc-500">
+                                {auth.server.pcOnline || pcBridgeState?.connected
+                                  ? "Онлайн · единственный привязанный ПК для вашего агента"
+                                  : "Офлайн · привязан к вашему аккаунту"}
+                              </div>
+                            </div>
+
+                            {onUnbindPcBridge && (
+                              <button
+                                type="button"
+                                disabled={unbindingPc}
+                                onClick={async () => {
+                                  setUnbindingPc(true)
+                                  try {
+                                    await onUnbindPcBridge()
+                                  } finally {
+                                    setUnbindingPc(false)
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/30 text-[11px] font-medium text-rose-200 cursor-pointer disabled:opacity-50"
+                              >
+                                {unbindingPc ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Unlink className="w-3 h-3" />
+                                )}
+                                <span>Отвязать ПК</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-dashed border-white/[0.09] bg-[#090a10]/60 px-3 py-2.5 text-[11px] text-zinc-400">
+                            К аккаунту пока не привязан ни один ПК. Подключите PC Bridge в Desktop-приложении на вашем основном компьютере — входы с других устройств без PC Bridge не ограничены.
+                          </div>
+                        )}
+
+                        {isElectron && (
+                          isOtherPcBound ? (
+                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                              К этому аккаунту уже привязан другой компьютер ({effectiveBoundPc?.hostname}). Вы можете свободно работать с этого устройства без PC Bridge, либо отвязать старый ПК кнопкой выше.
+                            </div>
+                          ) : (
+                            <ToggleRow
+                              label={t("app.bridge.toggle")}
+                              desc={
+                                pcBridgeState?.connected
+                                  ? `${pcBridgeState.hostname} (${pcBridgeState.platform}/${pcBridgeState.arch})`
+                                  : pcBridgeState?.lastError || "Не подключён"
+                              }
+                              checked={Boolean(pcBridgeState?.enabled)}
+                              onChange={(next) => onTogglePcBridge(next)}
+                            />
+                          )
+                        )}
+                      </div>
+                    )}
+
+                    {/* 1C. Personal Plugin Auto-Update Toggle */}
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                          <Puzzle className="w-4 h-4 text-violet-400" />
+                          <span>{t("app.pluginsAuto.title")}</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={checkingPlugins}
+                          onClick={handleCheckAllPluginUpdates}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-zinc-200 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${checkingPlugins ? "animate-spin" : ""}`} />
+                          <span>{t("app.pluginsAuto.checkAllBtn")}</span>
+                        </button>
+                      </div>
+
+                      <ToggleRow
+                        label={t("app.pluginsAuto.userLabel")}
+                        checked={userAgentPrefs?.pluginAutoUpdate !== false}
+                        onChange={handleToggleUserPluginAutoUpdate}
+                      />
+                    </div>
+
+                    {/* 1D. Desktop App Updates (Desktop Electron client ONLY) */}
+                    {isElectron && (
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-xs font-semibold text-white">
@@ -1723,52 +1680,50 @@ export function SettingsModal({
                         </select>
                       </div>
 
-                      {isElectron && (
-                        <div className="flex gap-2 pt-1">
-                          <select
-                            disabled={clientBusy}
-                            value={selectedClientVer}
-                            onChange={(e) => setSelectedClientVer(e.target.value)}
-                            className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
-                          >
-                            <option value="">
-                              Последняя (v{latestDesktopVer})
+                      <div className="flex gap-2 pt-1">
+                        <select
+                          disabled={clientBusy}
+                          value={selectedClientVer}
+                          onChange={(e) => setSelectedClientVer(e.target.value)}
+                          className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
+                        >
+                          <option value="">
+                            Последняя (v{latestDesktopVer})
+                          </option>
+                          {uniqueDesktopVersions.map((r) => (
+                            <option key={r.version} value={r.version}>
+                              v{r.version}
                             </option>
-                            {uniqueDesktopVersions.map((r) => (
-                              <option key={r.version} value={r.version}>
-                                v{r.version}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={clientBusy || isClientUpToDate}
-                            onClick={() => handleDownloadClientVersion()}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition ${
-                              isClientUpToDate && !clientBusy
-                                ? "bg-white/[0.06] border border-white/[0.08] text-zinc-400 cursor-not-allowed"
-                                : "bg-violet-600 hover:bg-violet-500 text-white cursor-pointer disabled:opacity-50"
-                            }`}
-                          >
-                            {clientBusy ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : isClientUpToDate ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                            ) : (
-                              <Download className="w-3.5 h-3.5" />
-                            )}
-                            <span>
-                              {clientBusy
-                                ? clientUpdateProgress?.percent
-                                  ? `${clientUpdateProgress.percent}%`
-                                  : "..."
-                                : isClientUpToDate
-                                  ? t("app.updates.upToDate")
-                                  : t("app.updates.install")}
-                            </span>
-                          </button>
-                        </div>
-                      )}
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={clientBusy || isClientUpToDate}
+                          onClick={() => handleDownloadClientVersion()}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition ${
+                            isClientUpToDate && !clientBusy
+                              ? "bg-white/[0.06] border border-white/[0.08] text-zinc-400 cursor-not-allowed"
+                              : "bg-violet-600 hover:bg-violet-500 text-white cursor-pointer disabled:opacity-50"
+                          }`}
+                        >
+                          {clientBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : isClientUpToDate ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {clientBusy
+                              ? clientUpdateProgress?.percent
+                                ? `${clientUpdateProgress.percent}%`
+                                : "..."
+                              : isClientUpToDate
+                                ? t("app.updates.upToDate")
+                                : t("app.updates.install")}
+                          </span>
+                        </button>
+                      </div>
 
                       {clientUpdateProgress && clientUpdateProgress.status !== "idle" && (
                         <div
@@ -1817,79 +1772,6 @@ export function SettingsModal({
                         </div>
                       )}
                     </div>
-
-                    {/* 1D. Global Plugin Auto-Update Toggles (Personal + Server for Admin) */}
-                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                          <Puzzle className="w-4 h-4 text-violet-400" />
-                          <span>{t("app.pluginsAuto.title")}</span>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={checkingPlugins}
-                          onClick={handleCheckAllPluginUpdates}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-zinc-200 cursor-pointer disabled:opacity-50"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${checkingPlugins ? "animate-spin" : ""}`} />
-                          <span>{t("app.pluginsAuto.checkAllBtn")}</span>
-                        </button>
-                      </div>
-
-                      <ToggleRow
-                        label={t("app.pluginsAuto.userLabel")}
-                        checked={userAgentPrefs?.pluginAutoUpdate !== false}
-                        onChange={handleToggleUserPluginAutoUpdate}
-                      />
-
-                      {isAdmin && serverSettings && (
-                        <>
-                          <ToggleRow
-                            label={t("app.pluginsAuto.serverLabel")}
-                            checked={serverSettings.serverPluginAutoUpdate !== false}
-                            onChange={handleToggleServerPluginAutoUpdate}
-                          />
-                          <div className="flex items-center justify-between gap-4 pt-2">
-                            <div className="text-xs font-medium text-zinc-100">
-                              {t("app.pluginsAuto.intervalLabel")}
-                            </div>
-                            <input
-                              type="number"
-                              min={15}
-                              max={1440}
-                              value={serverSettings.pluginUpdateCheckIntervalMin ?? 60}
-                              onChange={(e) => {
-                                const val = Math.max(15, Math.min(1440, Number(e.target.value) || 60))
-                                patchServerField("pluginUpdateCheckIntervalMin", val)
-                                client
-                                  .patch("/api/settings", { pluginUpdateCheckIntervalMin: val })
-                                  .catch(() => {})
-                              }}
-                              className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono"
-                            />
-                          </div>
-                        </>
-                      )}
-                    </div>
-
-                    {/* 1E. Desktop PC Bridge Quick Control (gated on permission) */}
-                    {isElectron && (isAdmin || auth.user.quotas.canUsePcBridge) && (
-                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                          <Laptop className="w-3.5 h-3.5 text-cyan-400" />
-                          <span>{t("app.bridge.title")}</span>
-                        </div>
-                        <ToggleRow
-                          label={t("app.bridge.toggle")}
-                          desc={
-                            pcBridgeState?.connected
-                              ? `${pcBridgeState.hostname} (${pcBridgeState.platform}/${pcBridgeState.arch})`
-                              : "Не подключён"
-                          }
-                          checked={Boolean(pcBridgeState?.enabled)}
-                          onChange={(next) => onTogglePcBridge(next)}
-                        />
-                      </div>
                     )}
                   </div>
                 )}
@@ -1983,34 +1865,18 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {/* 2. AGENT & CONTEXT (Editable by ALL users: personal preferences for users, global defaults for admin!) */}
-                {section === "agent" && (isAdmin ? serverSettings : userAgentPrefs) && (() => {
-                  const cfg = isAdmin ? serverSettings! : userAgentPrefs!
-                  const setAutoCompact = (v: boolean) =>
-                    isAdmin ? patchServerField("autoCompactEnabled", v) : patchUserAgentPref("autoCompactEnabled", v)
-                  const setCompactPct = (v: number) =>
-                    isAdmin ? patchServerField("autoCompactAtPct", v) : patchUserAgentPref("autoCompactAtPct", v)
-                  const setPromptPrefix = (v: string) =>
-                    isAdmin
-                      ? patchServerField("customSystemPromptPrefix", v)
-                      : patchUserAgentPref("customSystemPromptPrefix", v)
-                  const setStrategy = (v: ServerSettings["rotationStrategy"]) =>
-                    isAdmin ? patchServerField("rotationStrategy", v) : patchUserAgentPref("rotationStrategy", v)
-                  const setRotate429 = (v: boolean) =>
-                    isAdmin ? patchServerField("autoRotateOn429", v) : patchUserAgentPref("autoRotateOn429", v)
-                  const setRefresh401 = (v: boolean) =>
-                    isAdmin ? patchServerField("autoRefreshOn401", v) : patchUserAgentPref("autoRefreshOn401", v)
-                  const setSkip403 = (v: boolean) =>
-                    isAdmin ? patchServerField("autoSkipOn403", v) : patchUserAgentPref("autoSkipOn403", v)
-
-                  return (
+                {/* 2. PERSONAL AGENT & CONTEXT (100% user-scoped & synced to server across Desktop/Web/Phone) */}
+                {section === "agent" && userAgentPrefs && (
                   <div className="space-y-4">
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                      <div className="text-xs font-semibold text-white mb-1">Контекстное окно и память</div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="text-xs font-semibold text-white">Контекстное окно и системный промпт</div>
+                        <span className="text-[10px] text-zinc-500">Личные настройки</span>
+                      </div>
                       <ToggleRow
                         label="Автоматическое сжатие контекста"
-                        checked={cfg.autoCompactEnabled !== false}
-                        onChange={setAutoCompact}
+                        checked={userAgentPrefs.autoCompactEnabled !== false}
+                        onChange={(v) => patchUserAgentPref("autoCompactEnabled", v)}
                       />
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
                         <div className="text-xs font-medium text-zinc-100">Порог автосжатия (50–95%)</div>
@@ -2018,28 +1884,25 @@ export function SettingsModal({
                           type="number"
                           min={50}
                           max={95}
-                          value={Math.round((cfg.autoCompactAtPct ?? 0.75) * 100)}
+                          value={Math.round((userAgentPrefs.autoCompactAtPct ?? 0.75) * 100)}
                           onChange={(e) =>
-                            setCompactPct(Math.max(0.5, Math.min(0.95, Number(e.target.value) / 100)))
+                            patchUserAgentPref(
+                              "autoCompactAtPct",
+                              Math.max(0.5, Math.min(0.95, Number(e.target.value) / 100))
+                            )
                           }
                           className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono"
                         />
                       </div>
                       <div className="space-y-1.5 pt-2">
                         <label className="text-xs font-medium text-zinc-200">
-                          {isAdmin
-                            ? "Глобальный системный префикс (для всех сессий)"
-                            : "Личный системный префикс (для ваших сессий)"}
+                          Личный системный префикс (для ваших сессий)
                         </label>
                         <textarea
                           rows={3}
-                          value={cfg.customSystemPromptPrefix || ""}
-                          onChange={(e) => setPromptPrefix(e.target.value)}
-                          placeholder={
-                            isAdmin
-                              ? "Дополнительные инструкции для всех агентов сервера..."
-                              : "Дополнительные инструкции, которые будут добавляться ко всем вашим сессиям..."
-                          }
+                          value={userAgentPrefs.customSystemPromptPrefix || ""}
+                          onChange={(e) => patchUserAgentPref("customSystemPromptPrefix", e.target.value)}
+                          placeholder="Дополнительные инструкции, которые будут добавляться ко всем вашим сессиям..."
                           className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
                         />
                       </div>
@@ -2047,7 +1910,7 @@ export function SettingsModal({
 
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                       <div className="text-xs font-semibold text-white mb-1">
-                        Персональные настройки новых сессий
+                        Параметры новых сессий по умолчанию
                       </div>
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
                         <div className="text-xs font-medium text-zinc-100">Глубина размышлений по умолчанию</div>
@@ -2079,6 +1942,7 @@ export function SettingsModal({
                           onChange={(e) => {
                             const val = e.target.value as PcPermissionMode | ""
                             if (val) localStorage.setItem("lg:permissionMode", val)
+                            else localStorage.removeItem("lg:permissionMode")
                             updateUiPref("defaultPermissionMode", val)
                           }}
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
@@ -2091,59 +1955,18 @@ export function SettingsModal({
                       </div>
                     </div>
 
-                    {isAdmin && serverSettings && (
-                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                        <div className="text-xs font-semibold text-white mb-1">
-                          Сабагенты и делегирование (глобально)
-                        </div>
-                        <ToggleRow
-                          label="Разрешить запуск сабагентов"
-                          checked={serverSettings.subagentsEnabled !== false}
-                          onChange={(v) => patchServerField("subagentsEnabled", v)}
-                        />
-                        <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                          <div className="text-xs font-medium text-zinc-100">Макс. параллельных сабагентов (1–5)</div>
-                          <input
-                            type="number"
-                            min={1}
-                            max={5}
-                            value={serverSettings.maxSubagentsPerTurn ?? 5}
-                            onChange={(e) =>
-                              patchServerField(
-                                "maxSubagentsPerTurn",
-                                Math.max(1, Math.min(5, Number(e.target.value) || 5))
-                              )
-                            }
-                            className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono"
-                          />
-                        </div>
-                        <div className="flex items-center justify-between gap-4 py-2">
-                          <div className="text-xs font-medium text-zinc-100">Макс. шагов на сабагента (0 = без лимита)</div>
-                          <input
-                            type="number"
-                            min={0}
-                            max={200}
-                            value={serverSettings.maxSubagentSteps ?? 0}
-                            onChange={(e) => {
-                              const raw = Number(e.target.value)
-                              patchServerField(
-                                "maxSubagentSteps",
-                                Number.isFinite(raw) ? Math.max(0, Math.min(200, Math.round(raw))) : 0
-                              )
-                            }}
-                            className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono"
-                          />
-                        </div>
-                      </div>
-                    )}
-
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                      <div className="text-xs font-semibold text-white mb-1">Маршрутизация и устойчивость API</div>
+                      <div className="text-xs font-semibold text-white mb-1">Личные предпочтения ротации API</div>
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
                         <div className="text-xs font-medium text-zinc-100">Стратегия ротации аккаунтов</div>
                         <select
-                          value={cfg.rotationStrategy}
-                          onChange={(e) => setStrategy(e.target.value as ServerSettings["rotationStrategy"])}
+                          value={userAgentPrefs.rotationStrategy}
+                          onChange={(e) =>
+                            patchUserAgentPref(
+                              "rotationStrategy",
+                              e.target.value as ServerSettings["rotationStrategy"]
+                            )
+                          }
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
                         >
                           <option value="highest_quota">Максимальная квота</option>
@@ -2154,112 +1977,24 @@ export function SettingsModal({
                       </div>
                       <ToggleRow
                         label="Авторотация при 429 (Rate Limit)"
-                        checked={cfg.autoRotateOn429}
-                        onChange={setRotate429}
+                        checked={userAgentPrefs.autoRotateOn429}
+                        onChange={(v) => patchUserAgentPref("autoRotateOn429", v)}
                       />
                       <ToggleRow
                         label="Автообновление OAuth токена при 401"
-                        checked={cfg.autoRefreshOn401}
-                        onChange={setRefresh401}
+                        checked={userAgentPrefs.autoRefreshOn401}
+                        onChange={(v) => patchUserAgentPref("autoRefreshOn401", v)}
                       />
                       <ToggleRow
                         label="Пропускать аккаунт при 403 Forbidden"
-                        checked={cfg.autoSkipOn403}
-                        onChange={setSkip403}
-                      />
-                    </div>
-                  </div>
-                  )
-                })()}
-
-                {/* 3. SANDBOX & TERMINALS */}
-                {section === "sandbox" && serverSettings && (
-                  <div className="space-y-4">
-                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                      <div className="text-xs font-semibold text-white mb-1">Песочница и терминалы</div>
-                      <ToggleRow
-                        label="Строгая изоляция песочницы (Sandbox Jail)"
-                        checked={serverSettings.sandboxStrictIsolation !== false}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("sandboxStrictIsolation", v)}
-                      />
-                      <ToggleRow
-                        label="Компактный вывод терминала"
-                        checked={serverSettings.terminalCompactOutput !== false}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("terminalCompactOutput", v)}
-                      />
-                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div className="text-xs font-medium text-zinc-100">Макс. активных терминалов в сессии</div>
-                        <input
-                          type="number"
-                          min={1}
-                          max={20}
-                          disabled={!isAdmin}
-                          value={serverSettings.maxTerminalsPerSession ?? 8}
-                          onChange={(e) => patchServerField("maxTerminalsPerSession", Number(e.target.value))}
-                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
-                        />
-                      </div>
-                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div className="text-xs font-medium text-zinc-100">Таймаут команды песочницы (сек)</div>
-                        <input
-                          type="number"
-                          min={10}
-                          max={300}
-                          disabled={!isAdmin}
-                          value={serverSettings.sandboxCommandTimeoutSec}
-                          onChange={(e) => patchServerField("sandboxCommandTimeoutSec", Number(e.target.value))}
-                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
-                        />
-                      </div>
-                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div className="text-xs font-medium text-zinc-100">Лимит вывода команды (КБ)</div>
-                        <input
-                          type="number"
-                          min={32}
-                          max={1024}
-                          disabled={!isAdmin}
-                          value={serverSettings.sandboxMaxOutputKb}
-                          onChange={(e) => patchServerField("sandboxMaxOutputKb", Number(e.target.value))}
-                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
-                        />
-                      </div>
-                      <ToggleRow
-                        label="Разрешить PC Bridge на сервере"
-                        checked={serverSettings.allowPcBridge}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("allowPcBridge", v)}
-                      />
-                      <ToggleRow
-                        label="Разрешить пользователям серверные плагины"
-                        desc="Если выключено (рекомендуется), обычные пользователи могут ставить только безопасные UI/песочница плагины"
-                        checked={serverSettings.allowUserServerPlugins === true}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("allowUserServerPlugins", v)}
-                      />
-                      <ToggleRow
-                        label="Разрешить пользователям внешние харнессы"
-                        desc="Разрешает обычным пользователям выбирать и запускать внешние CLI-оболочки (Claude Code, Codex, OpenCode, Gemini CLI)"
-                        checked={serverSettings.allowUserHarnesses === true}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("allowUserHarnesses", v)}
-                      />
-                      <ToggleRow
-                        label="Разрешить Git-авторизацию по токенам в песочнице"
-                        desc="Передаёт в песочницу одноразовый локальный тикет GIT_ASKPASS без раскрытия самого PAT"
-                        checked={serverSettings.allowSandboxGitAuth !== false}
-                        disabled={!isAdmin}
-                        onChange={(v) => {
-                          patchServerField("allowSandboxGitAuth", v)
-                          setGitAuthAllowed(v)
-                        }}
+                        checked={userAgentPrefs.autoSkipOn403}
+                        onChange={(v) => patchUserAgentPref("autoSkipOn403", v)}
                       />
                     </div>
                   </div>
                 )}
 
-                {/* 3B. GIT CREDENTIALS & REPOSITORY SYNC */}
+                {/* 3. GIT CREDENTIALS & REPOSITORY SYNC */}
                 {section === "git" && (
                   <div className="space-y-4">
                     {!gitAuthAllowed && (
@@ -2499,557 +2234,7 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {/* 5. GATEWAY & POSTGRESQL */}
-                {section === "gateway" && serverSettings && (
-                  <div className="space-y-4">
-                    <div className="rounded-2xl border border-cyan-500/25 bg-cyan-500/[0.05] p-4 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <Database className="w-5 h-5 text-cyan-400 shrink-0" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white flex items-center gap-2">
-                            <span>База данных: PostgreSQL</span>
-                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-mono text-[10px]">
-                              {dbInfo?.backend === "postgres" || dbInfo?.mode === "external"
-                                ? "PostgreSQL Server"
-                                : "Embedded PGlite"}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-zinc-400 truncate mt-0.5 font-mono">
-                            {dbInfo
-                              ? [dbInfo.version, dbInfo.target || dbInfo.location]
-                                  .filter((s) => Boolean(s && String(s).trim()))
-                                  .join(" · ") || "PostgreSQL active"
-                              : "PostgreSQL active"}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-white mb-1">
-                        <Globe className="w-3.5 h-3.5 text-violet-400" />
-                        <span>Сеть, DoH и обслуживание</span>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 py-2 border-b border-white/[0.05]">
-                        <div className="text-xs font-medium text-zinc-100">Имя сервера</div>
-                        <input
-                          disabled={!isAdmin}
-                          value={serverSettings.serverName}
-                          onChange={(e) => patchServerField("serverName", e.target.value)}
-                          className="w-full sm:w-60 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 disabled:opacity-50"
-                        />
-                      </div>
-                      {isElectron && isLocalDocker && isAdmin && dockerStatus && (
-                        <div className="py-2 border-b border-white/[0.05] space-y-2">
-                          <ToggleRow
-                            label="Проброс порта API в локальную сеть (0.0.0.0)"
-                            desc={
-                              dockerStatus.lanExposed
-                                ? `Порт ${dockerStatus.port || 8787} открыт для подключений по LAN и внешним интерфейсам`
-                                : `Порт ${dockerStatus.port || 8787} слушает только 127.0.0.1 (только этот компьютер)`
-                            }
-                            checked={Boolean(dockerStatus.lanExposed)}
-                            disabled={togglingLan || !dockerStatus.daemonRunning}
-                            onChange={async (nextExpose) => {
-                              if (!window.lessgravityDesktop?.dockerSetNetworkExposure || togglingLan) return
-                              setTogglingLan(true)
-                              const tid = toast.loading(
-                                nextExpose ? "Открытие порта в LAN..." : "Переключение на localhost..."
-                              )
-                              try {
-                                const res = await window.lessgravityDesktop.dockerSetNetworkExposure({
-                                  exposeLan: nextExpose,
-                                })
-                                if (res.status) setDockerStatus(res.status)
-                                if (res.ok) {
-                                  toast.success(
-                                    nextExpose
-                                      ? `API открыт в сети: ${res.status.lanUrls?.[0] || `0.0.0.0:${res.status.port || 8787}`}`
-                                      : "API ограничен только localhost (127.0.0.1)",
-                                    { id: tid }
-                                  )
-                                } else {
-                                  toast.error(res.error || "Ошибка настройки сети Docker", { id: tid })
-                                }
-                              } catch (err) {
-                                toast.error(err, { id: tid })
-                              } finally {
-                                setTogglingLan(false)
-                              }
-                            }}
-                          />
-                          {dockerStatus.lanExposed && dockerStatus.lanUrls && dockerStatus.lanUrls.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5 pl-0.5">
-                              {dockerStatus.lanUrls.map((u) => (
-                                <button
-                                  key={u}
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(u).catch(() => {})
-                                    toast.success(`Скопировано: ${u}`)
-                                  }}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#090a10] border border-white/[0.08] hover:border-white/[0.18] text-[11px] font-mono text-zinc-200 cursor-pointer"
-                                >
-                                  <span>{u}</span>
-                                  <Copy className="w-3 h-3 text-zinc-400" />
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                      <ToggleRow
-                        label="Избегать авто-роутеров VPN без указанной страны"
-                        desc="Прокси с автовыбором/балансировкой (Auto/Best/Balance) или без определённой страны пропускаются при наличии серверов с известной страной, чтобы исключить риск скачков IP"
-                        checked={serverSettings.avoidAutoRouterProxies !== false}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("avoidAutoRouterProxies", v)}
-                      />
-                      <ToggleRow
-                        label="Разрешить Smart-DNS обход для гео-заблокированных хостов"
-                        desc="Разрешает fallback на системный DNS-разблокировщик, когда прокси недоступны"
-                        checked={serverSettings.smartDnsBypassEnabled !== false}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("smartDnsBypassEnabled", v)}
-                      />
-                      <ToggleRow
-                        label="DNS over HTTPS (DoH)"
-                        checked={serverSettings.dohEnabled}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("dohEnabled", v)}
-                      />
-                      <ToggleRow
-                        label="Принудительно IPv4"
-                        checked={serverSettings.forceIpv4}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("forceIpv4", v)}
-                      />
-                      <ToggleRow
-                        label="Автообновление квот аккаунтов в фоне"
-                        checked={serverSettings.autoQuotaRefreshEnabled !== false}
-                        disabled={!isAdmin}
-                        onChange={(v) => patchServerField("autoQuotaRefreshEnabled", v)}
-                      />
-                      <div className="flex items-center justify-between gap-4 py-2">
-                        <div className="text-xs font-medium text-zinc-100">Хранение логов запросов (дней)</div>
-                        <input
-                          type="number"
-                          min={1}
-                          max={365}
-                          disabled={!isAdmin}
-                          value={serverSettings.logRetentionDays}
-                          onChange={(e) => patchServerField("logRetentionDays", Number(e.target.value))}
-                          className="w-24 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 text-right font-mono disabled:opacity-50"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* 6. UPDATES & 2-DIGIT VERSIONING (Desktop client card in Electron; Server card for Admin) */}
-                {section === "updates" && canManageUpdates && (
-                  <div className="space-y-4">
-                    {/* Compatibility Banner */}
-                    <div
-                      className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
-                        versionsCompatible
-                          ? "border-emerald-500/30 bg-emerald-500/[0.07]"
-                          : "border-amber-500/40 bg-amber-500/[0.1]"
-                      }`}
-                    >
-                      <div className="flex items-start gap-3 min-w-0">
-                        {versionsCompatible ? (
-                          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-                        ) : (
-                          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white">
-                            {versionsCompatible
-                              ? "Версии клиента и сервера совместимы"
-                              : "Несовместимые версии клиента и сервера"}
-                          </div>
-                          {!versionsCompatible && updateStatus?.reason && (
-                            <p className="text-[11px] text-zinc-300 mt-0.5">{updateStatus.reason}</p>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onRefreshUpdateStatus(true)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs text-zinc-100 cursor-pointer"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Проверить</span>
-                        </button>
-                        {!versionsCompatible && (
-                          <button
-                            type="button"
-                            disabled={clientBusy || serverBusy}
-                            onClick={handleSyncCommonRelease}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-zinc-950 cursor-pointer disabled:opacity-50"
-                          >
-                            {clientBusy || serverBusy ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <ArrowUpCircle className="w-3.5 h-3.5" />
-                            )}
-                            <span>
-                              {clientBusy
-                                ? `Загрузка клиента${clientUpdateProgress?.percent ? ` ${clientUpdateProgress.percent}%` : "..."}`
-                                : serverBusy
-                                  ? "Обновление Docker..."
-                                  : updateStatus?.recommendedCommonVersion
-                                    ? `Обновить до v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}`
-                                    : `Обновить до v${clientVersionDisplay}`}
-                            </span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Side-by-Side Client & Server Version Plates (strictly filtered by Electron / Admin) */}
-                    <div className={`grid grid-cols-1 ${isElectron && isAdmin ? "md:grid-cols-2" : ""} gap-3.5`}>
-                      {/* Client Card (Desktop App ONLY) */}
-                      {isElectron && (
-                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                            <Laptop className="w-4 h-4 text-cyan-400" />
-                            <span>Клиент Desktop</span>
-                          </div>
-                          <span className="px-2 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-500/30 font-mono text-xs font-bold text-cyan-200">
-                            v{clientVersionDisplay}
-                          </span>
-                        </div>
-                        <div className="space-y-1.5">
-                          <label className="text-[11px] text-zinc-400">{t("app.updates.policy")}</label>
-                          <select
-                            value={clientUpdaterCfg.clientAutoUpdatePolicy || "incompatible_only"}
-                            onChange={(e) => handleClientAutoUpdatePolicy(e.target.value as AutoUpdatePolicy)}
-                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100"
-                          >
-                            <option value="always">{t("app.updates.policyAlways")}</option>
-                            <option value="incompatible_only">{t("app.updates.policyIncompatible")}</option>
-                            <option value="manual">{t("app.updates.policyManual")}</option>
-                          </select>
-                        </div>
-                        <div className="space-y-1.5 pt-1">
-                          <label className="text-[11px] text-zinc-400">Выбрать / сменить версию клиента</label>
-                          <div className="flex gap-2">
-                            <select
-                              disabled={clientBusy}
-                              value={selectedClientVer}
-                              onChange={(e) => setSelectedClientVer(e.target.value)}
-                              className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
-                            >
-                              <option value="">
-                                Последняя (v{formatTwoDigitVersion(updateStatus?.latestDesktop?.version || clientVersionDisplay)})
-                              </option>
-                              {uniqueDesktopVersions.map((r) => (
-                                <option key={r.version} value={r.version}>
-                                  v{r.version}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              disabled={clientBusy || isClientUpToDate}
-                              onClick={() => handleDownloadClientVersion()}
-                              title={
-                                isClientUpToDate
-                                  ? `Уже установлена версия v${clientVersionDisplay}`
-                                  : `Установить версию v${effectiveClientTargetVer}`
-                              }
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition ${
-                                isClientUpToDate && !clientBusy
-                                  ? "bg-white/[0.06] border border-white/[0.08] text-zinc-400 cursor-not-allowed"
-                                  : "bg-violet-600 hover:bg-violet-500 text-white cursor-pointer disabled:opacity-50"
-                              }`}
-                            >
-                              {clientBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : isClientUpToDate ? (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                              ) : (
-                                <Download className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {clientBusy
-                                  ? clientUpdateProgress?.status === "downloading" &&
-                                    clientUpdateProgress.percent > 0
-                                    ? `${clientUpdateProgress.percent}%`
-                                    : "Установка..."
-                                  : isClientUpToDate
-                                    ? "Актуальна"
-                                    : "Установить"}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {clientUpdateProgress && clientUpdateProgress.status !== "idle" && (
-                          <div
-                            className={`rounded-xl border p-2.5 space-y-2 text-[11px] ${
-                              clientUpdateProgress.status === "ready_to_relaunch"
-                                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
-                                : clientUpdateProgress.status === "error"
-                                  ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
-                                  : clientUpdateProgress.status === "opened_installer"
-                                    ? "border-cyan-500/30 bg-cyan-500/10 text-cyan-200"
-                                    : "border-violet-500/30 bg-violet-500/10 text-violet-100"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate">{clientUpdateProgress.message}</span>
-                              {clientUpdateProgress.status === "downloading" && (
-                                <button
-                                  type="button"
-                                  onClick={() => window.lessgravityDesktop?.updaterCancel?.()}
-                                  className="px-2 py-0.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-[10px] text-zinc-200 cursor-pointer shrink-0"
-                                >
-                                  Отменить
-                                </button>
-                              )}
-                            </div>
-                            {(clientUpdateProgress.status === "checking" ||
-                              clientUpdateProgress.status === "downloading" ||
-                              clientUpdateProgress.status === "installing") && (
-                              <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
-                                <div
-                                  className="h-full bg-violet-400 transition-[width] duration-200"
-                                  style={{
-                                    width: `${Math.max(
-                                      clientUpdateProgress.status === "installing" ? 96 : 6,
-                                      Math.min(100, clientUpdateProgress.percent || 0)
-                                    )}%`,
-                                  }}
-                                />
-                              </div>
-                            )}
-                            {clientReadyToRelaunch && (
-                              <button
-                                type="button"
-                                onClick={() => window.lessgravityDesktop?.updaterRelaunch?.()}
-                                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs cursor-pointer transition"
-                              >
-                                <RefreshCw className="w-3.5 h-3.5" />
-                                <span>
-                                  Перезапустить и применить v
-                                  {formatTwoDigitVersion(clientUpdateProgress.version)}
-                                </span>
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                      )}
-
-                      {/* Server Docker Card (Admin ONLY) */}
-                      {isAdmin && (
-                      <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                            <Server className="w-4 h-4 text-emerald-400" />
-                            <span>Сервер (Docker Engine)</span>
-                          </div>
-                          <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 font-mono text-xs font-bold text-emerald-200">
-                            v{serverVersionDisplay}
-                          </span>
-                        </div>
-                        <div className="space-y-1.5">
-                          <label className="text-[11px] text-zinc-400">Режим автообновления сервера</label>
-                          <select
-                            value={
-                              serverSettings?.serverAutoUpdatePolicy ||
-                              updateStatus?.serverAutoUpdatePolicy ||
-                              (serverSettings?.serverAutoUpdateEnabled === false ? "manual" : "incompatible_only")
-                            }
-                            onChange={(e) => handleServerAutoUpdatePolicy(e.target.value as AutoUpdatePolicy)}
-                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100"
-                          >
-                            <option value="always">Всегда</option>
-                            <option value="incompatible_only">При несовместимости (MAJOR)</option>
-                            <option value="manual">Вручную</option>
-                          </select>
-                        </div>
-                        <div className="space-y-1.5 pt-1">
-                          <label className="text-[11px] text-zinc-400">Выбрать / сменить версию сервера</label>
-                          <div className="flex gap-2">
-                            <select
-                              disabled={serverBusy}
-                              value={selectedServerVer}
-                              onChange={(e) => setSelectedServerVer(e.target.value)}
-                              className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
-                            >
-                              <option value="latest">
-                                Последняя (v{formatTwoDigitVersion(updateStatus?.latestEngine?.version || serverVersionDisplay)})
-                              </option>
-                              {uniqueEngineVersions.map((r) => (
-                                <option key={r.version} value={r.version}>
-                                  v{r.version}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              disabled={serverBusy || isServerUpToDate}
-                              onClick={() => handleUpdateServerVersion()}
-                              title={
-                                isServerUpToDate
-                                  ? `На сервере уже установлена версия v${serverVersionDisplay}`
-                                  : `Обновить сервер до v${effectiveServerTargetVer}`
-                              }
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition ${
-                                isServerUpToDate && !serverBusy
-                                  ? "bg-white/[0.06] border border-white/[0.08] text-zinc-400 cursor-not-allowed"
-                                  : "bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
-                              }`}
-                            >
-                              {serverBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : isServerUpToDate ? (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                              ) : (
-                                <ArrowUpCircle className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {serverBusy
-                                  ? serverSelfUpdateProgress?.status === "restarting"
-                                    ? "Перезапуск..."
-                                    : serverSelfUpdateProgress?.status === "preparing"
-                                      ? "Подготовка..."
-                                      : serverSelfUpdateProgress?.status === "pulling" &&
-                                          serverSelfUpdateProgress.percent > 0
-                                        ? `${serverSelfUpdateProgress.percent}%`
-                                        : "Обновление..."
-                                  : isServerUpToDate
-                                    ? "Актуальна"
-                                    : canApplyServerDirectly
-                                      ? "Обновить"
-                                      : "План"}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {(() => {
-                          const activeProg =
-                            serverSelfUpdateProgress && serverSelfUpdateProgress.status !== "idle"
-                              ? {
-                                  status: serverSelfUpdateProgress.status,
-                                  message: serverSelfUpdateProgress.error || serverSelfUpdateProgress.message,
-                                  image: serverSelfUpdateProgress.image,
-                                  percent: serverSelfUpdateProgress.percent,
-                                  downloadedBytes: serverSelfUpdateProgress.downloadedBytes || 0,
-                                  totalBytes: serverSelfUpdateProgress.totalBytes || 0,
-                                  layersDone: serverSelfUpdateProgress.layersDone || 0,
-                                  layersTotal: serverSelfUpdateProgress.layersTotal || 0,
-                                  isRunning: ["pulling", "preparing", "restarting"].includes(
-                                    serverSelfUpdateProgress.status
-                                  ),
-                                }
-                              : dockerUpdateProgress && dockerUpdateProgress.status !== "idle"
-                                ? {
-                                    status: dockerUpdateProgress.status,
-                                    message: dockerUpdateProgress.error || dockerUpdateProgress.message,
-                                    image: dockerUpdateProgress.image,
-                                    percent: 0,
-                                    downloadedBytes: 0,
-                                    totalBytes: 0,
-                                    layersDone: 0,
-                                    layersTotal: 0,
-                                    isRunning: ["pulling", "building", "recreating", "waiting_health"].includes(
-                                      dockerUpdateProgress.status
-                                    ),
-                                  }
-                                : null
-                          if (!activeProg) return null
-                          const mbText =
-                            activeProg.totalBytes > 0
-                              ? `${(activeProg.downloadedBytes / (1024 * 1024)).toFixed(1)} / ${(activeProg.totalBytes / (1024 * 1024)).toFixed(1)} МБ`
-                              : null
-                          return (
-                            <div
-                              className={`rounded-xl border p-2.5 space-y-1.5 text-[11px] ${
-                                activeProg.status === "done"
-                                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
-                                  : activeProg.status === "error"
-                                    ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
-                                    : "border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-100"
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  {activeProg.isRunning && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
-                                  <span className="leading-snug">{activeProg.message}</span>
-                                </div>
-                                {activeProg.isRunning && activeProg.percent > 0 && (
-                                  <span className="font-mono text-[10px] font-semibold text-emerald-300 shrink-0">
-                                    {activeProg.percent}%
-                                  </span>
-                                )}
-                              </div>
-                              {activeProg.isRunning && (
-                                <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
-                                  <div
-                                    className={`h-full bg-emerald-400 transition-[width] duration-300 ${
-                                      activeProg.status === "restarting" || activeProg.percent <= 8
-                                        ? "animate-pulse"
-                                        : ""
-                                    }`}
-                                    style={{ width: `${Math.max(6, Math.min(100, activeProg.percent || 12))}%` }}
-                                  />
-                                </div>
-                              )}
-                              <div className="flex items-center justify-between gap-2 text-[10px] font-mono opacity-75">
-                                <span className="truncate">{activeProg.image || ""}</span>
-                                {(mbText || activeProg.layersTotal > 0) && activeProg.isRunning && (
-                                  <span className="shrink-0">
-                                    {[
-                                      mbText,
-                                      activeProg.layersTotal > 0
-                                        ? `слои ${activeProg.layersDone}/${activeProg.layersTotal}`
-                                        : null,
-                                    ]
-                                      .filter(Boolean)
-                                      .join(" · ")}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          )
-                        })()}
-                      </div>
-                      )}
-                    </div>
-
-                    {isAdmin && serverUpdateCommands && serverUpdateCommands.length > 0 && (
-                      <div className="rounded-2xl border border-white/[0.08] bg-[#0a0c12] p-4 space-y-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-zinc-200">Команды обновления для удалённого Docker-хоста</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              navigator.clipboard.writeText(serverUpdateCommands.join(" && "))
-                              toast.success("Команда скопирована")
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                          >
-                            <Copy className="w-3 h-3" />
-                            <span>Копировать</span>
-                          </button>
-                        </div>
-                        <pre className="text-[11px] font-mono text-emerald-300 bg-black/40 rounded-xl p-3 overflow-x-auto">
-                          {serverUpdateCommands.join("\n")}
-                        </pre>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 7. DYNAMIC PER-PLUGIN SETTINGS & RUNTIME PANEL */}
+                {/* 4. DYNAMIC PER-PLUGIN SETTINGS & RUNTIME PANEL */}
                 {activePlugin && (() => {
                   const runtimeKey: PluginRuntimeTarget = activePlugin.runtime || "sandbox"
                   const rtBadge = RUNTIME_BADGE_META[runtimeKey]
@@ -3196,7 +2381,7 @@ export function SettingsModal({
                             activePlugin.sourceUrl?.includes("github.com")) && (() => {
                             const scopeGlobalEnabled = isPersonal
                               ? userAgentPrefs?.pluginAutoUpdate !== false
-                              : serverSettings?.serverPluginAutoUpdate !== false
+                              : activePlugin.effectiveAutoUpdate !== false || activePlugin.autoUpdate === false
                             return (
                               <ToggleRow
                                 label={t("plugins.autoUpdate")}

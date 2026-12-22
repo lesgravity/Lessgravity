@@ -2468,13 +2468,13 @@ export function WorkspaceView({
         )}
 
         {/* Compact Top Session Bar */}
-        <div className="h-11 px-2.5 sm:px-3.5 border-b border-white/[0.14] bg-[#0c0d16] shadow-[0_4px_16px_rgba(0,0,0,0.55)] relative z-30 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
+        <div className="h-9 sm:h-11 px-2 sm:px-3.5 border-b border-white/[0.14] bg-[#0c0d16] shadow-[0_4px_16px_rgba(0,0,0,0.55)] relative z-30 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             {(!showSessionsPane || isMobile) && (
               <button
                 type="button"
                 onClick={() => setShowSessionsPane(true)}
-                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 py-1.5 sm:py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer shrink-0"
                 title="Открыть панель сессий"
               >
                 <PanelLeftOpen className="w-3.5 h-3.5 text-violet-400" />
@@ -2556,7 +2556,7 @@ export function WorkspaceView({
               <button
                 type="button"
                 onClick={() => toggleSandboxPane(true)}
-                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 py-1.5 sm:py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer"
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer"
                 title={canUseSandbox ? "Открыть песочницу и сабагентов" : "Открыть панель сабагентов"}
               >
                 {canUseSandbox ? (
@@ -2661,7 +2661,7 @@ export function WorkspaceView({
             className={`w-full mx-auto ${
               !initialLoading && !sessionLoading && timelineEntries.length === 0
                 ? "h-full"
-                : "space-y-4 pt-3 pb-5"
+                : `space-y-3 sm:space-y-4 ${activePlan?.steps?.length ? "pt-10 sm:pt-3" : "pt-2.5 sm:pt-3"} pb-3 sm:pb-5`
             } ${
               uiPrefs.chatWidth === "compact"
                 ? "max-w-3xl"
