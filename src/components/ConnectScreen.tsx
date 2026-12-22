@@ -122,6 +122,7 @@ export function ConnectScreen({
   const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null)
   const [dockerImage, setDockerImage] = useState("ghcr.io/lesgravity/lessgravity-engine:latest")
   const [dockerPort, setDockerPort] = useState(8787)
+  const [dockerExposeLan, setDockerExposeLan] = useState(true)
   const [useLocalSource, setUseLocalSource] = useState(false)
   const [localSourceMode, setLocalSourceMode] = useState<"folder" | "image" | "tar">("folder")
   const [localBuildDir, setLocalBuildDir] = useState("")
@@ -359,6 +360,7 @@ export function ConnectScreen({
       const res = await window.lessgravityDesktop.dockerDeploy({
         image: dockerImage,
         port: dockerPort,
+        exposeLan: dockerExposeLan,
         preferLocalBuild: useLocalSource,
         localSourceMode: useLocalSource ? localSourceMode : undefined,
         localBuildDir: useLocalSource && localSourceMode === "folder" ? localBuildDir : undefined,
@@ -894,6 +896,16 @@ export function ConnectScreen({
                       />
                     </div>
                   </div>
+
+                  <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dockerExposeLan}
+                      onChange={(e) => setDockerExposeLan(e.target.checked)}
+                      className="accent-zinc-200"
+                    />
+                    Проброс порта API в локальную сеть (0.0.0.0)
+                  </label>
 
                   <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
                     <input

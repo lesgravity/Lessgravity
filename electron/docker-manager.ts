@@ -1,11 +1,42 @@
 import { execFile, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { homedir, networkInterfaces } from "node:os"
 import { join, resolve } from "node:path"
 import { promisify } from "node:util"
 
 const execFileAsync = promisify(execFile)
+
+/**
+ * Returns non-loopback host IPv4 addresses reachable over LAN (and VPN mesh like Tailscale),
+ * prioritizing physical Wi-Fi/Ethernet interfaces first and excluding Docker/link-local bridges.
+ */
+function getHostLanIpv4s(): string[] {
+  const ifaces = networkInterfaces()
+  const ranked: Array<{ ip: string; rank: number }> = []
+  const seen = new Set<string>()
+  const skipIfaceRe = /^(lo\d*|docker\d*|br-[a-f0-9]+|veth.*|virbr.*|awdl\d*|llw\d*|anpi\d*|bridge\d*|ap\d*|gif\d*|stf\d*)$/i
+
+  for (const [name, addrs] of Object.entries(ifaces)) {
+    if (!addrs || skipIfaceRe.test(name)) continue
+    for (const addr of addrs) {
+      if (addr.internal || addr.family !== "IPv4") continue
+      const ip = addr.address
+      if (!ip || ip.startsWith("127.") || ip.startsWith("169.254.") || seen.has(ip)) continue
+      seen.add(ip)
+      const isPhysical = /^(en\d+|eth\d+|wlan\d+|wlp.*|enp.*|wi-fi|ethernet)/i.test(name)
+      const isPrivateLan =
+        ip.startsWith("192.168.") ||
+        ip.startsWith("10.") ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+      const isTailscale = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)
+      const rank = isPhysical && isPrivateLan ? 0 : isPrivateLan ? 1 : isTailscale ? 2 : 3
+      ranked.push({ ip, rank })
+    }
+  }
+  ranked.sort((a, b) => a.rank - b.rank || a.ip.localeCompare(b.ip))
+  return ranked.map((r) => r.ip)
+}
 
 /**
  * Ensures Docker Desktop / Colima / OrbStack / Homebrew binary directories are in PATH
@@ -45,6 +76,10 @@ export interface DockerStatus {
   containerName: string
   containerRunning: boolean
   containerStatus: string
+  port: number
+  bindHost: "0.0.0.0" | "127.0.0.1"
+  lanExposed: boolean
+  lanUrls: string[]
   localUrl: string
   hasLocalAdminKey: boolean
   deployDir: string
@@ -64,6 +99,7 @@ export interface LocalDockerImageInfo {
 export interface LocalDeployOptions {
   image?: string
   port?: number
+  exposeLan?: boolean
   preferLocalBuild?: boolean
   localSourceMode?: "folder" | "image" | "tar"
   localBuildDir?: string
@@ -157,6 +193,84 @@ export class DockerDeployManager {
     return match ? Number(match[1]) : 8787
   }
 
+  private readBindHost(): "0.0.0.0" | "127.0.0.1" {
+    if (existsSync(this.envPath)) {
+      const raw = readFileSync(this.envPath, "utf8")
+      const match = raw.match(/^BIND_HOST=(.+)$/m)
+      if (match?.[1]) {
+        const val = match[1].trim().toLowerCase()
+        return val === "127.0.0.1" || val === "localhost" ? "127.0.0.1" : "0.0.0.0"
+      }
+    }
+    if (existsSync(this.composePath)) {
+      try {
+        const yaml = readFileSync(this.composePath, "utf8")
+        if (/["']?127\.0\.0\.1:\d+:\d+["']?/.test(yaml)) return "127.0.0.1"
+      } catch {
+        // fall through to default
+      }
+    }
+    return "0.0.0.0"
+  }
+
+  private writeEnvSettings(updates: Record<string, string>): void {
+    const existing = existsSync(this.envPath) ? readFileSync(this.envPath, "utf8") : ""
+    const lines = existing ? existing.split(/\r?\n/) : []
+    const pending = new Map(Object.entries(updates))
+    const nextLines = lines.map((line) => {
+      const idx = line.indexOf("=")
+      if (idx <= 0 || line.trimStart().startsWith("#")) return line
+      const key = line.slice(0, idx).trim()
+      if (!pending.has(key)) return line
+      const val = pending.get(key)!
+      pending.delete(key)
+      return `${key}=${val}`
+    })
+    while (nextLines.length > 0 && nextLines[nextLines.length - 1] === "") {
+      nextLines.pop()
+    }
+    for (const [key, val] of pending.entries()) {
+      nextLines.push(`${key}=${val}`)
+    }
+    nextLines.push("")
+    writeFileSync(this.envPath, nextLines.join("\n"), { mode: 0o600 })
+  }
+
+  private async inspectLivePortBinding(
+    containerName: string,
+    port: number
+  ): Promise<{ bindHost: "0.0.0.0" | "127.0.0.1"; lanExposed: boolean } | null> {
+    try {
+      const { stdout } = await execFileAsync(
+        "docker",
+        ["port", containerName, `${port}/tcp`],
+        { timeout: 4000, env: buildDockerEnv() }
+      )
+      const lines = stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+      if (lines.length === 0) return null
+      const exposed = lines.some((l) => l.startsWith("0.0.0.0:") || l.startsWith("[::]:") || l.startsWith(":::"))
+      return { bindHost: exposed ? "0.0.0.0" : "127.0.0.1", lanExposed: exposed }
+    } catch {
+      return null
+    }
+  }
+
+  private readComposeImage(): string | null {
+    if (!existsSync(this.composePath)) return null
+    try {
+      const yaml = readFileSync(this.composePath, "utf8")
+      const sectionIdx = yaml.indexOf("lessgravity-engine:")
+      const slice = sectionIdx >= 0 ? yaml.slice(sectionIdx) : yaml
+      const match = slice.match(/^\s+image:\s*([^\s#]+)/m)
+      return match?.[1]?.trim() || null
+    } catch {
+      return null
+    }
+  }
+
   private async inspectContainerEnv(name: string): Promise<Record<string, string> | null> {
     try {
       const { stdout } = await execFileAsync(
@@ -198,6 +312,7 @@ export class DockerDeployManager {
       ...(encSecret ? [`LESSGRAVITY_ENCRYPTION_SECRET=${encSecret}`] : []),
       `PORT=${port}`,
       "HOST=0.0.0.0",
+      "BIND_HOST=0.0.0.0",
       `PUBLIC_URL=http://127.0.0.1:${port}`,
       "LESSGRAVITY_LOCAL_DEPLOY=true",
       "FORCE_IPV4=true",
@@ -208,20 +323,25 @@ export class DockerDeployManager {
     return { adminApiKey, port }
   }
 
-  private ensureEnvFile(port = 8787): { adminApiKey: string; port: number } {
+  private ensureEnvFile(port = 8787, exposeLan?: boolean): { adminApiKey: string; port: number } {
     const existing = this.readLocalAdminKey()
     if (existing) {
+      if (typeof exposeLan === "boolean") {
+        this.writeEnvSettings({ BIND_HOST: exposeLan ? "0.0.0.0" : "127.0.0.1" })
+      }
       return { adminApiKey: existing, port: this.readLocalPort() }
     }
 
     const adminApiKey = `lg_admin_${randomBytes(24).toString("hex")}`
     const encryptionSecret = randomBytes(32).toString("hex")
+    const bindHost = exposeLan === false ? "127.0.0.1" : "0.0.0.0"
     const envContent = [
       "# Generated automatically by Lessgravity Desktop (Local Docker Deployment)",
       `LESSGRAVITY_ADMIN_KEY=${adminApiKey}`,
       `LESSGRAVITY_ENCRYPTION_SECRET=${encryptionSecret}`,
       `PORT=${port}`,
       "HOST=0.0.0.0",
+      `BIND_HOST=${bindHost}`,
       `PUBLIC_URL=http://127.0.0.1:${port}`,
       "LESSGRAVITY_LOCAL_DEPLOY=true",
       "FORCE_IPV4=true",
@@ -288,10 +408,16 @@ export class DockerDeployManager {
   private writeComposeFile(options: {
     image: string
     port: number
+    exposeLan?: boolean
     buildContext?: string
     useBindMounts?: boolean
     reuseExternalDataVolume?: boolean
   }): void {
+    const exposeLan =
+      typeof options.exposeLan === "boolean" ? options.exposeLan : this.readBindHost() !== "127.0.0.1"
+    const portMappingLine = exposeLan
+      ? `      - "${options.port}:${options.port}"`
+      : `      - "127.0.0.1:${options.port}:${options.port}"`
     const serviceBlock = options.buildContext
       ? `    build:\n      context: ${JSON.stringify(options.buildContext)}\n      dockerfile: Dockerfile\n    image: ${options.image}`
       : `    image: ${options.image}`
@@ -376,7 +502,7 @@ ${serviceBlock}
     environment:
       DATABASE_URL: postgres://lessgravity:lessgravity_local_pg@postgres:5432/lessgravity
     ports:
-      - "127.0.0.1:${options.port}:${options.port}"
+${portMappingLine}
     volumes:
 ${engineVolumeLines}
     healthcheck:
@@ -430,6 +556,8 @@ ${volumesFooter}`
 
   async getStatus(): Promise<DockerStatus> {
     const port = this.readLocalPort()
+    const configBindHost = this.readBindHost()
+    const lanUrls = getHostLanIpv4s().map((ip) => `http://${ip}:${port}`)
     const detectedLocalDir =
       this.localRepoHint && existsSync(join(this.localRepoHint, "Dockerfile"))
         ? resolve(this.localRepoHint)
@@ -442,6 +570,10 @@ ${volumesFooter}`
       containerName: this.activeContainerName,
       containerRunning: false,
       containerStatus: "not_created",
+      port,
+      bindHost: configBindHost,
+      lanExposed: configBindHost !== "127.0.0.1",
+      lanUrls,
       localUrl: `http://127.0.0.1:${port}`,
       hasLocalAdminKey: Boolean(this.readLocalAdminKey()),
       deployDir: this.deployDir,
@@ -478,7 +610,97 @@ ${volumesFooter}`
     base.containerStatus = detected.status
     base.containerRunning = detected.running
 
+    if (detected.running) {
+      const livePort = await this.inspectLivePortBinding(detected.name, port)
+      if (livePort) {
+        base.bindHost = livePort.bindHost
+        base.lanExposed = livePort.lanExposed
+      }
+    }
+
     return base
+  }
+
+  /**
+   * Toggles LAN / external port forwarding (`0.0.0.0:<port>` vs `127.0.0.1:<port>`) for the local
+   * Docker Engine container without touching PostgreSQL or wiping any local data/secrets.
+   */
+  async setNetworkExposure(options: { exposeLan: boolean; port?: number }): Promise<{
+    ok: boolean
+    status: DockerStatus
+    logs: string
+    error?: string
+  }> {
+    const exposeLan = Boolean(options.exposeLan)
+    const rawPort = options.port ?? this.readLocalPort()
+    const port =
+      Number.isInteger(rawPort) && rawPort >= 1024 && rawPort <= 65535 ? rawPort : this.readLocalPort()
+    const status = await this.getStatus()
+    if (!status.installed || !status.daemonRunning) {
+      return {
+        ok: false,
+        status,
+        logs: this.logs.join("\n"),
+        error: status.error || "Docker daemon недоступен",
+      }
+    }
+
+    this.ensureEnvFile(port, exposeLan)
+    this.writeEnvSettings({
+      BIND_HOST: exposeLan ? "0.0.0.0" : "127.0.0.1",
+      PORT: String(port),
+      PUBLIC_URL: `http://127.0.0.1:${port}`,
+    })
+
+    let activeImage = this.readComposeImage() || DEFAULT_IMAGE
+    try {
+      const { stdout } = await execFileAsync(
+        "docker",
+        ["inspect", "--format", "{{.Config.Image}}", this.activeContainerName],
+        { timeout: 5000, env: buildDockerEnv() }
+      )
+      if (stdout.trim()) activeImage = stdout.trim()
+    } catch {
+      // use compose image or default
+    }
+
+    const storageMode = await this.resolveStorageMode()
+    this.pushLog(
+      `Applying local Docker network exposure: ${exposeLan ? `LAN 0.0.0.0:${port}` : `localhost 127.0.0.1:${port}`} (image=${activeImage})`
+    )
+    this.writeComposeFile({ image: activeImage, port, exposeLan, ...storageMode })
+
+    const upRes = await this.runStreaming(
+      "docker",
+      ["compose", "up", "-d", "--force-recreate", "--no-deps", "lessgravity-engine"],
+      this.deployDir
+    )
+    if (upRes.code !== 0) {
+      const nextStatus = await this.getStatus()
+      return {
+        ok: false,
+        status: nextStatus,
+        logs: this.logs.join("\n"),
+        error: `Не удалось применить сетевые настройки контейнера: ${upRes.output.trim().split(/\r?\n/).pop() || "docker compose error"}`,
+      }
+    }
+
+    const healthy = await this.waitForHealth(`http://127.0.0.1:${port}`, 35_000)
+    const nextStatus = await this.getStatus()
+    if (!healthy) {
+      return {
+        ok: false,
+        status: nextStatus,
+        logs: this.logs.join("\n"),
+        error: "Контейнер перезапущен, но не ответил на /health за 35 секунд.",
+      }
+    }
+
+    return {
+      ok: true,
+      status: nextStatus,
+      logs: this.logs.join("\n"),
+    }
   }
 
   async listLocalImages(): Promise<LocalDockerImageInfo[]> {
@@ -571,8 +793,9 @@ ${volumesFooter}`
   async deployLocal(options?: LocalDeployOptions): Promise<LocalDeployResult> {
     const status = await this.getStatus()
     const port = options?.port || 8787
+    const exposeLan = options?.exposeLan !== false
     const image = options?.image?.trim() || DEFAULT_IMAGE
-    const { adminApiKey } = this.ensureEnvFile(port)
+    const { adminApiKey } = this.ensureEnvFile(port, exposeLan)
     const url = `http://127.0.0.1:${port}`
 
     if (!status.installed || !status.daemonRunning) {
@@ -615,7 +838,7 @@ ${volumesFooter}`
           }
         }
         this.pushLog(`Starting container from local Docker image: ${chosenImage}...`)
-        this.writeComposeFile({ image: chosenImage, port, ...storageMode })
+        this.writeComposeFile({ image: chosenImage, port, exposeLan, ...storageMode })
         const upRes = await this.runStreaming("docker", ["compose", "up", "-d", "--no-build"], this.deployDir)
         if (upRes.code !== 0) {
           return {
@@ -656,7 +879,7 @@ ${volumesFooter}`
           loadRes.output.match(/Loaded image ID:\s*(.+)/i)
         const targetImage = loadedMatch?.[1]?.trim() || image
         this.pushLog(`Loaded image: ${targetImage}. Starting container...`)
-        this.writeComposeFile({ image: targetImage, port, ...storageMode })
+        this.writeComposeFile({ image: targetImage, port, exposeLan, ...storageMode })
         const upRes = await this.runStreaming("docker", ["compose", "up", "-d", "--no-build"], this.deployDir)
         if (upRes.code !== 0) {
           return {
@@ -685,7 +908,7 @@ ${volumesFooter}`
           }
         }
         this.pushLog(`Building lessgravity-engine locally from ${buildDir}...`)
-        this.writeComposeFile({ image, port, buildContext: buildDir, ...storageMode })
+        this.writeComposeFile({ image, port, exposeLan, buildContext: buildDir, ...storageMode })
         const upRes = await this.runStreaming(
           "docker",
           ["compose", "up", "-d", "--build"],
@@ -704,13 +927,13 @@ ${volumesFooter}`
       }
     } else {
       this.pushLog(`Pulling ${image} from GitHub Container Registry...`)
-      this.writeComposeFile({ image, port, ...storageMode })
+      this.writeComposeFile({ image, port, exposeLan, ...storageMode })
       const pullRes = await this.runStreaming("docker", ["pull", image], this.deployDir)
       if (pullRes.code !== 0 && detectedLocalEngine) {
         this.pushLog(
           `Image pull failed (${image}); falling back to local Dockerfile build at ${detectedLocalEngine}`
         )
-        this.writeComposeFile({ image, port, buildContext: detectedLocalEngine, ...storageMode })
+        this.writeComposeFile({ image, port, exposeLan, buildContext: detectedLocalEngine, ...storageMode })
         const buildRes = await this.runStreaming(
           "docker",
           ["compose", "up", "-d", "--build"],

@@ -234,6 +234,10 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   ipcMain.handle("docker:control", (_e, action: "start" | "stop" | "restart") =>
     dockerManager.controlContainer(action)
   )
+  ipcMain.handle(
+    "docker:set-network-exposure",
+    (_e, opts: { exposeLan: boolean; port?: number }) => dockerManager.setNetworkExposure(opts)
+  )
   ipcMain.handle("docker:logs", (_e, tail?: number) => dockerManager.getContainerLogs(tail))
   ipcMain.handle("docker:update-version", (_e, targetTag?: string) =>
     dockerManager.updateLocalDockerVersion(targetTag)

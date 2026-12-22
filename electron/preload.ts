@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   dockerDeploy: (opts?: Record<string, unknown>) => ipcRenderer.invoke("docker:deploy", opts),
   dockerControl: (action: "start" | "stop" | "restart") =>
     ipcRenderer.invoke("docker:control", action),
+  dockerSetNetworkExposure: (opts: { exposeLan: boolean; port?: number }) =>
+    ipcRenderer.invoke("docker:set-network-exposure", opts),
   dockerLogs: (tail?: number) => ipcRenderer.invoke("docker:logs", tail),
   dockerUpdateVersion: (targetTag?: string) => ipcRenderer.invoke("docker:update-version", targetTag),
   dockerGetUpdateProgress: () => ipcRenderer.invoke("docker:get-update-progress"),

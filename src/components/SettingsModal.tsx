@@ -47,6 +47,7 @@ import type {
   ClientUpdateProgress,
   ClientUpdaterConfig,
   DesktopPluginAssetsStatus,
+  DockerStatus,
   DockerUpdateProgress,
   EffortLevel,
   InstalledPlugin,
@@ -132,7 +133,7 @@ const CORE_SECTIONS: Array<{
   { id: "agent", labelKey: "settings.section.agent", keywords: "контекст сжатие ротация модели сабагенты системный промпт effort", icon: Bot },
   { id: "sandbox", labelKey: "settings.section.sandbox", keywords: "песочница изоляция терминалы харнессы плагины cli токены bridge безопасность", icon: Terminal },
   { id: "import", labelKey: "settings.section.import", keywords: "импорт claude codex antigravity gemini copilot zcode сессии проекты", icon: Download },
-  { id: "gateway", labelKey: "settings.section.gateway", keywords: "postgresql бд база прокси автороутер auto-router smart-dns doh ipv4 квоты логи", icon: Database },
+  { id: "gateway", labelKey: "settings.section.gateway", keywords: "postgresql бд база прокси автороутер auto-router smart-dns doh ipv4 квоты логи lan сеть порт проброс внешний 0.0.0.0", icon: Database },
   { id: "updates", labelKey: "settings.section.updates", keywords: "версия автообновление docker клиент сервер релиз update version", icon: ArrowUpCircle },
 ]
 
@@ -231,6 +232,8 @@ export function SettingsModal({
   const [actionBusyKey, setActionBusyKey] = useState<string | null>(null)
   const [desktopAssetsMap, setDesktopAssetsMap] = useState<Record<string, DesktopPluginAssetsStatus>>({})
   const [installingAssetsId, setInstallingAssetsId] = useState<string | null>(null)
+  const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null)
+  const [togglingLan, setTogglingLan] = useState(false)
 
   const isElectron = Boolean(window.lessgravityDesktop)
   const canManageUpdates = isElectron || isAdmin
@@ -269,7 +272,7 @@ export function SettingsModal({
     let cancelled = false
     setLoading(true)
     const loadAll = async () => {
-      const [setRes, prefRes, plgRes, updCfg] = await Promise.all([
+      const [setRes, prefRes, plgRes, updCfg, dckSt] = await Promise.all([
         client
           .get<{
             settings: ServerSettings
@@ -301,8 +304,12 @@ export function SettingsModal({
           .catch(() => null),
         client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null),
         window.lessgravityDesktop?.updaterGetConfig?.().catch(() => null) ?? Promise.resolve(null),
+        isLocalDocker && window.lessgravityDesktop?.dockerStatus
+          ? window.lessgravityDesktop.dockerStatus().catch(() => null)
+          : Promise.resolve(null),
       ])
       if (cancelled) return
+      if (dckSt) setDockerStatus(dckSt)
       if (setRes?.settings) setServerSettings(setRes.settings)
       if (setRes?.database) setDbInfo(setRes.database)
       if (prefRes?.preferences) {
@@ -2096,6 +2103,65 @@ export function SettingsModal({
                           className="w-60 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 disabled:opacity-50"
                         />
                       </div>
+                      {isElectron && isLocalDocker && isAdmin && dockerStatus && (
+                        <div className="py-2 border-b border-white/[0.05] space-y-2">
+                          <ToggleRow
+                            label="Проброс порта API в локальную сеть (0.0.0.0)"
+                            desc={
+                              dockerStatus.lanExposed
+                                ? `Порт ${dockerStatus.port || 8787} открыт для подключений по LAN и внешним интерфейсам`
+                                : `Порт ${dockerStatus.port || 8787} слушает только 127.0.0.1 (только этот компьютер)`
+                            }
+                            checked={Boolean(dockerStatus.lanExposed)}
+                            disabled={togglingLan || !dockerStatus.daemonRunning}
+                            onChange={async (nextExpose) => {
+                              if (!window.lessgravityDesktop?.dockerSetNetworkExposure || togglingLan) return
+                              setTogglingLan(true)
+                              const tid = toast.loading(
+                                nextExpose ? "Открытие порта в LAN..." : "Переключение на localhost..."
+                              )
+                              try {
+                                const res = await window.lessgravityDesktop.dockerSetNetworkExposure({
+                                  exposeLan: nextExpose,
+                                })
+                                if (res.status) setDockerStatus(res.status)
+                                if (res.ok) {
+                                  toast.success(
+                                    nextExpose
+                                      ? `API открыт в сети: ${res.status.lanUrls?.[0] || `0.0.0.0:${res.status.port || 8787}`}`
+                                      : "API ограничен только localhost (127.0.0.1)",
+                                    { id: tid }
+                                  )
+                                } else {
+                                  toast.error(res.error || "Ошибка настройки сети Docker", { id: tid })
+                                }
+                              } catch (err) {
+                                toast.error(err, { id: tid })
+                              } finally {
+                                setTogglingLan(false)
+                              }
+                            }}
+                          />
+                          {dockerStatus.lanExposed && dockerStatus.lanUrls && dockerStatus.lanUrls.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pl-0.5">
+                              {dockerStatus.lanUrls.map((u) => (
+                                <button
+                                  key={u}
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(u).catch(() => {})
+                                    toast.success(`Скопировано: ${u}`)
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#090a10] border border-white/[0.08] hover:border-white/[0.18] text-[11px] font-mono text-zinc-200 cursor-pointer"
+                                >
+                                  <span>{u}</span>
+                                  <Copy className="w-3 h-3 text-zinc-400" />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <ToggleRow
                         label="Избегать авто-роутеров VPN без указанной страны"
                         desc="Прокси с автовыбором/балансировкой (Auto/Best/Balance) или без определённой страны пропускаются при наличии серверов с известной страной, чтобы исключить риск скачков IP"

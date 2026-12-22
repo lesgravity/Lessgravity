@@ -83,6 +83,7 @@ export function AdminView({
   // Local Docker controls
   const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null)
   const [dockerLogs, setDockerLogs] = useState("")
+  const [togglingDockerLan, setTogglingDockerLan] = useState(false)
 
   async function loadAll() {
     try {
@@ -224,6 +225,33 @@ export function AdminView({
       }
     } catch (err) {
       toast.error(err, { id: tid })
+    }
+  }
+
+  async function handleToggleDockerLan() {
+    if (!window.lessgravityDesktop?.dockerSetNetworkExposure || !dockerStatus || togglingDockerLan) return
+    const nextExpose = !dockerStatus.lanExposed
+    setTogglingDockerLan(true)
+    const tid = toast.loading(
+      nextExpose ? "Открытие порта API в локальную сеть..." : "Закрытие внешнего порта (127.0.0.1)..."
+    )
+    try {
+      const res = await window.lessgravityDesktop.dockerSetNetworkExposure({ exposeLan: nextExpose })
+      if (res.status) setDockerStatus(res.status)
+      if (res.ok) {
+        toast.success(
+          nextExpose
+            ? `Порт открыт в LAN (${res.status.lanUrls?.[0] || `0.0.0.0:${res.status.port || 8787}`})`
+            : "Порт закрыт для сети (только 127.0.0.1)",
+          { id: tid }
+        )
+      } else {
+        toast.error(res.error || "Не удалось изменить проброс порта", { id: tid })
+      }
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setTogglingDockerLan(false)
     }
   }
 
@@ -808,7 +836,7 @@ export function AdminView({
           {window.lessgravityDesktop && (
             <PanelCard
               title="Управление локальным Docker контейнером"
-              subtitle={`Контейнер: ${dockerStatus?.containerName || "lessgravity-engine-local"} · Статус: ${dockerStatus?.containerStatus || "unknown"}`}
+              subtitle={`Контейнер: ${dockerStatus?.containerName || "lessgravity-engine-local"} · Статус: ${dockerStatus?.containerStatus || "unknown"} · Порт: ${dockerStatus?.bindHost || "0.0.0.0"}:${dockerStatus?.port || 8787}`}
               action={<Container className="w-4 h-4 text-cyan-400" />}
             >
               <div className="flex flex-wrap items-center gap-2">
@@ -835,12 +863,42 @@ export function AdminView({
                 </button>
                 <button
                   type="button"
+                  disabled={togglingDockerLan || !dockerStatus?.daemonRunning}
+                  onClick={handleToggleDockerLan}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs cursor-pointer disabled:opacity-40 ${
+                    dockerStatus?.lanExposed
+                      ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-200"
+                      : "bg-white/[0.06] border-white/[0.12] text-zinc-200"
+                  }`}
+                >
+                  {dockerStatus?.lanExposed ? "LAN: 0.0.0.0 (Вкл)" : "LAN: Выкл (127.0.0.1)"}
+                </button>
+                <button
+                  type="button"
                   onClick={handleLoadDockerLogs}
                   className="px-3 py-1.5 rounded-xl bg-white/[0.06] text-xs text-zinc-200 cursor-pointer"
                 >
                   Показать логи контейнера
                 </button>
               </div>
+              {dockerStatus?.lanExposed && dockerStatus.lanUrls && dockerStatus.lanUrls.length > 0 && (
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-zinc-300">
+                  <span className="text-zinc-500 font-sans">LAN:</span>
+                  {dockerStatus.lanUrls.map((u) => (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(u).catch(() => {})
+                        toast.success(`Скопировано: ${u}`)
+                      }}
+                      className="px-2 py-0.5 rounded-lg bg-[#090a10] border border-white/[0.08] hover:border-white/[0.2] text-zinc-200 cursor-pointer"
+                    >
+                      {u}
+                    </button>
+                  ))}
+                </div>
+              )}
               {dockerLogs && (
                 <pre className="mt-3 max-h-56 overflow-auto rounded-xl bg-[#090a10] border border-white/[0.08] p-3 text-[11px] font-mono text-zinc-300 whitespace-pre-wrap">
                   {dockerLogs}

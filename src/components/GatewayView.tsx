@@ -9,7 +9,9 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Globe,
   KeyRound,
+  Loader2,
   MessageSquareText,
   Pencil,
   Plus,
@@ -26,6 +28,7 @@ import type { EngineApiClient } from "../api"
 import { toast } from "../toast"
 import { BootSplash } from "./BootSplash"
 import type {
+  DockerStatus,
   EffortLevel,
   ModelRouteRule,
   OrchestratorGraph,
@@ -392,6 +395,9 @@ export function GatewayView({
     fast: false,
   })
   const [saving, setSaving] = useState(false)
+  const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null)
+  const [togglingLan, setTogglingLan] = useState(false)
+  const [snippetScope, setSnippetScope] = useState<"local" | "lan">("local")
 
   const [catalogSearch, setCatalogSearch] = useState("")
   const [catalogSort, setCatalogSort] = useState<"id" | "providers" | "accounts" | "quota">("quota")
@@ -424,12 +430,51 @@ export function GatewayView({
 
   useEffect(() => {
     load().catch(() => {})
+    if (window.lessgravityDesktop?.dockerStatus) {
+      window.lessgravityDesktop
+        .dockerStatus()
+        .then((st) => {
+          setDockerStatus(st)
+          if (st.lanExposed && st.lanUrls && st.lanUrls.length > 0) {
+            setSnippetScope("lan")
+          }
+        })
+        .catch(() => {})
+    }
     return client.subscribeEvents((event) => {
       if (event.type === "account.updated" || event.type === "routes.updated") {
         load().catch(() => {})
       }
     })
   }, [client])
+
+  async function handleToggleLanExposure() {
+    if (!window.lessgravityDesktop?.dockerSetNetworkExposure || !dockerStatus || togglingLan) return
+    const nextExpose = !dockerStatus.lanExposed
+    setTogglingLan(true)
+    const tid = toast.loading(
+      nextExpose ? "Открытие порта API в локальную сеть..." : "Закрытие внешнего порта (только localhost)..."
+    )
+    try {
+      const res = await window.lessgravityDesktop.dockerSetNetworkExposure({ exposeLan: nextExpose })
+      if (res.status) setDockerStatus(res.status)
+      if (!res.ok) {
+        toast.error(res.error || "Не удалось изменить проброс порта", { id: tid })
+        return
+      }
+      if (nextExpose && res.status.lanUrls?.[0]) {
+        setSnippetScope("lan")
+        toast.success(`API доступен по сети: ${res.status.lanUrls[0]}`, { id: tid })
+      } else {
+        setSnippetScope("local")
+        toast.success("API доступен только локально (127.0.0.1)", { id: tid })
+      }
+    } catch (err) {
+      toast.error(err, { id: tid })
+    } finally {
+      setTogglingLan(false)
+    }
+  }
 
   const realModels = useMemo(
     () => liveModels.filter((m) => m.family !== "router"),
@@ -741,7 +786,13 @@ export function GatewayView({
     }
   }
 
-  const base = client.baseUrl.replace(/\/+$/, "")
+  const isLocalConnection = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(client.baseUrl)
+  const primaryLanUrl = isLocalConnection ? dockerStatus?.lanUrls?.[0] || null : null
+  const base = (
+    snippetScope === "lan" && isLocalConnection && dockerStatus?.lanExposed && primaryLanUrl
+      ? primaryLanUrl
+      : client.baseUrl
+  ).replace(/\/+$/, "")
   const snippets = [
     {
       id: "claude",
@@ -802,9 +853,92 @@ export function GatewayView({
 
   return (
     <div className="h-full overflow-y-auto p-6 space-y-6">
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-bold text-white tracking-tight">API Шлюз и оркестраторы</h1>
+        {dockerStatus?.lanExposed && primaryLanUrl && (
+          <div className="inline-flex rounded-xl border border-white/[0.08] bg-[#0b0c12] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setSnippetScope("local")}
+              className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                snippetScope === "local" ? "bg-white/[0.12] text-white font-medium" : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              Localhost
+            </button>
+            <button
+              type="button"
+              onClick={() => setSnippetScope("lan")}
+              className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                snippetScope === "lan" ? "bg-white/[0.12] text-white font-medium" : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              LAN ({primaryLanUrl.replace(/^https?:\/\//, "")})
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Local Docker LAN Port-Forwarding Bar (Desktop App + Local Engine) */}
+      {window.lessgravityDesktop && isLocalConnection && dockerStatus && isAdmin && (
+        <div className="rounded-2xl border border-white/[0.08] bg-[#11131d]/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0">
+              <Globe className={`w-4 h-4 ${dockerStatus.lanExposed ? "text-emerald-400" : "text-zinc-400"}`} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-white">Проброс порта API в сеть</span>
+                <span
+                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md border ${
+                    dockerStatus.lanExposed
+                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                      : "bg-white/[0.04] border-white/[0.08] text-zinc-400"
+                  }`}
+                >
+                  {dockerStatus.lanExposed
+                    ? `0.0.0.0:${dockerStatus.port || 8787}`
+                    : `127.0.0.1:${dockerStatus.port || 8787}`}
+                </span>
+              </div>
+              {dockerStatus.lanExposed && dockerStatus.lanUrls && dockerStatus.lanUrls.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                  {dockerStatus.lanUrls.map((u) => (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => copy(`lan:${u}`, u)}
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-[#090a10] border border-white/[0.08] hover:border-white/[0.18] text-[11px] font-mono text-zinc-200 transition cursor-pointer"
+                      title="Скопировать сетевой адрес"
+                    >
+                      <span>{u}</span>
+                      {copiedId === `lan:${u}` ? (
+                        <Check className="w-3 h-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3 h-3 text-zinc-400" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={togglingLan || !dockerStatus.daemonRunning}
+            onClick={handleToggleLanExposure}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition cursor-pointer disabled:opacity-40 ${
+              dockerStatus.lanExposed
+                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/20"
+                : "bg-white/[0.06] border-white/[0.12] text-zinc-200 hover:bg-white/[0.1]"
+            }`}
+          >
+            {togglingLan && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {dockerStatus.lanExposed ? "Открыт в LAN" : "Открыть в LAN"}
+          </button>
+        </div>
+      )}
 
       {/* Integration Snippets */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

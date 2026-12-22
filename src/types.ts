@@ -21,6 +21,7 @@ export interface LocalDockerImageInfo {
 export interface DockerDeployOptions {
   image?: string
   port?: number
+  exposeLan?: boolean
   preferLocalBuild?: boolean
   localSourceMode?: "folder" | "image" | "tar"
   localBuildDir?: string
@@ -51,6 +52,12 @@ export interface DesktopBridgeApi {
     error?: string
   }>
   dockerControl: (action: "start" | "stop" | "restart") => Promise<{ ok: boolean; output: string }>
+  dockerSetNetworkExposure?: (opts: { exposeLan: boolean; port?: number }) => Promise<{
+    ok: boolean
+    status: DockerStatus
+    logs: string
+    error?: string
+  }>
   dockerLogs: (tail?: number) => Promise<string>
   dockerUpdateVersion: (targetTag?: string) => Promise<{
     ok: boolean
@@ -176,6 +183,10 @@ export interface DockerStatus {
   containerName: string
   containerRunning: boolean
   containerStatus: string
+  port?: number
+  bindHost?: "0.0.0.0" | "127.0.0.1"
+  lanExposed?: boolean
+  lanUrls?: string[]
   localUrl: string
   hasLocalAdminKey: boolean
   deployDir: string
