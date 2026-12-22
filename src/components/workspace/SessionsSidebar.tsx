@@ -235,6 +235,7 @@ function SessionRow({
 
 interface SessionsSidebarProps {
   width: number
+  fullWidth?: boolean
   loading?: boolean
   error?: string | null
   projects: AgentProject[]
@@ -262,6 +263,7 @@ interface SessionsSidebarProps {
 
 export function SessionsSidebar({
   width,
+  fullWidth = false,
   loading = false,
   error = null,
   projects,
@@ -471,8 +473,8 @@ export function SessionsSidebar({
 
   return (
     <div
-      style={{ width }}
-      className="shrink-0 border-r border-white/[0.07] bg-[#0a0b10] flex flex-col min-w-0 lg-panel-left relative"
+      style={fullWidth ? undefined : { width }}
+      className={`${fullWidth ? "w-full h-full" : "shrink-0"} border-r border-white/[0.07] bg-[#0a0b10] flex flex-col min-w-0 lg-panel-left relative`}
     >
       <div className="px-3 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">

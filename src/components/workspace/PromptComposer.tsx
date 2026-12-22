@@ -238,9 +238,15 @@ export function PromptComposer({
     onOpenPickerChange(openPicker === target ? null : target)
 
   return (
-    <div className="px-4 pb-3.5 pt-1 bg-transparent relative z-40 pointer-events-none">
+    <div className="px-2.5 sm:px-4 pb-[max(0.65rem,env(safe-area-inset-bottom))] sm:pb-3.5 pt-1 bg-transparent relative z-40 pointer-events-none">
+      {openPicker !== null && (
+        <div
+          className="sm:hidden fixed inset-0 z-40 bg-black/45 pointer-events-auto"
+          onClick={() => onOpenPickerChange(null)}
+        />
+      )}
       {slashMatches.length > 0 && (
-        <div className="pointer-events-auto absolute left-4 right-4 bottom-full mb-1.5 z-40 rounded-xl border border-white/[0.12] bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 p-1.5 space-y-0.5 lg-pop-in">
+        <div className="pointer-events-auto absolute left-2.5 right-2.5 sm:left-4 sm:right-4 bottom-full mb-1.5 z-40 rounded-xl border border-white/[0.12] bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 p-1.5 space-y-0.5 lg-pop-in">
           {slashMatches.map((item, idx) => {
             const active = idx === Math.min(slashIdx, slashMatches.length - 1)
             return (
@@ -454,17 +460,19 @@ export function PromptComposer({
                 ? "Задача агенту... (/ команды, Enter — отправить)"
                 : "Задача агенту... (/ команды, ⌘/Ctrl+Enter — отправить)"
           }
-          className="w-full resize-none overflow-y-auto bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none leading-relaxed"
+          className={`w-full resize-none overflow-y-auto bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none leading-relaxed ${
+            !prompt.trim() ? "max-sm:!h-[46px]" : "max-sm:max-h-[160px]"
+          }`}
         />
 
-        <div className="flex flex-nowrap items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06] mt-2">
-          <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 sm:pt-2.5 border-t border-white/[0.06] mt-1.5 sm:mt-2">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0 sm:flex-1">
             {/* Model & Orchestrator Picker */}
             <div className="relative min-w-0 shrink">
               <button
                 type="button"
                 onClick={() => togglePicker("model")}
-                className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1.5 rounded-xl bg-[#1a1c2c] hover:bg-[#22253a] border border-white/[0.1] text-xs font-medium text-zinc-100 cursor-pointer"
+                className="inline-flex items-center gap-1 sm:gap-1.5 max-w-full px-2 sm:px-2.5 py-1.5 rounded-xl bg-[#1a1c2c] hover:bg-[#22253a] border border-white/[0.1] text-xs font-medium text-zinc-100 cursor-pointer"
                 title={
                   models.length === 0
                     ? "Нет подключённых моделей"
@@ -476,7 +484,7 @@ export function PromptComposer({
                 ) : (
                   <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
                 )}
-                <span className="max-w-[165px] truncate">
+                <span className="max-w-[125px] sm:max-w-[165px] truncate">
                   {models.length === 0
                     ? "Нет моделей"
                     : activeModelObj?.isOrchestrator || activeModelObj?.isProfile
@@ -489,7 +497,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "model" && (
-                <div className="absolute left-0 bottom-11 z-50 w-[420px] max-w-[min(85vw,calc(100vw-2rem))] max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-pop-in">
+                <div className="fixed inset-x-3 bottom-[8.5rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-11 z-50 w-auto sm:w-[420px] sm:max-w-[min(85vw,calc(100vw-2rem))] max-h-[60dvh] sm:max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-pop-in">
                   <div className="p-2 border-b border-white/[0.07]">
                     <div className="flex items-center gap-2 rounded-xl border border-white/[0.09] bg-black/40 focus-within:border-white/[0.22] px-2.5 py-1.5 transition-colors">
                       <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -663,7 +671,7 @@ export function PromptComposer({
                 </button>
 
                 {openPicker === "effort" && (
-                  <div className="absolute left-0 bottom-11 z-50 w-60 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
+                  <div className="fixed inset-x-3 bottom-[8.5rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-11 z-50 w-auto sm:w-60 sm:max-w-[calc(100vw-2rem)] max-h-[60dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                     <div className="px-2.5 py-1 text-[10px] font-medium text-zinc-400 border-b border-white/[0.07]">
                       Уровень размышлений (Effort)
                     </div>
@@ -751,7 +759,7 @@ export function PromptComposer({
                   </button>
 
                   {openPicker === "harness" && (
-                    <div className="absolute left-0 bottom-11 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
+                    <div className="fixed inset-x-3 bottom-[8.5rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-11 z-50 w-auto sm:w-72 sm:max-w-[calc(100vw-2rem)] max-h-[62dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                       <div className="px-2.5 py-1 text-[10px] font-medium text-zinc-400 border-b border-white/[0.07] flex items-center justify-between">
                         <span>Агентная оболочка (Harness)</span>
                         <span className="text-[9px] text-zinc-500">
@@ -963,7 +971,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "perm" && (
-                <div className="absolute right-0 bottom-11 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
+                <div className="fixed inset-x-3 bottom-[8.5rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-11 z-50 w-auto sm:w-72 sm:max-w-[calc(100vw-2rem)] max-h-[60dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                   <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] text-zinc-400 border-b border-white/[0.07]">
                     <span>Уровень разрешений</span>
                     {canUsePcBridge && window.lessgravityDesktop ? (
@@ -1032,6 +1040,7 @@ export function PromptComposer({
             </div>
           </div>
 
+          <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
           {/* Context Window Meter + manual compaction (auto-compaction kicks in at the threshold) */}
           {context && (
             <div className="relative shrink-0">
@@ -1056,7 +1065,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "context" && (
-                <div className="absolute right-0 bottom-11 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
+                <div className="fixed inset-x-3 bottom-[8.5rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-11 z-50 w-auto sm:w-80 sm:max-w-[calc(100vw-2rem)] max-h-[62dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-zinc-100">Контекст модели</span>
                     <span className="text-[10px] text-zinc-400 tabular-nums">
@@ -1131,7 +1140,7 @@ export function PromptComposer({
             </div>
           )}
 
-          <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
+          <div className="flex flex-nowrap items-center gap-1.5 shrink-0 ml-auto sm:ml-0">
             {canUndoEnhance && onUndoEnhance && (
               <button
                 type="button"
@@ -1223,6 +1232,7 @@ export function PromptComposer({
                 <Send className="w-3.5 h-3.5 shrink-0" />
               )}
             </button>
+          </div>
           </div>
         </div>
       </div>

@@ -13,6 +13,7 @@ import {
   Laptop,
   LayoutDashboard,
   LogOut,
+  Menu,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
@@ -27,6 +28,7 @@ import {
   X,
 } from "lucide-react"
 import { EngineApiClient, updateGlobalFxRates } from "./api"
+import { useIsMobile } from "./hooks/useIsMobile"
 import { BootSplash } from "./components/BootSplash"
 import { applyAppLanguage, useI18n, type AppLanguageSetting } from "./i18n"
 import {
@@ -91,6 +93,8 @@ const MANUAL_DISCONNECT_KEY = "lg:manualDisconnect"
 
 export function App() {
   const { t, lang } = useI18n()
+  const isMobile = useIsMobile()
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [profiles, setProfiles] = useState<ServerProfile[]>([])
   const profilesRef = useRef<ServerProfile[]>([])
   profilesRef.current = profiles
@@ -119,6 +123,7 @@ export function App() {
       (next === "admin" && !roleAdmin) || (next === "proxies" && !canProxies) ? "workspace" : next
     setTab(safeNext)
     setMountedTabs((prev) => (prev[safeNext] ? prev : { ...prev, [safeNext]: true }))
+    setMobileNavOpen(false)
   }
   const [pcBridgeState, setPcBridgeState] = useState<PcBridgeState | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -148,6 +153,9 @@ export function App() {
   useEffect(() => {
     return subscribeNotificationHistory(setNotificationHistory)
   }, [])
+  useEffect(() => {
+    if (!isMobile && mobileNavOpen) setMobileNavOpen(false)
+  }, [isMobile, mobileNavOpen])
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() => {
     const saved = localStorage.getItem("lg:panel:navCollapsed")
     if (saved === "true") return true
@@ -1444,12 +1452,210 @@ export function App() {
     },
   ]
 
+  const unreadNotifCount = notificationHistory.filter((n) => !n.read).length
+  const activeNavTitle =
+    tab === "plugins"
+      ? t("nav.plugins")
+      : navItems.find((item) => item.id === tab)?.label || "Lessgravity"
+
   return (
-    <div className="h-screen w-screen flex bg-[#09090d] text-zinc-100 overflow-hidden relative">
-      {/* Left Navigation Sidebar — Collapses into a sleek 60px Icon Rail instead of disappearing! */}
+    <div className="lg-h-screen w-full flex flex-col md:flex-row bg-[#09090d] text-zinc-100 overflow-hidden relative">
+      {/* Mobile Top Header Bar (< 768px) — clean navigation drawer trigger + quick actions */}
+      <header className="md:hidden shrink-0 lg-safe-top border-b border-white/[0.08] bg-[#0b0c12]/95 backdrop-blur-xl z-40">
+        <div className="h-12 px-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Открыть меню навигации"
+              className="w-9 h-9 rounded-xl border border-white/[0.09] bg-[#12131d] active:scale-95 flex items-center justify-center text-zinc-200 cursor-pointer shrink-0 transition"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <LessgravityLogo size={22} />
+            <div className="min-w-0 leading-tight">
+              <div className="text-[13px] font-semibold text-white truncate">{activeNavTitle}</div>
+              <div className="text-[10px] text-zinc-500 truncate">
+                {activeProfile.name} · v{serverVersionDisplay}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Команды"
+              className="w-9 h-9 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen((v) => !v)}
+              aria-label="Уведомления"
+              className="relative w-9 h-9 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-violet-500 text-[9px] font-mono font-bold text-white flex items-center justify-center shadow">
+                  {Math.min(99, unreadNotifCount)}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsState({ open: true, section: "app" })}
+              aria-label="Настройки"
+              className="relative w-9 h-9 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
+            >
+              <Settings className="w-4 h-4" />
+              {(!versionsCompatible || isClientReadyToRelaunch) && (
+                <span
+                  className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ${
+                    isClientReadyToRelaunch ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
+                  }`}
+                />
+              )}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Slide-Over Navigation Drawer (< 768px) — 100% full desktop navigation & server controls */}
+      {isMobile && mobileNavOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-[130] bg-black/75 backdrop-blur-sm flex lg-fade-in"
+          onClick={() => setMobileNavOpen(false)}
+        >
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            className="w-[min(84vw,304px)] h-full border-r border-white/[0.1] bg-[#0b0c12] shadow-2xl flex flex-col min-w-0 lg-sheet-left lg-safe-top lg-safe-bottom"
+          >
+            <div className="h-14 px-3.5 border-b border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <LessgravityLogo size={26} />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold tracking-tight text-white leading-none truncate">
+                    Lessgravity
+                  </div>
+                  <div className="text-[10px] text-zinc-500 mt-0.5 truncate">{auth.server.name}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label="Закрыть меню"
+                className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.07] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto p-2.5 space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false)
+                  setPaletteOpen(true)
+                }}
+                className="w-full mb-2 flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-white/[0.08] bg-white/[0.03] text-xs text-zinc-300 cursor-pointer"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  <span className="truncate">{t("nav.commands")}</span>
+                </span>
+              </button>
+
+              {navItems
+                .filter((item) => item.visible !== false)
+                .map((item) => {
+                  const Icon = item.icon
+                  const active = tab === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => switchTab(item.id)}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[13px] font-medium transition cursor-pointer ${
+                        active
+                          ? "bg-gradient-to-r from-violet-600/25 to-indigo-600/15 border border-violet-500/35 text-white shadow-sm"
+                          : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] border border-transparent"
+                      }`}
+                    >
+                      <Icon className={`w-4 h-4 shrink-0 ${active ? "text-violet-300" : "text-zinc-500"}`} />
+                      <span className="truncate">{item.label}</span>
+                      {item.id === "admin" && activeProfile.isLocalDocker && (
+                        <span className="ml-auto text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                          AUTO
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+            </nav>
+
+            <div className="p-2.5 border-t border-white/[0.06] space-y-1.5 bg-[#090a10] shrink-0">
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => switchTab("plugins")}
+                  className={`rounded-xl border px-2.5 py-2.5 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                    tab === "plugins"
+                      ? "border-violet-500/45 bg-violet-600/25 text-white"
+                      : "border-white/[0.07] bg-[#11121b] text-zinc-300"
+                  }`}
+                >
+                  <Puzzle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{t("nav.plugins")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileNavOpen(false)
+                    setSettingsState({ open: true, section: "app" })
+                  }}
+                  className="rounded-xl border border-white/[0.07] bg-[#11121b] px-2.5 py-2.5 text-xs font-medium text-zinc-300 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{t("nav.settings")}</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false)
+                  handleDisconnect()
+                }}
+                className="w-full text-left rounded-xl border border-white/[0.08] bg-[#11121b] p-2.5 space-y-1 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="flex items-center gap-1.5 text-zinc-200 font-medium truncate">
+                    <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">{activeProfile.name}</span>
+                  </span>
+                  <span className="flex items-center gap-1 shrink-0">
+                    <span className="px-1.5 py-0.5 rounded font-mono text-[9.5px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                      v{serverVersionDisplay}
+                    </span>
+                    <LogOut className="w-3.5 h-3.5 text-zinc-400" />
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                  <span className="truncate">{activeProfile.url}</span>
+                  <span className="shrink-0 ml-2">@{auth.user.username}</span>
+                </div>
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Desktop Left Navigation Sidebar — Collapses into a sleek 62px Icon Rail instead of disappearing! */}
       <aside
         style={{ width: navCollapsed ? 62 : mainSidebar.width }}
-        className="shrink-0 border-r border-white/[0.07] bg-[#0b0c12] flex flex-col min-w-0 transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
+        className="hidden md:flex shrink-0 border-r border-white/[0.07] bg-[#0b0c12] flex-col min-w-0 transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
       >
         <div
           className={`flex items-center border-b border-white/[0.06] electron-drag ${
@@ -1872,35 +2078,37 @@ export function App() {
         )}
       </aside>
 
-      <ResizeHandle
-        side="right"
-        onDelta={(dx) => {
-          if (navCollapsed) {
-            if (dx > 18) {
-              toggleNavCollapsed(false)
-              mainSidebar.setWidth(185)
+      <div className="hidden md:flex">
+        <ResizeHandle
+          side="right"
+          onDelta={(dx) => {
+            if (navCollapsed) {
+              if (dx > 18) {
+                toggleNavCollapsed(false)
+                mainSidebar.setWidth(185)
+              }
+              return
             }
-            return
-          }
-          mainSidebar.setWidth((w) => {
-            const next = w + dx
-            if (next < 142) {
-              toggleNavCollapsed(true)
-              return 210
-            }
-            return Math.max(156, Math.min(340, next))
-          })
-        }}
-        onReset={() => {
-          toggleNavCollapsed(false)
-          mainSidebar.reset()
-        }}
-      />
+            mainSidebar.setWidth((w) => {
+              const next = w + dx
+              if (next < 142) {
+                toggleNavCollapsed(true)
+                return 210
+              }
+              return Math.max(156, Math.min(340, next))
+            })
+          }}
+          onReset={() => {
+            toggleNavCollapsed(false)
+            mainSidebar.reset()
+          }}
+        />
+      </div>
 
       {/* Main Persistent Views (stay mounted after first visit so tab switches never reset state!) */}
-      <main className="flex-1 min-w-0 h-full overflow-hidden relative flex flex-col">
+      <main className="flex-1 min-w-0 min-h-0 h-full overflow-hidden relative flex flex-col">
         {isClientReadyToRelaunch && clientUpdateProgress && (
-          <div className="shrink-0 px-4 py-2.5 bg-emerald-500/15 border-b border-emerald-500/35 flex items-center justify-between gap-3 text-xs text-emerald-100">
+          <div className="shrink-0 px-3 sm:px-4 py-2 sm:py-2.5 bg-emerald-500/15 border-b border-emerald-500/35 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-100">
             <div className="flex items-center gap-2 min-w-0">
               <ArrowUpCircle className="w-4 h-4 text-emerald-400 shrink-0 animate-bounce" />
               <span className="truncate">
@@ -1919,7 +2127,7 @@ export function App() {
           </div>
         )}
         {!versionsCompatible && !updateBannerDismissed && (
-          <div className="shrink-0 px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 flex items-center justify-between gap-3 text-xs text-amber-200">
+          <div className="shrink-0 px-3 sm:px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span className="truncate">
@@ -2089,7 +2297,7 @@ export function App() {
       <NotificationCenter
         open={notificationsOpen}
         items={notificationHistory}
-        anchorLeftPx={navCollapsed ? 62 : mainSidebar.width}
+        anchorLeftPx={isMobile ? 0 : navCollapsed ? 62 : mainSidebar.width}
         onClose={() => setNotificationsOpen(false)}
       />
       <ErrorBoundary

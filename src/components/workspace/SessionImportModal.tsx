@@ -620,9 +620,9 @@ export function SessionImportPanel({
 
       {/* Header */}
       <div
-        className={`px-5 ${
+        className={`px-3.5 sm:px-5 ${
           embedded ? "py-2.5" : "py-3"
-        } border-b border-white/[0.08] bg-[#06070b] flex items-center justify-between gap-3 shrink-0`}
+        } border-b border-white/[0.08] bg-[#06070b] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0`}
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div className="w-7 h-7 rounded-xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center text-zinc-200 shrink-0">
@@ -923,7 +923,7 @@ export function SessionImportPanel({
         )}
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-white/[0.07] bg-[#06070b] flex items-center justify-between gap-3">
+        <div className="px-3.5 sm:px-5 py-3 border-t border-white/[0.07] bg-[#06070b] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
           <div className="text-xs text-zinc-400 truncate">
             {importing && progressText ? (
               <span className="inline-flex items-center gap-1.5 text-zinc-200">
@@ -975,12 +975,12 @@ export function SessionImportModal({ open, client, onClose, onImported }: Sessio
   if (!open) return null
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 lg-fade-in"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 lg-fade-in"
       onClick={onClose}
     >
       <div
         data-lg-no-spotlight="1"
-        className="w-full max-w-4xl h-[82vh] rounded-2xl border border-white/[0.1] bg-[#090a0f] shadow-2xl flex flex-col overflow-hidden lg-modal-panel"
+        className="w-full max-w-4xl h-[100dvh] sm:h-[82dvh] rounded-none sm:rounded-2xl border-0 sm:border border-white/[0.1] bg-[#090a0f] shadow-2xl flex flex-col overflow-hidden lg-modal-panel lg-safe-top lg-safe-bottom"
         onClick={(e) => e.stopPropagation()}
       >
         <SessionImportPanel client={client} onClose={onClose} onImported={onImported} />

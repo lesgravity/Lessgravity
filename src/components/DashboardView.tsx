@@ -423,7 +423,7 @@ export function DashboardView({
         }`
 
   return (
-    <div className={targetUser ? "space-y-5 lg-fade-in" : "h-full overflow-y-auto p-5 sm:p-6 space-y-5 lg-fade-in"}>
+    <div className={targetUser ? "space-y-5 lg-fade-in" : "h-full overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5 lg-fade-in"}>
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">

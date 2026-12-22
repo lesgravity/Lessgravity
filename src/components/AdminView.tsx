@@ -276,11 +276,11 @@ export function AdminView({
   }
 
   return (
-    <div className="h-full overflow-y-auto p-6 space-y-6">
+    <div className="h-full overflow-y-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-white tracking-tight">Админка сервера</h1>
+            <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">Админка сервера</h1>
             {isLocalDeploy && (
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                 Local Docker
@@ -289,7 +289,7 @@ export function AdminView({
           </div>
         </div>
 
-        <div className="flex rounded-xl border border-white/[0.08] bg-[#11121b] p-1 gap-1">
+        <div className="flex rounded-xl border border-white/[0.08] bg-[#11121b] p-1 gap-1 max-w-full overflow-x-auto no-scrollbar">
           {(
             [
               ["settings", "Настройки сервера", Sliders],
@@ -301,7 +301,7 @@ export function AdminView({
               key={id}
               type="button"
               onClick={() => setSubTab(id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+              className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                 subTab === id ? "bg-violet-600/30 text-violet-200" : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
@@ -397,7 +397,7 @@ export function AdminView({
                   ))}
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                   <div>
                     <label className="block text-[11px] text-zinc-400 mb-1">429 Cooldown (с)</label>
                     <input
@@ -472,7 +472,7 @@ export function AdminView({
                   />
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div>
                     <label className="block text-[11px] text-zinc-400 mb-1">Sandbox timeout (с)</label>
                     <input

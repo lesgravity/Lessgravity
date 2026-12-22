@@ -69,7 +69,7 @@ export function ToastViewport() {
 
   return (
     <div
-      className="fixed top-4 right-4 z-[200] flex flex-col gap-2.5 w-[360px] max-w-[calc(100vw-2rem)] pointer-events-none"
+      className="fixed top-[max(0.75rem,env(safe-area-inset-top))] inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-[200] flex flex-col gap-2.5 sm:w-[360px] max-w-[calc(100vw-1.5rem)] pointer-events-none"
       aria-live="polite"
       aria-atomic="false"
     >

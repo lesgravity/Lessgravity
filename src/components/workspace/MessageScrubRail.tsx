@@ -230,7 +230,7 @@ export function MessageScrubRail({
 
   return (
     <div
-      className="absolute right-1.5 top-1/2 -translate-y-1/2 z-50 flex items-center select-none pointer-events-none"
+      className="hidden sm:flex absolute right-1.5 top-1/2 -translate-y-1/2 z-50 items-center select-none pointer-events-none"
       style={{ maxHeight: "62%" }}
     >
       {/* Floating hovered prompt preview tooltip */}

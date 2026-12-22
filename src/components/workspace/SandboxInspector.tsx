@@ -232,6 +232,7 @@ function FileIcon({ name }: { name: string }) {
 
 interface SandboxInspectorProps {
   width: number
+  fullWidth?: boolean
   client: EngineApiClient
   activeSessionId: string | null
   sandboxFiles: SandboxFileItem[]
@@ -272,6 +273,7 @@ interface SandboxInspectorProps {
 
 export function SandboxInspector({
   width,
+  fullWidth = false,
   client,
   activeSessionId,
   sandboxFiles,
@@ -728,8 +730,8 @@ export function SandboxInspector({
 
   return (
     <div
-      style={{ width }}
-      className="shrink-0 border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0 lg-panel-right"
+      style={fullWidth ? undefined : { width }}
+      className={`${fullWidth ? "w-full h-full" : "shrink-0"} border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0 lg-panel-right`}
     >
       {/* Header with Files / Terminals / Subagents switcher (balanced compact pills so labels never clip) */}
       <div className="px-2 py-2 border-b border-white/[0.06] flex items-center justify-between gap-1 min-w-0">

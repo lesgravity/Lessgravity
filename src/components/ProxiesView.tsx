@@ -308,7 +308,7 @@ export function ProxiesView({
 
   if (!isAdmin && !canManageOwnProxies) {
     return (
-      <div className="h-full overflow-y-auto p-6">
+      <div className="h-full overflow-y-auto p-3.5 sm:p-6">
         <PanelCard title="Управление прокси недоступно">
           <div className="py-6 text-xs text-zinc-400">
             Управление личными прокси отключено администратором для вашей учётной записи.
@@ -330,12 +330,12 @@ export function ProxiesView({
   }
 
   return (
-    <div className="h-full overflow-y-auto p-6 space-y-6">
+    <div className="h-full overflow-y-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-white tracking-tight">Прокси, sing-box и обход блокировок</h1>
+          <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">Прокси, sing-box и обход блокировок</h1>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isAdmin && (
             <>
               <button
@@ -408,7 +408,7 @@ export function ProxiesView({
 
           {isAdmin && (
             <div className="space-y-2.5">
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <input
                   value={subName}
                   onChange={(e) => setSubName(e.target.value)}
@@ -419,7 +419,7 @@ export function ProxiesView({
                   value={subUrl}
                   onChange={(e) => setSubUrl(e.target.value)}
                   placeholder="https://sub.example.com/..."
-                  className="col-span-2 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100"
+                  className="sm:col-span-2 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100"
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">

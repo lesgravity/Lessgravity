@@ -1054,7 +1054,7 @@ export function PluginsView({
   }
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-5 space-y-5">
+    <div className="h-full overflow-y-auto px-3.5 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
@@ -1067,14 +1067,14 @@ export function PluginsView({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="relative flex-1 sm:flex-initial min-w-0">
             <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Поиск по названию или тегам..."
-              className="pl-8 pr-3 py-1.5 w-56 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/50"
+              className="pl-8 pr-3 py-1.5 w-full sm:w-56 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/50"
             />
           </div>
 
@@ -1221,7 +1221,7 @@ export function PluginsView({
                           if (e.key === "Enter" && vanillaRepoUrl.trim()) handleInstallVanillaFromGitHub()
                         }}
                         placeholder="https://github.com/owner/repo или owner/repo"
-                        className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.09] text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/50"
+                        className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[240px] px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.09] text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/50"
                       />
                       <button
                         type="button"
@@ -1261,7 +1261,7 @@ export function PluginsView({
                             }
                           }}
                           placeholder="Поиск плагинов Lessgravity на GitHub..."
-                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/40"
+                          className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px] px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/40"
                         />
                         <div
                           className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-200"
@@ -1777,7 +1777,7 @@ export function PluginsView({
                                   }
                                 }}
                                 placeholder="https://github.com/owner/repo или owner/repo"
-                                className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.09] text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/50"
+                                className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[240px] px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.09] text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/50"
                               />
                               <button
                                 type="button"
@@ -1806,7 +1806,7 @@ export function PluginsView({
                                     }
                                   }}
                                   placeholder={`Поиск плагинов и скиллов для ${h.name} на GitHub...`}
-                                  className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/40"
+                                  className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px] px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/40"
                                 />
                                 <div
                                   className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-200"
@@ -2186,11 +2186,11 @@ export function PluginsView({
          ================================================================= */}
       {inspectModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
           onClick={() => setInspectModal(null)}
         >
           <div
-            className="w-full max-w-2xl max-h-[85vh] rounded-2xl border border-white/[0.12] bg-[#10121e] shadow-2xl flex flex-col overflow-hidden"
+            className="w-full max-w-2xl max-h-[90dvh] sm:max-h-[85dvh] rounded-2xl border border-white/[0.12] bg-[#10121e] shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
@@ -2441,11 +2441,11 @@ export function PluginsView({
         const hasDefault = liveHarness.plugins.some(isDefaultLessgravityPlugin)
         return (
           <div
-            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
             onClick={() => !harnessSettingsModal.saving && setHarnessSettingsModal(null)}
           >
             <div
-              className="w-full max-w-xl max-h-[85vh] rounded-2xl border border-white/[0.12] bg-[#10121e] shadow-2xl flex flex-col overflow-hidden"
+              className="w-full max-w-xl max-h-[90dvh] sm:max-h-[85dvh] rounded-2xl border border-white/[0.12] bg-[#10121e] shadow-2xl flex flex-col overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 bg-[#141728]">
@@ -2494,7 +2494,7 @@ export function PluginsView({
                       <label className="block text-[11px] font-semibold text-zinc-300">
                         Среда выполнения по умолчанию
                       </label>
-                      <div className="grid grid-cols-3 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         {(
                           [
                             { id: "auto", label: "Авто (Engine → ПК)", hint: "Песочница Engine (+ PC Bridge), иначе ПК" },

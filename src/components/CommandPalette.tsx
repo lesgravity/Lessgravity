@@ -67,7 +67,7 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-start justify-center pt-[12vh] px-4 lg-modal-backdrop"
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-start justify-center pt-[6vh] sm:pt-[12vh] px-3 sm:px-4 lg-modal-backdrop"
       onClick={onClose}
     >
       <div
@@ -105,7 +105,7 @@ export function CommandPalette({
           </kbd>
         </div>
 
-        <div className="max-h-[55vh] overflow-y-auto p-2 space-y-2">
+        <div className="max-h-[65dvh] sm:max-h-[55vh] overflow-y-auto p-2 space-y-2">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-xs text-zinc-500">Команды не найдены</div>
           ) : (
@@ -194,14 +194,14 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <Keyboard className="w-4 h-4 text-violet-400" />
             <h2 className="text-sm font-semibold text-white">Горячие клавиши и команды чата</h2>
@@ -211,7 +211,7 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
           </button>
         </div>
 
-        <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
+        <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6 text-xs">
           <div className="space-y-2">
             <div className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500">
               Горячие клавиши

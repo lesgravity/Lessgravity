@@ -200,6 +200,8 @@
   body,
   #root {
     height: 100%;
+    height: 100dvh;
+    width: 100%;
     margin: 0;
     padding: 0;
     background-color: var(--lg-black);
@@ -207,6 +209,8 @@
     font-feature-settings: "cv11", "ss01", "ss03";
     letter-spacing: -0.004em;
     -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
     overflow: hidden;
   }
 
@@ -1833,4 +1837,106 @@ html.lg-compact .lg-chat-bubble {
 
 .lg-view-reveal {
   animation: lg-view-reveal 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* =====================================================================
+ * MOBILE & TOUCH RESPONSIVE OPTIMIZATION (preserves 100% obsidian depth,
+ * gradients, shadows & animations — adapts layout, sizing & ergonomics)
+ * ===================================================================== */
+
+.lg-h-screen {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.lg-min-h-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.lg-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.lg-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Slide-over drawer animations for mobile navigation, sessions & sandbox sheets */
+@keyframes lg-sheet-left {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes lg-sheet-right {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.lg-sheet-left {
+  animation: lg-sheet-left 260ms var(--ease-regal) both;
+}
+
+.lg-sheet-right {
+  animation: lg-sheet-right 260ms var(--ease-regal) both;
+}
+
+/* Mobile ergonomics: smooth momentum scrolling, clean tables, no horizontal bleed */
+@media (max-width: 767px) {
+  .overflow-y-auto,
+  .overflow-x-auto,
+  .overflow-auto {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Tighter, readable code blocks & markdown tables on phone screens */
+  pre {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  /* Keep full sculptural quality on mobile without accidental horizontal page overflow */
+  #root {
+    overflow-x: clip;
+  }
+}
+
+/* Prevent iOS Safari forced viewport auto-zoom when focusing inputs/textareas */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    textarea,
+    select {
+      font-size: 16px !important;
+    }
+  }
+}
+
+/* On touch-only devices, hover-gated action icons remain subtly visible and tappable */
+@media (hover: none) and (pointer: coarse) {
+  .group .opacity-0.group-hover\:opacity-100 {
+    opacity: 0.72;
+  }
+
+  /* Keep active press feedback tactile without sticky hover states */
+  button:active {
+    opacity: 0.88;
+  }
 }

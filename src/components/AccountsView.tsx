@@ -452,7 +452,7 @@ export function AccountsView({
   }
 
   return (
-    <div className="h-full overflow-y-auto p-6 space-y-5">
+    <div className="h-full overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-white tracking-tight">Аккаунты и подписки</h1>

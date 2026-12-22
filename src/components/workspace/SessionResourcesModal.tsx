@@ -196,15 +196,15 @@ export function SessionResourcesModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 lg-modal-backdrop"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 lg-modal-backdrop"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[86vh] overflow-hidden rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl shadow-black/80 flex flex-col lg-modal-panel"
+        className="w-full max-w-2xl max-h-[90dvh] sm:max-h-[86dvh] overflow-hidden rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl shadow-black/80 flex flex-col lg-modal-panel"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-start justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center justify-center w-7 h-7 rounded-xl bg-violet-500/15 border border-violet-500/30">
@@ -258,7 +258,7 @@ export function SessionResourcesModal({
         </div>
 
         {/* Body */}
-        <div className="px-5 py-4 space-y-3 overflow-y-auto">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 space-y-3 overflow-y-auto">
           {error && (
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
               Не удалось загрузить статистику: {error}
@@ -378,7 +378,7 @@ export function SessionResourcesModal({
                   {Math.round(context.percent)}%
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-2 text-[10px] text-zinc-400">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 text-[10px] text-zinc-400">
                 <div className="flex items-center justify-between gap-2">
                   <span>Системный</span>
                   <span className="tabular-nums text-zinc-300">{formatTokenCount(context.systemTokens)}</span>

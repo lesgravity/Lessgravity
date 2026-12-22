@@ -1344,16 +1344,16 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 lg-fade-in"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 lg-fade-in"
       onClick={onClose}
     >
       <div
         data-lg-no-spotlight="1"
-        className="w-full max-w-5xl h-[84vh] rounded-2xl border border-white/[0.1] bg-[#0d0f17] shadow-2xl flex overflow-hidden lg-modal-panel"
+        className="w-full max-w-5xl h-[100dvh] sm:h-[84dvh] rounded-none sm:rounded-2xl border-0 sm:border border-white/[0.1] bg-[#0d0f17] shadow-2xl flex flex-col md:flex-row overflow-hidden lg-modal-panel lg-safe-top lg-safe-bottom"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Left Harness Settings Navigation Sidebar */}
-        <aside className="w-64 shrink-0 border-r border-white/[0.07] bg-[#0a0b11] flex flex-col">
+        {/* Left Harness Settings Navigation Sidebar (Desktop) */}
+        <aside className="hidden md:flex w-64 shrink-0 border-r border-white/[0.07] bg-[#0a0b11] flex-col">
           <div className="p-3.5 border-b border-white/[0.06] space-y-2.5">
             <div className="flex items-center gap-2 text-sm font-bold text-white">
               <Settings className="w-4 h-4 text-violet-400" />
@@ -1474,10 +1474,11 @@ export function SettingsModal({
         </aside>
 
         {/* Right Content Pane */}
-        <div className="flex-1 flex flex-col min-w-0">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
           {/* Header */}
-          <div className="px-6 py-3.5 border-b border-white/[0.07] flex items-center justify-between gap-3">
-            <div className="min-w-0">
+          <div className="px-3.5 sm:px-6 py-3 sm:py-3.5 border-b border-white/[0.07] flex items-center justify-between gap-2.5 shrink-0">
+            <div className="min-w-0 flex items-center gap-2">
+              <Settings className="w-4 h-4 text-violet-400 md:hidden shrink-0" />
               <h2 className="text-sm font-semibold text-white truncate">
                 {activePlugin
                   ? `Плагин: ${activePlugin.name}`
@@ -1489,7 +1490,7 @@ export function SettingsModal({
                     })()}
               </h2>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               {((isAdmin && serverSettings && (section === "agent" || section === "sandbox" || section === "gateway")) ||
                 (!isAdmin && userAgentPrefs && section === "agent")) && (
                 <button
@@ -1512,6 +1513,69 @@ export function SettingsModal({
             </div>
           </div>
 
+          {/* Mobile Section Tabs Strip */}
+          <div className="md:hidden border-b border-white/[0.07] bg-[#0a0b11]/95 px-3 py-2 shrink-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {visibleCoreSections.map((item) => {
+                const Icon = item.icon
+                const active = section === item.id || (section === "general" && item.id === "app")
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSection(item.id)}
+                    className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer whitespace-nowrap ${
+                      active
+                        ? "bg-violet-600/25 border-violet-500/45 text-white"
+                        : "bg-white/[0.03] border-white/[0.06] text-zinc-400 hover:text-zinc-100"
+                    }`}
+                  >
+                    <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? "text-violet-300" : "text-zinc-500"}`} />
+                    <span>{t(item.labelKey)}</span>
+                    {item.id === "app" && clientReadyToRelaunch && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    )}
+                    {item.id === "updates" && !versionsCompatible && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                    )}
+                  </button>
+                )
+              })}
+              {plugins.length > 0 && (
+                <>
+                  <span className="h-4 w-px bg-white/[0.1] shrink-0 mx-0.5" />
+                  {plugins.map((p) => {
+                    const sid: SettingsSectionId = `plugin:${p.id}`
+                    const active = section === sid
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSection(sid)}
+                        className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs border transition cursor-pointer whitespace-nowrap ${
+                          active
+                            ? "bg-violet-600/25 border-violet-500/45 text-white font-medium"
+                            : "bg-white/[0.03] border-white/[0.06] text-zinc-400 hover:text-zinc-100"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            p.updateMeta?.updateAvailable
+                              ? "bg-sky-400 animate-pulse"
+                              : p.enabled
+                                ? "bg-emerald-400"
+                                : "bg-zinc-600"
+                          }`}
+                        />
+                        <span>{p.name}</span>
+                      </button>
+                    )
+                  })}
+                </>
+              )}
+            </div>
+          </div>
+
           {section === "import" ? (
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
               <SessionImportPanel
@@ -1523,7 +1587,7 @@ export function SettingsModal({
               />
             </div>
           ) : (
-          <div className="flex-1 overflow-y-auto p-6 space-y-5">
+          <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5">
             {loading && !serverSettings ? (
               <BootSplash
                 variant="panel"
@@ -2214,7 +2278,7 @@ export function SettingsModal({
                         <span className="text-[10.5px] text-zinc-500">AES-256-GCM · доступ без ПК</span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
                           <label className="block text-[10.5px] text-zinc-400 mb-1">Провайдер</label>
                           <select
@@ -2293,7 +2357,7 @@ export function SettingsModal({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
                           <label className="block text-[10.5px] text-zinc-400 mb-1">Git Author Name (опц.)</label>
                           <input
@@ -2314,7 +2378,7 @@ export function SettingsModal({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-3 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                         {isAdmin ? (
                           <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
                             <input
@@ -2466,13 +2530,13 @@ export function SettingsModal({
                         <Globe className="w-3.5 h-3.5 text-violet-400" />
                         <span>Сеть, DoH и обслуживание</span>
                       </div>
-                      <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 py-2 border-b border-white/[0.05]">
                         <div className="text-xs font-medium text-zinc-100">Имя сервера</div>
                         <input
                           disabled={!isAdmin}
                           value={serverSettings.serverName}
                           onChange={(e) => patchServerField("serverName", e.target.value)}
-                          className="w-60 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 disabled:opacity-50"
+                          className="w-full sm:w-60 rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 disabled:opacity-50"
                         />
                       </div>
                       {isElectron && isLocalDocker && isAdmin && dockerStatus && (

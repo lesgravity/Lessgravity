@@ -508,7 +508,7 @@ export function ConnectScreen({
       (p) => p.url.replace(/\/+$/, "") === hostedEngine.origin.replace(/\/+$/, "")
     )
     return (
-      <div className="h-screen w-screen bg-[#09090d] text-zinc-100 flex items-center justify-center p-4 relative overflow-hidden">
+      <div className="lg-h-screen w-full bg-[#09090d] text-zinc-100 flex items-center justify-center p-4 lg-safe-top lg-safe-bottom relative overflow-y-auto">
         <div className="pointer-events-none fixed inset-0 overflow-hidden">
           <div className="absolute -top-40 left-1/3 w-[520px] h-[520px] rounded-full bg-violet-600/12 blur-[140px]" />
           <div className="absolute -bottom-40 right-1/3 w-[480px] h-[480px] rounded-full bg-cyan-500/10 blur-[140px]" />
@@ -662,14 +662,14 @@ export function ConnectScreen({
   }
 
   return (
-    <div className="h-screen w-screen overflow-y-auto bg-[#09090d] text-zinc-100 relative">
+    <div className="lg-h-screen w-full overflow-y-auto bg-[#09090d] text-zinc-100 relative lg-safe-top lg-safe-bottom">
       {/* Ambient radial glow */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden">
         <div className="absolute -top-40 left-1/4 w-[620px] h-[620px] rounded-full bg-violet-600/12 blur-[140px]" />
         <div className="absolute -bottom-40 right-1/4 w-[560px] h-[560px] rounded-full bg-cyan-500/10 blur-[140px]" />
       </div>
 
-      <div className="relative max-w-5xl mx-auto px-6 py-12">
+      <div className="relative max-w-5xl mx-auto px-4 py-6 sm:px-6 sm:py-12">
         {/* Hero */}
         <div className="flex flex-col items-center text-center mb-10">
           {hostedEngine && showOtherServer && (
@@ -767,7 +767,7 @@ export function ConnectScreen({
 
         <div className={isElectron ? "grid grid-cols-1 lg:grid-cols-2 gap-6" : "max-w-xl mx-auto"}>
           {/* Card 1: Manual / Remote Server Connect */}
-          <div className="rounded-2xl border border-white/[0.08] bg-[#11121b]/90 p-6 shadow-xl">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#11121b]/90 p-4 sm:p-6 shadow-xl">
             <div className="flex items-center gap-3 mb-4">
               <div className="w-10 h-10 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center">
                 <Globe className="w-5 h-5 text-violet-300" />
@@ -841,7 +841,7 @@ export function ConnectScreen({
 
           {/* Card 2: 1-Click Local Docker Engine Deploy (Desktop App only) */}
           {isElectron && (
-          <div className="rounded-2xl border border-white/[0.08] bg-[#11121b]/90 p-6 shadow-xl flex flex-col justify-between">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#11121b]/90 p-4 sm:p-6 shadow-xl flex flex-col justify-between">
             <div>
               <div className="flex items-center gap-3 mb-4">
                 <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center">
@@ -872,8 +872,8 @@ export function ConnectScreen({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className={`col-span-2 ${useLocalSource && localSourceMode !== "folder" ? "opacity-45" : ""}`}>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className={`sm:col-span-2 ${useLocalSource && localSourceMode !== "folder" ? "opacity-45" : ""}`}>
                       <label className="block text-[11px] text-zinc-400 mb-1">
                         {useLocalSource && localSourceMode === "folder"
                           ? "Тег собираемого образа"

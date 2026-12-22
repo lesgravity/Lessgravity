@@ -852,9 +852,9 @@ export function GatewayView({
   }
 
   return (
-    <div className="h-full overflow-y-auto p-6 space-y-6">
+    <div className="h-full overflow-y-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-bold text-white tracking-tight">API Шлюз и оркестраторы</h1>
+        <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">API Шлюз и оркестраторы</h1>
         {dockerStatus?.lanExposed && primaryLanUrl && (
           <div className="inline-flex rounded-xl border border-white/[0.08] bg-[#0b0c12] p-0.5 text-[11px]">
             <button

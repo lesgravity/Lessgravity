@@ -138,14 +138,14 @@ export function EditAccountModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden"
+        className="w-full max-w-xl max-h-[92dvh] flex flex-col rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <Settings2 className="w-4 h-4 text-violet-400 shrink-0" />
             <h2 className="text-sm font-semibold text-white truncate">
@@ -163,7 +163,7 @@ export function EditAccountModal({
           </button>
         </div>
 
-        <div className="p-5 max-h-[75vh] overflow-y-auto space-y-4 text-xs">
+        <div className="p-4 sm:p-5 max-h-[78dvh] overflow-y-auto space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block space-y-1">
               <span className="text-[11px] text-zinc-400">Название аккаунта</span>
@@ -184,7 +184,7 @@ export function EditAccountModal({
             </label>
           </div>
 
-          <div className={`grid gap-3 ${isLocal ? "grid-cols-2" : "grid-cols-3"}`}>
+          <div className={`grid gap-3 ${isLocal ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-3"}`}>
             {!isLocal && (
               <label className="block space-y-1">
                 <span className="text-[11px] text-zinc-400">Тариф / Tier</span>

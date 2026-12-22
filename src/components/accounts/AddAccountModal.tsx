@@ -816,12 +816,12 @@ export function AddAccountModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
-          <div className="flex items-center gap-3">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+      <div className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-start sm:items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
             <h2 className="text-sm font-semibold text-white">Подключить аккаунт</h2>
-            <div className="flex gap-1 bg-[#090a10] p-0.5 rounded-xl border border-white/[0.07]">
+            <div className="flex flex-wrap gap-1 bg-[#090a10] p-0.5 rounded-xl border border-white/[0.07]">
               <button
                 type="button"
                 onClick={() => setModalTab("quick")}
@@ -856,7 +856,7 @@ export function AddAccountModal({
           </button>
         </div>
 
-        <div className="p-5 max-h-[76vh] overflow-y-auto space-y-4">
+        <div className="p-4 sm:p-5 flex-1 overflow-y-auto space-y-4">
           {modalTab === "local" ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1497,16 +1497,16 @@ export function AddAccountModal({
 
         {/* Bottom bar: Country / Direct proxy selection for account requests */}
         {modalTab === "quick" && !oauthWaiting && !deviceFlow && !zcodeFlow && (
-          <div className="px-5 py-3 border-t border-white/[0.08] bg-[#0d0e17] flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 sm:px-5 py-3 border-t border-white/[0.08] bg-[#0d0e17] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0">
             <div className="flex items-center gap-2 text-xs text-zinc-300">
               <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               <span>Прокси для запросов аккаунта:</span>
             </div>
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
               <select
                 value={loginRouteChoice}
                 onChange={(e) => handleChangeLoginRoute(e.target.value)}
-                className="rounded-xl bg-[#090a10] border border-white/[0.12] hover:border-cyan-500/45 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-violet-500 min-w-[210px] max-w-full cursor-pointer"
+                className="rounded-xl bg-[#090a10] border border-white/[0.12] hover:border-cyan-500/45 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-violet-500 w-full sm:w-auto sm:min-w-[210px] max-w-full cursor-pointer"
               >
                 <option value="auto">По умолчанию: авто-подбор чистого прокси</option>
                 <option value="direct">Нет (напрямую без прокси)</option>

@@ -299,10 +299,10 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
   }
 
   return (
-    <div className="h-full overflow-y-auto p-6 space-y-6">
+    <div className="h-full overflow-y-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-white tracking-tight">Мониторинг и статистика</h1>
+          <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">Мониторинг и статистика</h1>
           <p className="text-xs text-zinc-400 mt-0.5 font-mono">
             Всего: {totalSummary.requests} req · {formatTokens(totalSummary.tokens)} tok
             {totalSummary.cachePct !== null && (
@@ -317,7 +317,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
             · <span className="text-emerald-300">{formatUsd(totalSummary.costExact, totalSummary.costExact)}</span>
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setAutoRefresh((v) => !v)}
@@ -372,11 +372,11 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
         <PanelCard
           title="Расходы и токены по моделям"
           action={
-            <div className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#0b0c12] px-2 py-1 text-[11px]">
+            <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#0b0c12] px-2 py-1 text-[11px] shrink-0">
               <select
                 value={modelSort}
                 onChange={(e) => setModelSort(e.target.value as ModelSortKey)}
-                className="bg-transparent text-zinc-300 focus:outline-none cursor-pointer"
+                className="bg-transparent text-zinc-300 focus:outline-none cursor-pointer pr-4"
               >
                 <option value="cost">По расходам</option>
                 <option value="tokens">По токенам</option>
@@ -401,11 +401,11 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
               {sortedByModel.map((r, i) => (
                 <div
                   key={`${r.provider}-${r.model}-${i}`}
-                  className="flex items-center justify-between gap-2 text-xs bg-[#0b0c12] rounded-lg px-3 py-2"
+                  className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-1.5 xl:gap-2 text-xs bg-[#0b0c12] rounded-lg px-3 py-2"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <ProviderBadge provider={r.provider} />
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="font-medium text-zinc-100 truncate">
                         {r.displayName || r.model}
                       </div>
@@ -414,7 +414,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                       )}
                     </div>
                   </div>
-                  <div className="font-mono text-zinc-400 shrink-0 text-right">
+                  <div className="font-mono text-[11px] xl:text-xs text-zinc-400 xl:shrink-0 xl:text-right flex flex-wrap items-center justify-between xl:justify-end gap-x-2 gap-y-0.5">
                     <span>
                       {r.requests} req · {formatTokens(r.input_tokens + r.output_tokens)} tok
                       {(() => {
@@ -429,9 +429,9 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                           </span>
                         ) : null
                       })()}
-                      {r.avg_latency_ms ? ` · ${Math.round(r.avg_latency_ms)}ms` : ""} ·{" "}
+                      {r.avg_latency_ms ? ` · ${Math.round(r.avg_latency_ms)}ms` : ""}
                     </span>
-                    <span className="text-emerald-300 font-semibold">
+                    <span className="text-emerald-300 font-semibold whitespace-nowrap">
                       {formatUsd(r.cost_usd, r.cost_usd_exact)}
                     </span>
                   </div>
@@ -444,11 +444,11 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
         <PanelCard
           title="Расходы по провайдерам"
           action={
-            <div className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#0b0c12] px-2 py-1 text-[11px]">
+            <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#0b0c12] px-2 py-1 text-[11px] shrink-0">
               <select
                 value={providerSort}
                 onChange={(e) => setProviderSort(e.target.value as ProviderSortKey)}
-                className="bg-transparent text-zinc-300 focus:outline-none cursor-pointer"
+                className="bg-transparent text-zinc-300 focus:outline-none cursor-pointer pr-4"
               >
                 <option value="cost">По расходам</option>
                 <option value="tokens">По токенам</option>
@@ -472,10 +472,12 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
               {sortedByProvider.map((r) => (
                 <div
                   key={r.provider}
-                  className="flex items-center justify-between gap-2 text-xs bg-[#0b0c12] rounded-lg px-3 py-2"
+                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 text-xs bg-[#0b0c12] rounded-lg px-3 py-2"
                 >
-                  <ProviderBadge provider={r.provider} />
-                  <div className="font-mono text-zinc-300 text-right">
+                  <div className="shrink-0 self-start sm:self-center">
+                    <ProviderBadge provider={r.provider} />
+                  </div>
+                  <div className="font-mono text-[11px] sm:text-xs text-zinc-300 sm:text-right flex flex-wrap items-center justify-between sm:justify-end gap-x-2 gap-y-0.5">
                     <span>
                       {r.requests} req · in {formatTokens(r.input_tokens)}
                       {(() => {
@@ -490,9 +492,9 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                           </span>
                         ) : null
                       })()}{" "}
-                      / out {formatTokens(r.output_tokens)} ·{" "}
+                      / out {formatTokens(r.output_tokens)}
                     </span>
-                    <span className="text-emerald-300 font-semibold">
+                    <span className="text-emerald-300 font-semibold whitespace-nowrap">
                       {formatUsd(r.cost_usd, r.cost_usd_exact)}
                     </span>
                   </div>

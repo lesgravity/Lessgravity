@@ -73,11 +73,15 @@ export function NotificationCenter({
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-[190]" onClick={onClose}>
+    <div className="fixed inset-0 z-[190] bg-black/55 md:bg-transparent backdrop-blur-[2px] md:backdrop-blur-none" onClick={onClose}>
       <div
-        style={{ left: Math.max(12, anchorLeftPx + 10) }}
+        style={anchorLeftPx > 0 ? { left: Math.max(12, anchorLeftPx + 10) } : undefined}
         onClick={(e) => e.stopPropagation()}
-        className="fixed bottom-4 top-4 w-[390px] max-w-[calc(100vw-24px)] rounded-2xl border border-white/[0.12] bg-[#10111c]/96 backdrop-blur-2xl shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-drawer-left"
+        className={`fixed bottom-3 top-3 md:bottom-4 md:top-4 ${
+          anchorLeftPx > 0
+            ? "w-[390px] max-w-[calc(100vw-24px)]"
+            : "inset-x-3 md:inset-x-auto md:left-3 md:w-[390px]"
+        } rounded-2xl border border-white/[0.12] bg-[#10111c]/96 backdrop-blur-2xl shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-drawer-left lg-safe-top lg-safe-bottom`}
       >
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-[#0d0e17]">

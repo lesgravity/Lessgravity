@@ -36,9 +36,12 @@ function StepStatusIcon({ status, isRunning }: { status: SessionPlanStepStatus; 
 }
 
 export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
-  const [collapsed, setCollapsed] = useState<boolean>(
-    () => localStorage.getItem("lg:planTracker:collapsed") === "true"
-  )
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    const saved = localStorage.getItem("lg:planTracker:collapsed")
+    if (saved !== null) return saved === "true"
+    // On mobile screens start collapsed as a sleek single-line pill so chat messages remain visible
+    return typeof window !== "undefined" && window.innerWidth < 768
+  })
 
   useEffect(() => {
     localStorage.setItem("lg:planTracker:collapsed", String(collapsed))
@@ -56,10 +59,10 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
 
   // Single unified collapsible top-right floating card (never splits into two separate boxes)
   return (
-    <div className="absolute top-2.5 right-4 z-35 pointer-events-none max-w-[calc(100%-2rem)]">
+    <div className="absolute top-2 right-2 left-2 sm:left-auto sm:top-2.5 sm:right-4 z-35 pointer-events-none flex justify-end max-w-[calc(100%-1rem)] sm:max-w-[calc(100%-2rem)]">
       <div
         className={`pointer-events-auto rounded-2xl border backdrop-blur-xl shadow-2xl shadow-black/80 overflow-hidden transition-[width,border-color,background-color] duration-200 ${
-          collapsed ? "w-auto max-w-[340px]" : "w-[340px] max-w-[calc(100vw-2rem)]"
+          collapsed ? "w-auto max-w-full sm:max-w-[340px]" : "w-full sm:w-[340px] max-w-full"
         } ${
           allCompleted
             ? "border-emerald-400/35 bg-[#0e1514]/96"
@@ -120,7 +123,7 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
         </button>
 
         {!collapsed && (
-          <div className="border-t border-white/[0.08] max-h-[280px] overflow-y-auto px-2 py-2 space-y-1">
+          <div className="border-t border-white/[0.08] max-h-[42dvh] sm:max-h-[280px] overflow-y-auto px-2 py-2 space-y-1">
             {plan.steps.map((step, idx) => {
               const isActive = step.status === "in_progress"
               const isDone = step.status === "done"

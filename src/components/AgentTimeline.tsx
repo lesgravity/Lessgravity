@@ -1850,7 +1850,7 @@ export function AgentTurnCard({
   }
 
   return (
-    <div className="max-w-[90%] w-full min-w-0 space-y-2.5">
+    <div className="max-w-full sm:max-w-[90%] w-full min-w-0 space-y-2.5">
       {/* Unified Collapsible Agent Activity Timeline + Sticky Status/Collapse Bar (active & past messages) */}
       {showTimeline && (
         <div
