@@ -594,6 +594,10 @@ export function WorkspaceView({
         setSelectedEffort(detail.session.metadata.reasoningEffort)
       }
       setSandboxFiles(filesRes.files || [])
+    } catch (err) {
+      if (sessionLoadSeqRef.current === loadSeq) {
+        toast.error(err, "Не удалось загрузить сессию")
+      }
     } finally {
       if (sessionLoadSeqRef.current === loadSeq) {
         setSessionLoading(false)
@@ -2569,7 +2573,7 @@ export function WorkspaceView({
                 handleLoadOlderMessages()
               }
             }}
-            className="flex-1 overflow-y-auto px-6 pr-8 relative min-w-0"
+            className="flex-1 overflow-y-auto px-6 pr-8 relative z-0 min-w-0"
           >
           <div
             data-lg-chat-feed="1"

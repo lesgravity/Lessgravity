@@ -230,7 +230,7 @@ export function MessageScrubRail({
 
   return (
     <div
-      className="absolute right-1.5 top-1/2 -translate-y-1/2 z-40 flex items-center select-none pointer-events-none"
+      className="absolute right-1.5 top-1/2 -translate-y-1/2 z-50 flex items-center select-none pointer-events-none"
       style={{ maxHeight: "62%" }}
     >
       {/* Floating hovered prompt preview tooltip */}
@@ -242,14 +242,14 @@ export function MessageScrubRail({
           }}
         >
           <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 mb-1 whitespace-nowrap">
-            <span className="text-zinc-200 font-semibold shrink-0">
+            <span className="text-zinc-200 font-semibold shrink-0 whitespace-nowrap">
               #{hoveredItem.index} / {turns.length}
             </span>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
               {loadingOlder && (
-                <span className="text-[10px] text-zinc-400">Загрузка…</span>
+                <span className="text-[10px] text-zinc-400 whitespace-nowrap">Загрузка…</span>
               )}
-              {hoveredTs && <span className="text-zinc-400">{hoveredTs.short}</span>}
+              {hoveredTs && <span className="text-zinc-400 whitespace-nowrap">{hoveredTs.short}</span>}
             </div>
           </div>
           <div className="text-xs text-zinc-100 leading-snug line-clamp-2 break-words">
