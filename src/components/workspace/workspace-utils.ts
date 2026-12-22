@@ -134,6 +134,81 @@ function readFileAsDataUrl(file: File): Promise<string> {
   })
 }
 
+const IMAGE_OPTIMIZE_THRESHOLD_BYTES = 180 * 1024
+const IMAGE_MAX_EDGE_PX = 1600
+
+/**
+ * Downscales & re-encodes oversized Retina PNG/JPEG screenshots via native <canvas> to WebP/JPEG
+ * before upload (e.g. 1.2 MB macOS Retina PNG -> ~80 KB crisp WebP), keeping uploads fast without
+ * degrading UI/code legibility. Animated GIFs and small images pass through untouched.
+ */
+async function readImageAttachmentOptimized(
+  file: File,
+  rawMime: string
+): Promise<{ dataUrl: string; mimeType: string; size: number }> {
+  const fallback = async () => {
+    const dataUrl = await readFileAsDataUrl(file)
+    return { dataUrl, mimeType: rawMime, size: file.size }
+  }
+  if (rawMime === "image/gif" || file.size <= IMAGE_OPTIMIZE_THRESHOLD_BYTES) {
+    return fallback()
+  }
+  if (typeof document === "undefined" || typeof URL === "undefined") {
+    return fallback()
+  }
+
+  let objectUrl = ""
+  try {
+    objectUrl = URL.createObjectURL(file)
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error("Image decode failed"))
+      el.src = objectUrl
+    })
+    const srcW = img.naturalWidth || img.width
+    const srcH = img.naturalHeight || img.height
+    if (!srcW || !srcH) return fallback()
+
+    const scale = Math.min(1, IMAGE_MAX_EDGE_PX / Math.max(srcW, srcH))
+    const dstW = Math.max(1, Math.round(srcW * scale))
+    const dstH = Math.max(1, Math.round(srcH * scale))
+    const canvas = document.createElement("canvas")
+    canvas.width = dstW
+    canvas.height = dstH
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return fallback()
+    ctx.drawImage(img, 0, 0, dstW, dstH)
+
+    const toBlob = (type: string, quality: number) =>
+      new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), type, quality))
+
+    const webpBlob = await toBlob("image/webp", 0.84)
+    const candidate =
+      webpBlob && webpBlob.type === "image/webp" && webpBlob.size > 0
+        ? webpBlob
+        : await toBlob("image/jpeg", 0.85)
+    if (!candidate || candidate.size >= file.size * 0.9) {
+      return fallback()
+    }
+    const compressedDataUrl = await new Promise<string>((resolve, reject) => {
+      const r = new FileReader()
+      r.onload = () => resolve(String(r.result || ""))
+      r.onerror = () => reject(new Error("Blob encode failed"))
+      r.readAsDataURL(candidate)
+    })
+    return {
+      dataUrl: compressedDataUrl,
+      mimeType: candidate.type || "image/webp",
+      size: candidate.size,
+    }
+  } catch {
+    return fallback()
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl)
+  }
+}
+
 export async function readFilesAsAttachments(
   inputFiles: FileList | File[],
   existingCount: number
@@ -175,14 +250,14 @@ export async function readFilesAsAttachments(
     try {
       const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
       if (isImage) {
-        const dataUrl = await readFileAsDataUrl(f)
+        const optimized = await readImageAttachmentOptimized(f, mime)
         created.push({
           id,
           name: f.name || `image-${Date.now()}.png`,
-          mimeType: mime,
-          size: f.size,
+          mimeType: optimized.mimeType,
+          size: optimized.size,
           kind: "image",
-          dataUrl,
+          dataUrl: optimized.dataUrl,
         })
       } else if (isText) {
         const textContent = await f.text()
