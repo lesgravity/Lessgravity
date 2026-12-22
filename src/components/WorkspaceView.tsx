@@ -184,6 +184,8 @@ export function WorkspaceView({
   const thinkingDeltaBufRef = useRef("")
   const streamRafRef = useRef<number | null>(null)
   const sessionsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const modelsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const harnessesRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const sandboxRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const stopWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const sessionLoadSeqRef = useRef(0)
@@ -429,9 +431,13 @@ export function WorkspaceView({
       const approvalsPromise = client
         .get<{ approvals: PcApproval[] }>("/api/pc-approvals?status=pending")
         .catch(() => ({ approvals: [] }))
-      const harnessesPromise = client
-        .get<{ harnesses: HarnessRecord[] }>("/api/harnesses")
-        .catch(() => ({ harnesses: [] }))
+      // Only probe /api/harnesses on initial boot (or explicit harnesses.updated / pc_bridge.status events),
+      // never on routine session/account updates — avoids spawning CLI version probes during active runs!
+      const harnessesPromise = opts?.isInitialBoot
+        ? client
+            .get<{ harnesses: HarnessRecord[] }>("/api/harnesses")
+            .catch(() => ({ harnesses: [] }))
+        : Promise.resolve({ harnesses: [] as HarnessRecord[] })
 
       const sessRes = await client.get<{ sessions: AgentSession[]; projects?: AgentProject[] }>("/api/sessions")
       setSessions(sessRes.sessions)
@@ -705,6 +711,32 @@ export function WorkspaceView({
     }, delayMs)
   }
 
+  function scheduleModelsRefresh(delayMs = 1_000) {
+    if (modelsRefreshTimerRef.current) clearTimeout(modelsRefreshTimerRef.current)
+    modelsRefreshTimerRef.current = setTimeout(() => {
+      modelsRefreshTimerRef.current = null
+      client
+        .get<{ data: UnifiedModel[] }>("/v1/models")
+        .then((res) => {
+          if (Array.isArray(res.data) && res.data.length > 0) setModels(res.data)
+        })
+        .catch(() => {})
+    }, delayMs)
+  }
+
+  function scheduleHarnessesRefresh(delayMs = 400) {
+    if (harnessesRefreshTimerRef.current) clearTimeout(harnessesRefreshTimerRef.current)
+    harnessesRefreshTimerRef.current = setTimeout(() => {
+      harnessesRefreshTimerRef.current = null
+      client
+        .get<{ harnesses: HarnessRecord[] }>("/api/harnesses")
+        .then((r) => {
+          if (Array.isArray(r.harnesses)) setHarnesses(r.harnesses)
+        })
+        .catch(() => {})
+    }, delayMs)
+  }
+
   function scheduleSandboxRefresh(sessionId: string, delayMs = 350) {
     if (sandboxRefreshTimerRef.current) clearTimeout(sandboxRefreshTimerRef.current)
     sandboxRefreshTimerRef.current = setTimeout(() => {
@@ -727,6 +759,8 @@ export function WorkspaceView({
     return () => {
       if (streamRafRef.current !== null) cancelAnimationFrame(streamRafRef.current)
       if (sessionsRefreshTimerRef.current) clearTimeout(sessionsRefreshTimerRef.current)
+      if (modelsRefreshTimerRef.current) clearTimeout(modelsRefreshTimerRef.current)
+      if (harnessesRefreshTimerRef.current) clearTimeout(harnessesRefreshTimerRef.current)
       if (sandboxRefreshTimerRef.current) clearTimeout(sandboxRefreshTimerRef.current)
     }
   }, [client])
@@ -991,7 +1025,9 @@ export function WorkspaceView({
           scheduleSessionsRefresh(400)
         }
       } else if (event.type === "account.updated" || event.type === "routes.updated") {
-        scheduleSessionsRefresh(350)
+        // Account usage updates fire after every tool step — only refresh /v1/models (debounced 1s),
+        // never reload /api/sessions + /api/harnesses + /api/pc-approvals!
+        scheduleModelsRefresh(1_000)
       } else if (event.type === "session.subagent" && event.sessionId === activeSessionId) {
         const p = (event.payload || {}) as Record<string, unknown>
         const subId = String(p.subagentId || "")
@@ -1106,12 +1142,7 @@ export function WorkspaceView({
           setAllowUserHarnesses(s.allowUserHarnesses)
         }
       } else if (event.type === "harnesses.updated" || event.type === "pc_bridge.status") {
-        client
-          .get<{ harnesses: HarnessRecord[] }>("/api/harnesses")
-          .then((r) => {
-            if (Array.isArray(r.harnesses)) setHarnesses(r.harnesses)
-          })
-          .catch(() => {})
+        scheduleHarnessesRefresh(400)
       } else if (event.type === "pc_approval.requested" || event.type === "pc_approval.resolved") {
         client
           .get<{ approvals: PcApproval[] }>("/api/pc-approvals?status=pending")

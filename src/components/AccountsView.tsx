@@ -167,17 +167,26 @@ export function AccountsView({
     const statsTimer = setInterval(() => {
       loadStats().catch(() => {})
     }, 30_000)
+    let loadDebounce: ReturnType<typeof setTimeout> | null = null
+    let statsDebounce: ReturnType<typeof setTimeout> | null = null
     const unsubscribe = client.subscribeEvents((event) => {
       if (event.type === "account.updated") {
-        load().catch(() => {})
-        // Debounced by the 30s poll; refresh stats a couple of seconds after the burst settles.
-        window.setTimeout(() => {
+        if (loadDebounce) clearTimeout(loadDebounce)
+        loadDebounce = setTimeout(() => {
+          loadDebounce = null
+          load().catch(() => {})
+        }, 600)
+        if (statsDebounce) clearTimeout(statsDebounce)
+        statsDebounce = setTimeout(() => {
+          statsDebounce = null
           loadStats().catch(() => {})
-        }, 2_000)
+        }, 2_500)
       }
     })
     return () => {
       clearInterval(statsTimer)
+      if (loadDebounce) clearTimeout(loadDebounce)
+      if (statsDebounce) clearTimeout(statsDebounce)
       unsubscribe()
     }
   }, [client])
