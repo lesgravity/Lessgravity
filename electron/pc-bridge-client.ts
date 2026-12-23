@@ -914,8 +914,7 @@ export interface PcBridgeState {
   arch: string
   lastConnectedAt: string | null
   lastError: string | null
-  rejectedCode?: "PC_BRIDGE_ALREADY_BOUND" | "PC_BRIDGE_DISABLED" | "PC_BRIDGE_UNBOUND" | null
-  boundPc?: BoundPcBridgeInfo | null
+  rejectedCode?: "PC_BRIDGE_DISABLED" | "PC_BRIDGE_UNBOUND" | null
 }
 
 function loadOrCreatePersistentMachineId(appDataDir: string): string {
@@ -977,7 +976,6 @@ export class PcBridgeClient {
   private lastConnectedAt: string | null = null
   private lastError: string | null = null
   private rejectedCode: PcBridgeState["rejectedCode"] = null
-  private boundPc: BoundPcBridgeInfo | null = null
   /** requestId -> kill handle of a currently running local command, so the engine can cancel it on Stop */
   private readonly runningCommands = new Map<string, { kill: (sig?: NodeJS.Signals) => void }>()
   /** runId -> spawned local CLI harness process (claude, codex, opencode, gemini) */
@@ -1026,7 +1024,6 @@ export class PcBridgeClient {
       lastConnectedAt: this.lastConnectedAt,
       lastError: this.lastError,
       rejectedCode: this.rejectedCode,
-      boundPc: this.boundPc,
     }
   }
 
@@ -1038,7 +1035,6 @@ export class PcBridgeClient {
     this.serverUrl = serverUrl ? serverUrl.replace(/\/+$/, "") : null
     this.apiKey = apiKey
     this.rejectedCode = null
-    this.boundPc = null
     this.lastError = null
     if (typeof opts?.enabled === "boolean") {
       this.enabled = opts.enabled
@@ -1235,19 +1231,12 @@ export class PcBridgeClient {
         }
         this.killAllHarnessProcesses()
         const reasonText = reasonBuf ? reasonBuf.toString("utf8") : ""
-        // Hard server rejections (single-PC lock 4409, unbound 4410, forbidden/disabled 4403) MUST NOT auto-reconnect
-        if (code === 4409) {
-          this.enabled = false
-          this.rejectedCode = "PC_BRIDGE_ALREADY_BOUND"
-          if (!this.lastError) {
-            this.lastError =
-              reasonText || "К этому аккаунту уже привязан другой ПК (разрешён только 1 ПК для PC Bridge)."
-          }
-        } else if (code === 4410) {
+        // Hard server rejections (explicit remote disconnect 4410, disabled 4403) MUST NOT auto-reconnect
+        if (code === 4410) {
           this.enabled = false
           this.rejectedCode = "PC_BRIDGE_UNBOUND"
           if (!this.lastError) {
-            this.lastError = reasonText || "Этот ПК был отвязан от аккаунта."
+            this.lastError = reasonText || "Подключение PC Bridge на этом ПК было отключено."
           }
         } else if (code === 4403) {
           this.enabled = false
@@ -1303,13 +1292,7 @@ export class PcBridgeClient {
       this.connected = false
       this.enabled = false
       this.clearRegisterTimers()
-      this.rejectedCode =
-        msg.code === "PC_BRIDGE_ALREADY_BOUND"
-          ? "PC_BRIDGE_ALREADY_BOUND"
-          : msg.code === "PC_BRIDGE_DISABLED"
-            ? "PC_BRIDGE_DISABLED"
-            : null
-      if (msg.boundPc) this.boundPc = msg.boundPc
+      this.rejectedCode = msg.code === "PC_BRIDGE_DISABLED" ? "PC_BRIDGE_DISABLED" : null
       this.lastError = msg.message || "Подключение PC Bridge отклонено сервером."
       this.emit()
       return
@@ -1321,8 +1304,7 @@ export class PcBridgeClient {
       this.enabled = false
       this.clearRegisterTimers()
       this.rejectedCode = "PC_BRIDGE_UNBOUND"
-      this.boundPc = null
-      this.lastError = msg.message || "Этот ПК был отвязан от аккаунта."
+      this.lastError = msg.message || "Подключение PC Bridge на этом ПК было отключено."
       this.emit()
       return
     }
@@ -1334,7 +1316,6 @@ export class PcBridgeClient {
       this.lastConnectedAt = new Date().toISOString()
       this.lastError = null
       this.rejectedCode = null
-      if (msg.boundPc) this.boundPc = msg.boundPc
       this.clearRegisterTimers()
       this.emit()
       return

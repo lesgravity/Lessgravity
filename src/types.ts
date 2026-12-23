@@ -201,6 +201,25 @@ export interface DockerStatus {
   error?: string
 }
 
+export interface OnlinePcBridgeClient {
+  clientId: string
+  userId?: string
+  hostname: string
+  platform: string
+  arch: string
+  connectedAt?: string
+  lastHeartbeatAt?: string
+}
+
+export interface RequestClientContext {
+  clientType: "desktop" | "web" | "mobile_web" | "api"
+  pcId?: string
+  pcHostname?: string
+  pcPlatform?: string
+  pcArch?: string
+  localWorkingDir?: string
+}
+
 export interface BoundPcBridgeInfo {
   machineId: string
   hostname: string
@@ -221,8 +240,7 @@ export interface PcBridgeState {
   arch: string
   lastConnectedAt: string | null
   lastError: string | null
-  rejectedCode?: "PC_BRIDGE_ALREADY_BOUND" | "PC_BRIDGE_DISABLED" | "PC_BRIDGE_UNBOUND" | null
-  boundPc?: BoundPcBridgeInfo | null
+  rejectedCode?: "PC_BRIDGE_DISABLED" | "PC_BRIDGE_UNBOUND" | null
 }
 
 export interface AuthMeResponse {
@@ -234,6 +252,7 @@ export interface AuthMeResponse {
     isMasterAdmin: boolean
     scopes: string[]
     quotas: UserQuotas
+    onlinePcs?: OnlinePcBridgeClient[]
     boundPcBridge?: BoundPcBridgeInfo | null
   }
   server: {

@@ -19,6 +19,12 @@ import type {
   UnifiedModel,
 } from "../types"
 import { toast } from "../toast"
+import {
+  getLocalProjectFolder,
+  getLocalSessionFolder,
+  hasLocalProjectFolder,
+  hasLocalSessionFolder,
+} from "../utils/local-folders"
 
 export interface ProjectModalProps {
   project: AgentProject | null // null = create mode
@@ -28,17 +34,25 @@ export interface ProjectModalProps {
     id?: string
     name: string
     rootPath: string
+    /** Folder on THIS PC only (never shared between computers). "" = personal memory. */
+    localFolder: string | null
     description: string
     defaultModel: string
     defaultSystemPrompt: string
     defaultPermissionMode: PcPermissionMode | ""
   }) => Promise<void>
   onDelete?: (id: string) => Promise<void>
+  serverUrl: string
 }
 
-export function ProjectModal({ project, models, onClose, onSave, onDelete }: ProjectModalProps) {
+export function ProjectModal({ project, models, onClose, onSave, onDelete, serverUrl }: ProjectModalProps) {
   const [name, setName] = useState(project?.name || "")
-  const [rootPath, setRootPath] = useState(project?.rootPath || "")
+  const [rootPath, setRootPath] = useState(
+    project && hasLocalProjectFolder(serverUrl, project.id)
+      ? getLocalProjectFolder(serverUrl, project.id)
+      : project?.rootPath || ""
+  )
+  const isDesktop = !!window.lessgravityDesktop
   const [description, setDescription] = useState(project?.description || "")
   const [defaultModel, setDefaultModel] = useState(project?.defaultModel || "")
   const [defaultPermissionMode, setDefaultPermissionMode] = useState<PcPermissionMode | "">(
@@ -69,7 +83,9 @@ export function ProjectModal({ project, models, onClose, onSave, onDelete }: Pro
       await onSave({
         id: project?.id,
         name: name.trim(),
-        rootPath: rootPath.trim(),
+        // legacy server-side path stays untouched; the per-PC folder is stored locally
+        rootPath: project?.rootPath || "",
+        localFolder: isDesktop ? rootPath.trim() : null,
         description: description.trim(),
         defaultModel,
         defaultSystemPrompt,
@@ -116,13 +132,14 @@ export function ProjectModal({ project, models, onClose, onSave, onDelete }: Pro
             />
           </label>
 
+          {isDesktop && (
           <div className="space-y-1">
-            <span className="text-[11px] text-zinc-400">Папка проекта</span>
+            <span className="text-[11px] text-zinc-400">Папка проекта на этом ПК</span>
             <div className="flex items-center gap-2">
               <input
                 value={rootPath}
                 onChange={(e) => setRootPath(e.target.value)}
-                placeholder="/path/to/project"
+                placeholder="Пусто — личная память программы"
                 className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
               />
               {window.lessgravityDesktop && (
@@ -137,6 +154,7 @@ export function ProjectModal({ project, models, onClose, onSave, onDelete }: Pro
               )}
             </div>
           </div>
+          )}
 
           <label className="block space-y-1">
             <span className="text-[11px] text-zinc-400">Описание</span>
@@ -247,6 +265,8 @@ export interface SessionSettingsModalProps {
       title: string
       projectId: string | null
       workingDir: string
+      /** Folder on THIS PC only. "" = personal memory, null = not changed (web). */
+      localFolder: string | null
       model: string
       permissionMode: PcPermissionMode
       reasoningEffort: EffortLevel | ""
@@ -254,6 +274,7 @@ export interface SessionSettingsModalProps {
     }
   ) => Promise<void>
   onDelete: (sessionId: string) => Promise<void>
+  serverUrl: string
 }
 
 export function SessionSettingsModal({
@@ -264,14 +285,22 @@ export function SessionSettingsModal({
   onClose,
   onSave,
   onDelete,
+  serverUrl,
 }: SessionSettingsModalProps) {
   const linkedProject = projects.find((p) => p.id === session.projectId) || null
   const [title, setTitle] = useState(session.title || "")
   const [projectId, setProjectId] = useState<string>(session.projectId || "")
-  const [workingDir, setWorkingDir] = useState<string>(
+  const legacyWorkingDir =
     (typeof session.metadata?.workingDir === "string" && session.metadata.workingDir) ||
-      linkedProject?.rootPath ||
-      ""
+    linkedProject?.rootPath ||
+    ""
+  const isDesktop = !!window.lessgravityDesktop
+  const [workingDir, setWorkingDir] = useState<string>(
+    hasLocalSessionFolder(serverUrl, session.id)
+      ? getLocalSessionFolder(serverUrl, session.id)
+      : session.projectId && hasLocalProjectFolder(serverUrl, session.projectId)
+        ? getLocalProjectFolder(serverUrl, session.projectId)
+        : legacyWorkingDir
   )
   const [model, setModel] = useState(session.model || "auto")
   const [reasoningEffort, setReasoningEffort] = useState<EffortLevel | "">(
@@ -299,7 +328,8 @@ export function SessionSettingsModal({
       await onSave(session.id, {
         title: title.trim() || session.title,
         projectId: projectId || null,
-        workingDir: workingDir.trim(),
+        workingDir: typeof session.metadata?.workingDir === "string" ? session.metadata.workingDir : "",
+        localFolder: isDesktop ? workingDir.trim() : null,
         model,
         permissionMode,
         reasoningEffort,
@@ -350,9 +380,8 @@ export function SessionSettingsModal({
                 onChange={(e) => {
                   const nextId = e.target.value
                   setProjectId(nextId)
-                  const targetProj = projects.find((p) => p.id === nextId)
-                  if (targetProj?.rootPath) {
-                    setWorkingDir(targetProj.rootPath)
+                  if (nextId && hasLocalProjectFolder(serverUrl, nextId)) {
+                    setWorkingDir(getLocalProjectFolder(serverUrl, nextId))
                   }
                 }}
                 className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none"
@@ -367,13 +396,14 @@ export function SessionSettingsModal({
             </label>
           </div>
 
+          {isDesktop && (
           <div className="space-y-1">
-            <span className="text-[11px] text-zinc-400">Рабочая папка сессии на ПК</span>
+            <span className="text-[11px] text-zinc-400">Рабочая папка на этом ПК</span>
             <div className="flex items-center gap-2">
               <input
                 value={workingDir}
                 onChange={(e) => setWorkingDir(e.target.value)}
-                placeholder="По умолчанию берётся из проекта"
+                placeholder="Пусто — личная память программы"
                 className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
               />
               {window.lessgravityDesktop && (
@@ -388,6 +418,7 @@ export function SessionSettingsModal({
               )}
             </div>
           </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block space-y-1">

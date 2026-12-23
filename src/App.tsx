@@ -74,6 +74,7 @@ const SettingsModal = lazy(() =>
 import type {
   AuthMeResponse,
   BoundPcBridgeInfo,
+  OnlinePcBridgeClient,
   ChatWidthMode,
   ClientUpdateProgress,
   DockerUpdateProgress,
@@ -479,48 +480,13 @@ export function App() {
       .catch(() => {})
   }, [client])
 
-  // Notify cleanly (once) if Desktop PC Bridge was rejected because another PC is already bound
+  // Keep the list of online PC Bridge computers in sync with live engine events (multi-PC)
   useEffect(() => {
     if (!pcBridgeState) return
-    if (pcBridgeState.rejectedCode === "PC_BRIDGE_ALREADY_BOUND") {
-      const boundHost = pcBridgeState.boundPc?.hostname || "другой ПК"
-      const key = `${pcBridgeState.serverUrl}:${boundHost}`
-      if (lastBridgeRejectToastRef.current !== key) {
-        lastBridgeRejectToastRef.current = key
-        toast.warning(`Вход выполнен без PC Bridge`, {
-          id: "lg:pc-bridge-bound-conflict",
-          description: `К этому аккаунту уже привязан ПК «${boundHost}». Для одного пользователя доступен 1 ПК с PC Bridge; отвязать его можно в Настройках.`,
-          durationMs: 9000,
-        })
-      }
-      if (pcBridgeState.boundPc) {
-        setAuth((prev) =>
-          prev
-            ? {
-                ...prev,
-                user: { ...prev.user, boundPcBridge: pcBridgeState.boundPc },
-              }
-            : prev
-        )
-      }
-    } else if (pcBridgeState.connected) {
-      lastBridgeRejectToastRef.current = null
-      if (pcBridgeState.boundPc) {
-        setAuth((prev) =>
-          prev
-            ? {
-                ...prev,
-                user: {
-                  ...prev.user,
-                  boundPcBridge: { ...pcBridgeState.boundPc!, online: true },
-                },
-                server: { ...prev.server, pcOnline: true },
-              }
-            : prev
-        )
-      }
+    if (pcBridgeState.rejectedCode === "PC_BRIDGE_UNBOUND") {
+      toast.info("PC Bridge на этом компьютере отключён", { id: "lg:pc-bridge-disconnected" })
     }
-  }, [pcBridgeState?.rejectedCode, pcBridgeState?.connected, pcBridgeState?.boundPc?.machineId])
+  }, [pcBridgeState?.rejectedCode])
 
   useEffect(() => {
     if (!client || !auth) {
@@ -1106,22 +1072,12 @@ export function App() {
         }
       } else if (event.type === "pc_bridge.status") {
         const nextOnline = Boolean(p.online)
-        const nextBound =
-          p.boundPc === null
-            ? null
-            : p.boundPc && typeof p.boundPc === "object"
-              ? { ...(p.boundPc as BoundPcBridgeInfo), online: nextOnline }
-              : undefined
+        const nextClients = Array.isArray(p.clients) ? (p.clients as OnlinePcBridgeClient[]) : null
         setAuth((prev) => {
           if (!prev) return prev
           return {
             ...prev,
-            user:
-              nextBound !== undefined
-                ? { ...prev.user, boundPcBridge: nextBound }
-                : prev.user.boundPcBridge
-                  ? { ...prev.user, boundPcBridge: { ...prev.user.boundPcBridge, online: nextOnline } }
-                  : prev.user,
+            user: nextClients ? { ...prev.user, onlinePcs: nextClients } : prev.user,
             server: { ...prev.server, pcOnline: nextOnline },
           }
         })
@@ -1272,26 +1228,32 @@ export function App() {
     }
   }
 
-  async function handleUnbindPcBridge() {
+  async function handleDisconnectPcBridge(clientId?: string) {
     if (!client) return
     try {
-      await client.del("/api/pc-bridge/binding")
+      await client.del(
+        `/api/pc-bridge/binding${clientId ? `?clientId=${encodeURIComponent(clientId)}` : ""}`
+      )
       setAuth((prev) =>
         prev
           ? {
               ...prev,
-              user: { ...prev.user, boundPcBridge: null },
-              server: { ...prev.server, pcOnline: false },
+              user: {
+                ...prev.user,
+                onlinePcs: clientId
+                  ? (prev.user.onlinePcs || []).filter((c) => c.clientId !== clientId)
+                  : [],
+              },
             }
           : prev
       )
-      if (window.lessgravityDesktop) {
+      if (window.lessgravityDesktop && (!clientId || clientId === pcBridgeState?.clientId)) {
         const st = await window.lessgravityDesktop.pcBridgeSetEnabled(false)
         setPcBridgeState(st)
       }
-      toast.success("ПК отвязан от аккаунта — теперь вы можете привязать другой компьютер")
+      toast.success("PC Bridge отключён")
     } catch (err) {
-      toast.error(err, "Не удалось отвязать ПК")
+      toast.error(err, "Не удалось отключить ПК")
     }
   }
 
@@ -2498,7 +2460,7 @@ export function App() {
               serverSelfUpdateProgress={serverSelfUpdateProgress}
               onTriggerServerSelfUpdate={triggerServerSelfUpdate}
               onTogglePcBridge={handleTogglePcBridge}
-              onUnbindPcBridge={handleUnbindPcBridge}
+              onUnbindPcBridge={handleDisconnectPcBridge}
               onOpenSessionImport={() => {
                 setSettingsState({ open: true, section: "import" })
               }}

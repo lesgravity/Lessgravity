@@ -7,6 +7,7 @@ import { ToastViewport } from "./components/ToastViewport"
 import { initAppLanguage } from "./i18n"
 import { installRegalMotion } from "./motion"
 import { initAppTheme } from "./theme"
+import "./fonts"
 import "./index.css"
 
 initAppTheme()

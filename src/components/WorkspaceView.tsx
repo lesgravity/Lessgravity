@@ -29,6 +29,7 @@ import { useIsMobile } from "../hooks/useIsMobile"
 import { readLocalUiPreferences, type UiPreferences } from "../theme"
 import { toast } from "../toast"
 import { downloadBlob, downloadTextFile } from "../utils/format"
+import { resolveLocalWorkingFolder, setLocalProjectFolder, setLocalSessionFolder } from "../utils/local-folders"
 import {
   copyImageFromSrc,
   copyText,
@@ -90,6 +91,7 @@ import type {
   PcBridgeState,
   PcPermissionMode,
   QueuedSessionMessage,
+  RequestClientContext,
   ServerSettings,
   SessionMessage,
   SessionPlan,
@@ -306,6 +308,26 @@ export function WorkspaceView({
     () => sessions.find((s) => s.id === activeSessionId) || null,
     [sessions, activeSessionId]
   )
+  /** Describes where this request comes from (device, PC Bridge identity, local folder on this PC). */
+  function buildClientContext(sessionId: string): RequestClientContext {
+    const sess = sessions.find((s) => s.id === sessionId) || null
+    const desktop = !!window.lessgravityDesktop
+    const local = desktop ? resolveLocalWorkingFolder(client.baseUrl, sessionId, sess?.projectId) : undefined
+    const hasPc = desktop && !!pcBridgeState?.clientId
+    return {
+      clientType: desktop ? "desktop" : isMobile ? "mobile_web" : "web",
+      ...(hasPc
+        ? {
+            pcId: pcBridgeState?.clientId,
+            pcHostname: pcBridgeState?.hostname,
+            pcPlatform: pcBridgeState?.platform,
+            pcArch: pcBridgeState?.arch,
+          }
+        : {}),
+      ...(hasPc && local !== undefined ? { localWorkingDir: local } : {}),
+    }
+  }
+
   const activeProject = useMemo(
     () =>
       activeSession?.projectId
@@ -1342,15 +1364,19 @@ export function WorkspaceView({
     defaultModel: string
     defaultSystemPrompt: string
     defaultPermissionMode: PcPermissionMode | ""
+    localFolder: string | null
   }) {
+    const { localFolder, ...serverFields } = payload
     if (payload.id) {
-      await client.patch(`/api/projects/${payload.id}`, payload)
+      if (localFolder !== null) setLocalProjectFolder(client.baseUrl, payload.id, localFolder)
+      await client.patch(`/api/projects/${payload.id}`, serverFields)
       toast.success(`Проект «${payload.name}» обновлён`)
       await loadSessionsAndModels()
       return
     }
 
-    const created = await client.post<{ project: AgentProject }>("/api/projects", payload)
+    const created = await client.post<{ project: AgentProject }>("/api/projects", serverFields)
+    if (localFolder !== null) setLocalProjectFolder(client.baseUrl, created.project.id, localFolder)
     toast.success(`Проект «${payload.name}» создан`)
     await loadSessionsAndModels()
 
@@ -1360,7 +1386,6 @@ export function WorkspaceView({
         projectId: created.project.id,
         model: payload.defaultModel || selectedModel,
         permissionMode: payload.defaultPermissionMode || permissionMode,
-        workingDir: payload.rootPath || undefined,
       })
       setSessions((prev) => [res.session, ...prev.filter((s) => s.id !== res.session.id)])
       setCollapsedProjects((prev) => ({ ...prev, [created.project.id]: false }))
@@ -1387,13 +1412,16 @@ export function WorkspaceView({
       title: string
       projectId: string | null
       workingDir: string
+      localFolder: string | null
       model: string
       permissionMode: PcPermissionMode
       reasoningEffort: EffortLevel | ""
       systemPrompt: string
     }
   ) {
-    await client.patch(`/api/sessions/${sessionId}`, payload)
+    const { localFolder, ...serverFields } = payload
+    if (localFolder !== null) setLocalSessionFolder(client.baseUrl, sessionId, localFolder)
+    await client.patch(`/api/sessions/${sessionId}`, serverFields)
     toast.success("Настройки сессии сохранены")
     await loadSessionsAndModels()
     if (sessionId === activeSessionId) {
@@ -1580,6 +1608,7 @@ export function WorkspaceView({
         ...(selectedHarness !== "vanilla" ? { harnessTarget: selectedHarnessTarget } : {}),
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+        clientContext: buildClientContext(sid),
       })
       if (res?.queued) {
         if (Array.isArray(res.queue)) setQueuedMessages(res.queue)
@@ -1816,6 +1845,7 @@ export function WorkspaceView({
         ...(selectedHarness !== "vanilla" ? { harnessTarget: selectedHarnessTarget } : {}),
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+        clientContext: buildClientContext(activeSessionId),
       })
       await loadSessionDetails(activeSessionId)
     } catch (err) {
@@ -1869,6 +1899,7 @@ export function WorkspaceView({
         permissionMode,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
         revertFiles: true,
+        clientContext: buildClientContext(activeSessionId),
       })
       cancelEditingMessage()
       await loadSessionDetails(activeSessionId)
@@ -2122,7 +2153,9 @@ export function WorkspaceView({
         syncedToSandbox?: string[]
         deletedEverywhere?: string[]
         pendingDeletes?: string[]
-      }>(`/api/sessions/${activeSessionId}/followg/sync`)
+      }>(`/api/sessions/${activeSessionId}/followg/sync`, {
+        clientContext: buildClientContext(activeSessionId),
+      })
       await refreshSandboxFiles(activeSessionId)
       const toPc = summary?.syncedToPc || []
       const toSb = summary?.syncedToSandbox || []
@@ -3399,6 +3432,7 @@ export function WorkspaceView({
           onClose={() => setProjectModalState({ open: false, project: null })}
           onSave={handleSaveProject}
           onDelete={handleDeleteProject}
+          serverUrl={client.baseUrl}
         />
       )}
 
@@ -3423,6 +3457,7 @@ export function WorkspaceView({
           onClose={() => setSettingsSession(null)}
           onSave={handleSaveSessionSettings}
           onDelete={handleDeleteSession}
+          serverUrl={client.baseUrl}
         />
       )}
 

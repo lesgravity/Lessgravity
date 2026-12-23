@@ -101,7 +101,7 @@ interface SettingsModalProps {
   serverSelfUpdateProgress?: ServerSelfUpdateProgress | null
   onTriggerServerSelfUpdate?: (targetVersion: string) => Promise<{ ok: boolean; error?: string }>
   onTogglePcBridge: (enabled: boolean) => void
-  onUnbindPcBridge?: () => Promise<void> | void
+  onUnbindPcBridge?: (clientId?: string) => Promise<void> | void
   onOpenSessionImport: () => void
   onSessionsImported?: () => void
   onRefreshUpdateStatus: (force?: boolean) => Promise<void>
@@ -1165,19 +1165,8 @@ export function SettingsModal({
     ? formatTwoDigitVersion(selectedClientVer)
     : latestDesktopVer
   const isClientUpToDate = effectiveClientTargetVer === clientVersionDisplay
-  const effectiveBoundPc = auth.user.boundPcBridge || pcBridgeState?.boundPc || null
-  const isThisPcBound = Boolean(
-    isElectron &&
-      effectiveBoundPc &&
-      pcBridgeState?.clientId &&
-      effectiveBoundPc.machineId === pcBridgeState.clientId
-  )
-  const isOtherPcBound = Boolean(
-    isElectron &&
-      effectiveBoundPc &&
-      pcBridgeState?.clientId &&
-      effectiveBoundPc.machineId !== pcBridgeState.clientId
-  )
+  const onlinePcs = (auth.user.onlinePcs || []).filter((c) => c.userId === undefined || c.userId === auth.user.id)
+  const thisPcId = isElectron ? pcBridgeState?.clientId : undefined
 
   const ToggleRow = ({
     label,
@@ -1564,7 +1553,7 @@ export function SettingsModal({
                       />
                     </div>
 
-                    {/* 1B. Single-PC Bridge Binding Status & Control (Desktop + Web/Mobile visibility) */}
+                    {/* 1B. Multi-PC Bridge: all online computers of this account (any number allowed) */}
                     {(isAdmin || auth.user.quotas.canUsePcBridge) && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1573,86 +1562,71 @@ export function SettingsModal({
                             <span>{t("app.bridge.title")}</span>
                           </div>
                           <span className="text-[10px] px-2 py-0.5 rounded-full border border-white/[0.1] bg-white/[0.04] text-zinc-400">
-                            Макс. 1 ПК на аккаунт
+                            {onlinePcs.length > 0 ? `Онлайн: ${onlinePcs.length}` : "Нет подключённых ПК"}
                           </span>
                         </div>
 
-                        {effectiveBoundPc ? (
-                          <div className="rounded-xl border border-white/[0.08] bg-[#090a10] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span
-                                  className={`w-2 h-2 rounded-full shrink-0 ${
-                                    auth.server.pcOnline || pcBridgeState?.connected
-                                      ? "bg-emerald-400 shadow-[0_0_6px_#34d399]"
-                                      : "bg-zinc-600"
-                                  }`}
-                                />
-                                <span className="text-xs font-semibold text-white truncate">
-                                  {effectiveBoundPc.hostname}
-                                </span>
-                                <span className="text-[10px] font-mono text-zinc-500">
-                                  {effectiveBoundPc.platform}/{effectiveBoundPc.arch}
-                                </span>
-                                {isThisPcBound && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-                                    Этот ПК
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[10.5px] text-zinc-500">
-                                {auth.server.pcOnline || pcBridgeState?.connected
-                                  ? "Онлайн · единственный привязанный ПК для вашего агента"
-                                  : "Офлайн · привязан к вашему аккаунту"}
-                              </div>
-                            </div>
-
-                            {onUnbindPcBridge && (
-                              <button
-                                type="button"
-                                disabled={unbindingPc}
-                                onClick={async () => {
-                                  setUnbindingPc(true)
-                                  try {
-                                    await onUnbindPcBridge()
-                                  } finally {
-                                    setUnbindingPc(false)
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/30 text-[11px] font-medium text-rose-200 cursor-pointer disabled:opacity-50"
+                        {onlinePcs.length > 0 ? (
+                          <div className="space-y-2">
+                            {onlinePcs.map((pc) => (
+                              <div
+                                key={pc.clientId}
+                                className="rounded-xl border border-white/[0.08] bg-[#090a10] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
                               >
-                                {unbindingPc ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Unlink className="w-3 h-3" />
+                                <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                                  <span className="w-2 h-2 rounded-full shrink-0 bg-emerald-400 shadow-[0_0_6px_#34d399]" />
+                                  <span className="text-xs font-semibold text-white truncate">{pc.hostname}</span>
+                                  <span className="text-[10px] font-mono text-zinc-500">
+                                    {pc.platform}/{pc.arch}
+                                  </span>
+                                  {pc.clientId === thisPcId && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                                      Этот ПК
+                                    </span>
+                                  )}
+                                </div>
+                                {onUnbindPcBridge && (
+                                  <button
+                                    type="button"
+                                    disabled={unbindingPc}
+                                    onClick={async () => {
+                                      setUnbindingPc(true)
+                                      try {
+                                        await onUnbindPcBridge(pc.clientId)
+                                      } finally {
+                                        setUnbindingPc(false)
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/30 text-[11px] font-medium text-rose-200 cursor-pointer disabled:opacity-50"
+                                  >
+                                    {unbindingPc ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Unlink className="w-3 h-3" />
+                                    )}
+                                    <span>Отключить</span>
+                                  </button>
                                 )}
-                                <span>Отвязать ПК</span>
-                              </button>
-                            )}
+                              </div>
+                            ))}
                           </div>
                         ) : (
                           <div className="rounded-xl border border-dashed border-white/[0.09] bg-[#090a10]/60 px-3 py-2.5 text-[11px] text-zinc-400">
-                            К аккаунту пока не привязан ни один ПК. Подключите PC Bridge в Desktop-приложении на вашем основном компьютере — входы с других устройств без PC Bridge не ограничены.
+                            Ни один ПК сейчас не подключён. Включите PC Bridge в Desktop-приложении — можно подключить несколько компьютеров, агент увидит их все и выберет нужный.
                           </div>
                         )}
 
                         {isElectron && (
-                          isOtherPcBound ? (
-                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-                              К этому аккаунту уже привязан другой компьютер ({effectiveBoundPc?.hostname}). Вы можете свободно работать с этого устройства без PC Bridge, либо отвязать старый ПК кнопкой выше.
-                            </div>
-                          ) : (
-                            <ToggleRow
-                              label={t("app.bridge.toggle")}
-                              desc={
-                                pcBridgeState?.connected
-                                  ? `${pcBridgeState.hostname} (${pcBridgeState.platform}/${pcBridgeState.arch})`
-                                  : pcBridgeState?.lastError || "Не подключён"
-                              }
-                              checked={Boolean(pcBridgeState?.enabled)}
-                              onChange={(next) => onTogglePcBridge(next)}
-                            />
-                          )
+                          <ToggleRow
+                            label={t("app.bridge.toggle")}
+                            desc={
+                              pcBridgeState?.connected
+                                ? `${pcBridgeState.hostname} (${pcBridgeState.platform}/${pcBridgeState.arch})`
+                                : pcBridgeState?.lastError || "Не подключён"
+                            }
+                            checked={Boolean(pcBridgeState?.enabled)}
+                            onChange={(next) => onTogglePcBridge(next)}
+                          />
                         )}
                       </div>
                     )}

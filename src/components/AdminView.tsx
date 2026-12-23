@@ -34,7 +34,7 @@ import { toast } from "../toast"
 import type {
   AuthMeResponse,
   AutoUpdatePolicy,
-  BoundPcBridgeInfo,
+  OnlinePcBridgeClient,
   DockerStatus,
   DockerUpdateProgress,
   ServerSelfUpdateProgress,
@@ -54,7 +54,7 @@ interface UserRecord {
   enabled: boolean
   quotas: UserQuotas
   notes: string
-  boundPcBridge?: BoundPcBridgeInfo | null
+  onlinePcs?: OnlinePcBridgeClient[]
   apiKeys: Array<{
     id: string
     name: string
@@ -494,14 +494,25 @@ export function AdminView({
     }
   }
 
-  async function handleUnbindUserPc(u: UserRecord) {
+  async function handleUnbindUserPc(u: UserRecord, clientId?: string) {
     setUnbindingUserId(u.id)
     try {
-      await client.del(`/api/users/${u.id}/pc-bridge/binding`)
-      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, boundPcBridge: null } : x)))
-      toast.success(`ПК отвязан от пользователя @${u.username}`)
+      await client.del(
+        `/api/users/${u.id}/pc-bridge/binding${clientId ? `?clientId=${encodeURIComponent(clientId)}` : ""}`
+      )
+      setUsers((prev) =>
+        prev.map((x) =>
+          x.id === u.id
+            ? {
+                ...x,
+                onlinePcs: clientId ? (x.onlinePcs || []).filter((c) => c.clientId !== clientId) : [],
+              }
+            : x
+        )
+      )
+      toast.success(`PC Bridge отключён у @${u.username}`)
     } catch (err) {
-      toast.error(err, "Не удалось отвязать ПК")
+      toast.error(err, "Не удалось отключить ПК")
     } finally {
       setUnbindingUserId(null)
     }
@@ -1069,7 +1080,7 @@ export function AdminView({
               />
               <AdminToggleRow
                 label="Разрешить PC Bridge на сервере"
-                desc="Глобальный рубильник подключения ПК (макс. 1 привязанный ПК на аккаунт)"
+                desc="Глобальный рубильник подключения ПК (на одном аккаунте можно подключить несколько ПК)"
                 checked={settings.allowPcBridge}
                 onChange={(v) => patchField("allowPcBridge", v)}
               />
@@ -1199,7 +1210,7 @@ export function AdminView({
                       [newCanUseShared, setNewCanUseShared, "Общие аккаунты"],
                       [newCanAddOwn, setNewCanAddOwn, "Свои аккаунты"],
                       [newCanUseSandbox, setNewCanUseSandbox, "Песочница"],
-                      [newCanUsePcBridge, setNewCanUsePcBridge, "PC Bridge (1 ПК)"],
+                      [newCanUsePcBridge, setNewCanUsePcBridge, "PC Bridge"],
                     ] as const
                   ).map(([val, setter, label]) => (
                     <button
@@ -1313,46 +1324,36 @@ export function AdminView({
                   </div>
 
                   <div className="p-4 space-y-3">
-                    {/* Bound PC Bridge status for this user (Single-PC lock) */}
-                    <div className="rounded-xl bg-[#090a10] border border-white/[0.06] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
+                    {/* Online PC Bridge computers for this user (multi-PC) */}
+                    <div className="rounded-xl bg-[#090a10] border border-white/[0.06] px-3 py-2 space-y-1.5 text-xs">
+                      <div className="flex items-center gap-2 text-zinc-400">
                         <Laptop className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                        {u.boundPcBridge ? (
-                          <div className="flex items-center gap-2 flex-wrap min-w-0">
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                u.boundPcBridge.online ? "bg-emerald-400 shadow-[0_0_6px_#34d399]" : "bg-zinc-600"
-                              }`}
-                            />
-                            <span className="font-medium text-zinc-100 truncate">
-                              {u.boundPcBridge.hostname}
-                            </span>
+                        <span>
+                          {(u.onlinePcs || []).length > 0
+                            ? `PC Bridge · онлайн: ${(u.onlinePcs || []).length}`
+                            : "PC Bridge: нет подключённых ПК"}
+                        </span>
+                      </div>
+                      {(u.onlinePcs || []).map((pc) => (
+                        <div key={pc.clientId} className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399] shrink-0" />
+                            <span className="font-medium text-zinc-100 truncate">{pc.hostname}</span>
                             <span className="text-[10px] font-mono text-zinc-500">
-                              {u.boundPcBridge.platform}/{u.boundPcBridge.arch}
-                            </span>
-                            <span className="text-[10px] text-zinc-500">
-                              {u.boundPcBridge.online ? "Онлайн" : "Офлайн"}
+                              {pc.platform}/{pc.arch}
                             </span>
                           </div>
-                        ) : (
-                          <span className="text-zinc-500">PC Bridge: ПК не привязан</span>
-                        )}
-                      </div>
-                      {u.boundPcBridge && (
-                        <button
-                          type="button"
-                          disabled={unbindBusy}
-                          onClick={() => handleUnbindUserPc(u)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/30 text-[11px] font-medium text-rose-200 cursor-pointer disabled:opacity-50"
-                        >
-                          {unbindBusy ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Unlink className="w-3 h-3" />
-                          )}
-                          <span>Отвязать ПК</span>
-                        </button>
-                      )}
+                          <button
+                            type="button"
+                            disabled={unbindBusy}
+                            onClick={() => handleUnbindUserPc(u, pc.clientId)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/30 text-[11px] font-medium text-rose-200 cursor-pointer disabled:opacity-50"
+                          >
+                            {unbindBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Unlink className="w-3 h-3" />}
+                            <span>Отключить</span>
+                          </button>
+                        </div>
+                      ))}
                     </div>
 
                     {u.id !== "admin" && (
