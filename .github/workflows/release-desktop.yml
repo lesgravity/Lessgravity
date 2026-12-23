@@ -3,9 +3,8 @@ name: CI & Release Desktop
 # Streamlined 5-job pipeline (down from 7):
 # - build-linux:   typecheck + build + smoke test + notify Engine Docker Web UI + Linux AppImage/deb
 # - build-windows: Windows portable .exe (runs in parallel)
-# - build-macos:   Apple Silicon (arm64) dmg/zip on macos-26 (runs in parallel)
-# - build-macos-fallback: if GitHub's arm64 macOS pool hits capacity limits, cross-packs the
-#                         exact same Apple Silicon (arm64) dmg/zip on the separate macos-26-intel pool
+# - build-macos:   Apple Silicon (arm64) dmg/zip packaged on macos-26-intel (fast 4s pickup, zero x64 output)
+# - build-macos-fallback: falls back to macos-26 (arm64) if macos-26-intel is unavailable
 # - publish-release: publishes all artifacts under the 2-digit version tag (v2.xx)
 on:
   push:
@@ -109,9 +108,10 @@ jobs:
 
   build-macos:
     name: Build macOS (arm64)
-    # macos-26 is GitHub's primary 2026 Apple Silicon pool (macos-14 was retired Nov 2026).
-    # Produces Apple Silicon (arm64) dmg + zip only.
-    runs-on: macos-26
+    # Uses macos-26-intel as primary because GitHub's arm64 macOS runner pool frequently
+    # hits 15m capacity cancellations, while macos-26-intel starts in ~4s and cross-packages
+    # the exact same pure Apple Silicon (--arm64) dmg + zip (zero x64 output).
+    runs-on: macos-26-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -125,9 +125,7 @@ jobs:
     name: Build macOS Fallback (arm64)
     needs: [build-macos]
     if: always() && needs.build-macos.result != 'success'
-    # Separate Intel hardware pool (not affected by GitHub arm64 queue exhaustion),
-    # cross-packages the exact same Apple Silicon (--arm64) dmg + zip (zero x64 output).
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
