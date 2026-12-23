@@ -894,16 +894,6 @@ export interface PcHarnessExecSpec {
   defaultPluginRepo?: string
 }
 
-export interface BoundPcBridgeInfo {
-  machineId: string
-  hostname: string
-  platform: string
-  arch: string
-  boundAt: string
-  lastSeenAt: string
-  online?: boolean
-}
-
 export interface PcBridgeState {
   enabled: boolean
   connected: boolean
@@ -1266,7 +1256,6 @@ export class PcBridgeClient {
       type: string
       code?: string
       message?: string
-      boundPc?: BoundPcBridgeInfo | null
       requestId?: string
       reqId?: string
       runId?: string

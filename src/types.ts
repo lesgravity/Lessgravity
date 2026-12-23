@@ -220,16 +220,6 @@ export interface RequestClientContext {
   localWorkingDir?: string
 }
 
-export interface BoundPcBridgeInfo {
-  machineId: string
-  hostname: string
-  platform: string
-  arch: string
-  boundAt: string
-  lastSeenAt: string
-  online?: boolean
-}
-
 export interface PcBridgeState {
   enabled: boolean
   connected: boolean
@@ -253,7 +243,6 @@ export interface AuthMeResponse {
     scopes: string[]
     quotas: UserQuotas
     onlinePcs?: OnlinePcBridgeClient[]
-    boundPcBridge?: BoundPcBridgeInfo | null
   }
   server: {
     name: string

@@ -73,7 +73,6 @@ const SettingsModal = lazy(() =>
 )
 import type {
   AuthMeResponse,
-  BoundPcBridgeInfo,
   OnlinePcBridgeClient,
   ChatWidthMode,
   ClientUpdateProgress,
