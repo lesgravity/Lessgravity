@@ -1047,12 +1047,12 @@ export function AccountsView({
                             : "border-white/[0.08] hover:border-violet-500/35"
                         } ${!acc.enabled ? "opacity-55" : ""}`}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
                               <span className="text-sm font-semibold text-white truncate">{acc.label}</span>
                               {isBest && (
-                                <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/35">
+                                <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/35 shrink-0">
                                   <Sparkles className="w-2.5 h-2.5" /> Best
                                 </span>
                               )}
@@ -1060,13 +1060,33 @@ export function AccountsView({
                             <div className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">
                               {subtitleText}
                             </div>
+                            {!isLocal && !isApi && (
+                              <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                                <ProviderBadge provider={acc.provider} />
+                                <HealthBadge status={acc.healthStatus} />
+                                <SubscriptionBadge name={localBadgeName} tier={acc.tier} />
+                              </div>
+                            )}
                           </div>
-                          <ProviderBadge provider={acc.provider} />
+                          {!isLocal && !isApi ? (
+                            <QuotaRing
+                              pct={acc.quota.overallRemainingPct ?? 100}
+                              size={52}
+                              showValue
+                              title={`Общая квота аккаунта: ${Math.round(acc.quota.overallRemainingPct ?? 100)}%`}
+                            />
+                          ) : (
+                            <ProviderBadge provider={acc.provider} />
+                          )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 mt-3">
-                          <HealthBadge status={acc.healthStatus} />
-                          <SubscriptionBadge name={localBadgeName} tier={acc.tier} />
+                        <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                          {(isLocal || isApi) && (
+                            <>
+                              <HealthBadge status={acc.healthStatus} />
+                              <SubscriptionBadge name={localBadgeName} tier={acc.tier} />
+                            </>
+                          )}
                           <span className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400">
                             {acc.isShared ? "Общий пул" : "Личный"}
                           </span>

@@ -1086,10 +1086,12 @@ export function DashboardView({
                       </div>
                     </div>
                     {!api && !isLocal && (
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <QuotaRing pct={pct} size={28} />
-                        <span className="text-sm font-bold text-white tabular-nums">{pct}%</span>
-                      </div>
+                      <QuotaRing
+                        pct={pct}
+                        size={46}
+                        showValue
+                        title={`Общая квота аккаунта: ${pct}%`}
+                      />
                     )}
                   </div>
 

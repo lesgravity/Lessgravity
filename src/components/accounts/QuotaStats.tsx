@@ -652,17 +652,12 @@ export function QuotaStatsModal({
                         <div className="text-[9.5px] text-zinc-500 mt-0.5">баланс API</div>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <QuotaRing pct={pct} size={34} />
-                        <div className="text-right">
-                          <div className="text-[15px] font-semibold text-white tabular-nums leading-none">
-                            {pct}%
-                          </div>
-                          <div className="text-[9.5px] text-zinc-500 mt-0.5">
-                            {formatRelativeTime(account.quota.lastCheckedAt)}
-                          </div>
-                        </div>
-                      </div>
+                      <QuotaRing
+                        pct={pct}
+                        size={46}
+                        showValue
+                        title={`Общая квота аккаунта: ${pct}% · обновлена ${formatRelativeTime(account.quota.lastCheckedAt)}`}
+                      />
                     )}
                   </div>
 

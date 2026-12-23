@@ -157,36 +157,90 @@ export function formatResetCountdown(resetAt?: string | null): string | null {
   return `Сброс через ${mins}м`
 }
 
-export function QuotaRing({ pct, size = 20 }: { pct: number; size?: number }) {
+export function QuotaRing({
+  pct,
+  size = 20,
+  showValue = false,
+  strokeWidth,
+  title,
+}: {
+  pct: number
+  size?: number
+  showValue?: boolean
+  strokeWidth?: number
+  title?: string
+}) {
   const clamped = Math.max(0, Math.min(100, Math.round(pct)))
-  const stroke = 2.6
+  const stroke = strokeWidth ?? (showValue ? Math.max(3.2, Number((size * 0.085).toFixed(2))) : 2.6)
   const radius = (size - stroke) / 2
   const circ = 2 * Math.PI * radius
   const dashOffset = circ * (1 - clamped / 100)
   const color = clamped >= 50 ? "#e6e6ee" : clamped >= 20 ? "#c89b4b" : "#df5964"
 
+  if (!showValue) {
+    return (
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90 shrink-0">
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke="rgba(255,255,255,0.12)"
+          strokeWidth={stroke}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke={color}
+          strokeWidth={stroke}
+          strokeDasharray={circ}
+          strokeDashoffset={dashOffset}
+          strokeLinecap="round"
+        />
+      </svg>
+    )
+  }
+
+  const fontSize = Math.max(9.5, Math.round(size * (clamped >= 100 ? 0.235 : 0.275)))
+  const valueTone =
+    clamped <= 0 ? "text-rose-300" : clamped < 20 ? "text-rose-200" : clamped < 50 ? "text-amber-200" : "text-white"
+
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90 shrink-0">
-      <circle
-        cx={size / 2}
-        cy={size / 2}
-        r={radius}
-        fill="none"
-        stroke="rgba(255,255,255,0.12)"
-        strokeWidth={stroke}
-      />
-      <circle
-        cx={size / 2}
-        cy={size / 2}
-        r={radius}
-        fill="none"
-        stroke={color}
-        strokeWidth={stroke}
-        strokeDasharray={circ}
-        strokeDashoffset={dashOffset}
-        strokeLinecap="round"
-      />
-    </svg>
+    <div
+      title={title ?? `Общая квота аккаунта: ${clamped}%`}
+      style={{ width: size, height: size }}
+      className="relative inline-flex items-center justify-center shrink-0 select-none"
+    >
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90 block">
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="rgba(255,255,255,0.025)"
+          stroke="rgba(255,255,255,0.10)"
+          strokeWidth={stroke}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke={color}
+          strokeWidth={stroke}
+          strokeDasharray={circ}
+          strokeDashoffset={dashOffset}
+          strokeLinecap="round"
+        />
+      </svg>
+      <span
+        style={{ fontSize }}
+        className={`absolute inset-0 flex items-center justify-center font-mono font-bold tabular-nums leading-none tracking-tight ${valueTone}`}
+      >
+        {clamped}%
+      </span>
+    </div>
   )
 }
 
