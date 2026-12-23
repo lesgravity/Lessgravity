@@ -55,6 +55,7 @@ import type {
 } from "../types"
 import { openExternalUrl } from "../utils/format"
 import { BootSplash } from "./BootSplash"
+import { IsolatedBoundary } from "./ErrorBoundary"
 
 interface PluginsViewProps {
   client: EngineApiClient
@@ -1343,21 +1344,41 @@ export function PluginsView({
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                    {filteredVanillaPlugins.map((p) => {
-                      const rtKey: PluginRuntimeTarget = p.runtime || "sandbox"
-                      const rt = RUNTIME_BADGE[rtKey] || RUNTIME_BADGE.sandbox
-                      const effectiveActive = p.enabled && p.userEnabledOverride !== false
-                      const isPersonal = p.scope === "user" || !p.isShared
-                      const iconUrl = p.iconUrl || p.manifest?.icon || null
-                      const hasUpdate = Boolean(p.updateMeta?.updateAvailable && p.canEdit !== false)
-                      const isBusy = busyPluginId === p.id
-                      const caps = p.capabilities || []
-                      const extraTags = extractVanillaPluginTags(p)
-                      const isGitHub = p.source === "github" || Boolean(p.sourceUrl?.includes("github.com"))
+                    {filteredVanillaPlugins.map((p) => (
+                      <IsolatedBoundary
+                        key={p.id}
+                        sectionName={`Плагин «${String(p.name || p.id)}»`}
+                        compact
+                        extraAction={
+                          p.source !== "builtin" && p.canDelete !== false
+                            ? {
+                                label: "Удалить плагин",
+                                danger: true,
+                                onClick: () => {
+                                  void handleDeleteVanillaPlugin(p)
+                                },
+                              }
+                            : undefined
+                        }
+                        render={() => {
+                          const rtKey: PluginRuntimeTarget = p.runtime || "sandbox"
+                          const rt = RUNTIME_BADGE[rtKey] || RUNTIME_BADGE.sandbox
+                          const effectiveActive = p.enabled && p.userEnabledOverride !== false
+                          const isPersonal = p.scope === "user" || !p.isShared
+                          const iconUrl = p.iconUrl || p.manifest?.icon || null
+                          const hasUpdate = Boolean(p.updateMeta?.updateAvailable && p.canEdit !== false)
+                          const isBusy = busyPluginId === p.id
+                          const caps = Array.isArray(p.capabilities) ? p.capabilities : []
+                          const extraTags = extractVanillaPluginTags(p)
+                          const isGitHub = p.source === "github" || Boolean(p.sourceUrl?.includes("github.com"))
+                          const skillsCount = Array.isArray(p.skills) ? p.skills.length : 0
+                          const rulesCount = Array.isArray(p.rules) ? p.rules.length : 0
+                          const mcpCount = Array.isArray(p.mcpServers) ? p.mcpServers.length : 0
+                          const agentsCount = Array.isArray(p.agents) ? p.agents.length : 0
+                          const schemaCount = Array.isArray(p.settingsSchema) ? p.settingsSchema.length : 0
 
-                      return (
+                          return (
                         <div
-                          key={p.id}
                           className={`rounded-xl border p-3.5 transition flex flex-col justify-between gap-2.5 ${
                             effectiveActive
                               ? "border-white/[0.1] bg-[#141726]/90"
@@ -1365,12 +1386,12 @@ export function PluginsView({
                           }`}
                         >
                           <div className="flex items-start gap-3 min-w-0">
-                            <RepoIcon iconUrl={iconUrl} name={p.name} size="md" />
+                            <RepoIcon iconUrl={iconUrl} name={String(p.name || p.id)} size="md" />
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="text-sm font-semibold text-white truncate">{p.name}</span>
+                                <span className="text-sm font-semibold text-white truncate">{String(p.name || p.id)}</span>
                                 <span className="px-1.5 py-0.5 rounded bg-white/[0.07] font-mono text-[10px] text-zinc-300">
-                                  v{p.version}
+                                  v{String(p.version || "1.0")}
                                 </span>
                                 <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${rt.cls}`}>
                                   {rt.label}
@@ -1397,7 +1418,7 @@ export function PluginsView({
                                   </span>
                                 )}
                               </div>
-                              {p.description?.trim() && (
+                              {typeof p.description === "string" && p.description.trim() && (
                                 <p className="text-xs text-zinc-400 mt-1 line-clamp-2 leading-relaxed">
                                   {p.description.trim()}
                                 </p>
@@ -1405,24 +1426,24 @@ export function PluginsView({
 
                               {/* Capability & Tag Pills */}
                               <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px]">
-                                {p.skills.length > 0 && (
+                                {skillsCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.07] text-zinc-300">
-                                    Скиллов: {p.skills.length}
+                                    Скиллов: {skillsCount}
                                   </span>
                                 )}
-                                {p.rules.length > 0 && (
+                                {rulesCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.07] text-zinc-300">
-                                    Правил: {p.rules.length}
+                                    Правил: {rulesCount}
                                   </span>
                                 )}
-                                {p.mcpServers.length > 0 && (
+                                {mcpCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-500/25 text-cyan-300">
-                                    MCP: {p.mcpServers.length}
+                                    MCP: {mcpCount}
                                   </span>
                                 )}
-                                {p.agents.length > 0 && (
+                                {agentsCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/25 text-indigo-300">
-                                    Агентов: {p.agents.length}
+                                    Агентов: {agentsCount}
                                   </span>
                                 )}
                                 {caps.includes("service") && (
@@ -1445,9 +1466,9 @@ export function PluginsView({
                                     Desktop
                                   </span>
                                 )}
-                                {p.settingsSchema.length > 0 && (
+                                {schemaCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-violet-500/10 border border-violet-500/25 text-violet-300">
-                                    Настроек: {p.settingsSchema.length}
+                                    Настроек: {schemaCount}
                                   </span>
                                 )}
                                 {extraTags.map((tag) => (
@@ -1563,8 +1584,10 @@ export function PluginsView({
                             )
                           })()}
                         </div>
-                      )
-                    })}
+                          )
+                        }}
+                      />
+                    ))}
                   </div>
                 )}
               </div>
@@ -1911,15 +1934,30 @@ export function PluginsView({
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                            {sortedPlugins.map((hp) => {
-                              const hpBusy = busyHarnessPluginId === hp.id
-                              const comps = hp.components
-                              const tags = (hp.tags || []).slice(0, 6)
-                              const isDefault = isDefaultLessgravityPlugin(hp)
+                            {sortedPlugins.map((hp) => (
+                              <IsolatedBoundary
+                                key={hp.id}
+                                sectionName={`Плагин «${String(hp.name || hp.id)}»`}
+                                compact
+                                extraAction={
+                                  isAdmin
+                                    ? {
+                                        label: "Удалить плагин",
+                                        danger: true,
+                                        onClick: () => {
+                                          void handleDeleteHarnessPlugin(extId, hp)
+                                        },
+                                      }
+                                    : undefined
+                                }
+                                render={() => {
+                                  const hpBusy = busyHarnessPluginId === hp.id
+                                  const comps = hp.components
+                                  const tags = (Array.isArray(hp.tags) ? hp.tags : []).slice(0, 6)
+                                  const isDefault = isDefaultLessgravityPlugin(hp)
 
-                              return (
+                                  return (
                                 <div
-                                  key={hp.id}
                                   className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition ${
                                     hp.enabled
                                       ? isDefault
@@ -2081,8 +2119,10 @@ export function PluginsView({
                                     )}
                                   </div>
                                 </div>
-                              )
-                            })}
+                                  )
+                                }}
+                              />
+                            ))}
                           </div>
                         )}
                       </div>

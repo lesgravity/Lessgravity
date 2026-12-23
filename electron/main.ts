@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, shell, Tray } from "electron"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import { basename, join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
@@ -47,6 +47,65 @@ let pcBridge: PcBridgeClient
 let desktopUpdater: DesktopUpdater
 let desktopPluginRuntime: DesktopPluginRuntime
 let profilesPath: string
+
+// Track the packaged `app.asar` inode/mtime/size at boot. If the bundle is ever replaced
+// externally on disk while Electron is running, calling webContents.reload() would read
+// stale ASAR offsets and render raw binary garbage — so we automatically perform a clean
+// process relaunch instead!
+const initialAsarFingerprint: { path: string; ino: number; size: number; mtimeMs: number } | null = (() => {
+  if (!app.isPackaged) return null
+  try {
+    const asarPath = join(process.resourcesPath, "app.asar")
+    if (!existsSync(asarPath)) return null
+    const st = statSync(asarPath)
+    return { path: asarPath, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs }
+  } catch {
+    return null
+  }
+})()
+
+function hasRunningAsarChangedOnDisk(): boolean {
+  if (!initialAsarFingerprint) return false
+  try {
+    const st = statSync(initialAsarFingerprint.path)
+    return (
+      st.ino !== initialAsarFingerprint.ino ||
+      st.size !== initialAsarFingerprint.size ||
+      st.mtimeMs !== initialAsarFingerprint.mtimeMs
+    )
+  } catch {
+    // Missing or moved app.asar -> definitely changed
+    return true
+  }
+}
+
+async function performSafeReloadOrRelaunch(opts?: { forceRelaunch?: boolean; ignoreCache?: boolean }): Promise<boolean> {
+  const mustRelaunch =
+    Boolean(opts?.forceRelaunch) ||
+    hasRunningAsarChangedOnDisk() ||
+    Boolean(desktopUpdater?.hasStagedUpdate())
+
+  if (mustRelaunch && desktopUpdater) {
+    isQuitting = true
+    const relaunched = await desktopUpdater.relaunchApp(() => {
+      tray?.destroy()
+      tray = null
+      pcBridge?.shutdown()
+    })
+    if (!relaunched) {
+      isQuitting = false
+      return false
+    }
+    return true
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (opts?.ignoreCache) mainWindow.webContents.reloadIgnoringCache()
+    else mainWindow.webContents.reload()
+    return true
+  }
+  return false
+}
 
 function showMainWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -177,8 +236,20 @@ function setupApplicationMenu(): void {
     {
       label: "View",
       submenu: [
-        { role: "reload" },
-        { role: "forceReload" },
+        {
+          label: "Reload",
+          accelerator: "CmdOrCtrl+R",
+          click: () => {
+            void performSafeReloadOrRelaunch({ ignoreCache: false })
+          },
+        },
+        {
+          label: "Force Reload",
+          accelerator: "Shift+CmdOrCtrl+R",
+          click: () => {
+            void performSafeReloadOrRelaunch({ ignoreCache: true })
+          },
+        },
         { role: "toggleDevTools" },
         { type: "separator" },
         { role: "resetZoom" },
@@ -485,14 +556,22 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   )
   ipcMain.handle("updater:get-progress", () => desktopUpdater.getProgress())
   ipcMain.handle("updater:cancel", () => desktopUpdater.cancelActiveDownload())
-  ipcMain.handle("updater:relaunch", () => {
+  ipcMain.handle("updater:relaunch", async () => {
     isQuitting = true
-    tray?.destroy()
-    tray = null
-    pcBridge?.shutdown()
-    desktopUpdater.relaunchApp()
+    const relaunched = await desktopUpdater.relaunchApp(() => {
+      tray?.destroy()
+      tray = null
+      pcBridge?.shutdown()
+    })
+    if (!relaunched) {
+      isQuitting = false
+      return false
+    }
     return true
   })
+  ipcMain.handle("desktop:safe-reload", (_e, opts?: { forceRelaunch?: boolean; ignoreCache?: boolean }) =>
+    performSafeReloadOrRelaunch(opts)
+  )
 
   ipcMain.handle("pc-bridge:state", () => pcBridge.getState())
   ipcMain.handle(
@@ -678,6 +757,7 @@ app.on("before-quit", () => {
   tray = null
   void cancelActiveOAuthHelper()
   pcBridge?.shutdown()
+  desktopUpdater?.applyStagedUpdateSilentlyOnQuit()
 })
 
 app.on("window-all-closed", () => {

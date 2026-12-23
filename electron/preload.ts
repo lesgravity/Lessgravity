@@ -61,6 +61,8 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   updaterGetProgress: () => ipcRenderer.invoke("updater:get-progress"),
   updaterCancel: () => ipcRenderer.invoke("updater:cancel"),
   updaterRelaunch: () => ipcRenderer.invoke("updater:relaunch"),
+  safeReload: (opts?: { forceRelaunch?: boolean; ignoreCache?: boolean }) =>
+    ipcRenderer.invoke("desktop:safe-reload", opts),
   onUpdaterProgress: (cb: (progress: unknown) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, progress: unknown) => cb(progress)
     ipcRenderer.on("updater:progress", listener)

@@ -67,6 +67,7 @@ import type {
 import { CLIENT_VERSION, formatTwoDigitVersion } from "../version"
 import { SessionImportPanel } from "./workspace/SessionImportModal"
 import { BootSplash } from "./BootSplash"
+import { IsolatedBoundary } from "./ErrorBoundary"
 
 const RUNTIME_BADGE_META: Record<PluginRuntimeTarget, { label: string; cls: string }> = {
   sandbox: { label: "Песочница 24/7", cls: "bg-zinc-500/15 text-zinc-300 border-zinc-500/25" },
@@ -500,17 +501,23 @@ export function SettingsModal({
   }, [search, visibleCoreSections, lang])
 
   const filteredPlugins = useMemo(() => {
-    const editablePlugins = plugins.filter(
-      (p) => isAdmin || p.ownerUserId === auth.user.id || p.canEdit === true
+    const editablePlugins = (Array.isArray(plugins) ? plugins : []).filter(
+      (p) => p && (isAdmin || p.ownerUserId === auth.user.id || p.canEdit === true)
     )
     const q = search.trim().toLowerCase()
     if (!q) return editablePlugins
-    return editablePlugins.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.slug.toLowerCase().includes(q) ||
-        p.settingsSchema.some((f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q))
-    )
+    return editablePlugins.filter((p) => {
+      const schema = Array.isArray(p.settingsSchema) ? p.settingsSchema : []
+      return (
+        String(p.name || "").toLowerCase().includes(q) ||
+        String(p.slug || "").toLowerCase().includes(q) ||
+        schema.some(
+          (f) =>
+            String(f?.label || "").toLowerCase().includes(q) ||
+            String(f?.key || "").toLowerCase().includes(q)
+        )
+      )
+    })
   }, [plugins, search, isAdmin, auth.user.id])
 
   function updateUiPref<K extends keyof UiPreferences>(key: K, value: UiPreferences[K]) {
@@ -897,15 +904,24 @@ export function SettingsModal({
         }
         return
       }
-      const res = await client.post<{ ok: boolean; result?: { message?: string } }>(
+      const res = await client.post<{ ok: boolean; result?: Record<string, unknown> }>(
         `/api/plugins/${plugin.id}/action`,
         { actionId }
       )
-      const msg =
-        res.result && typeof res.result === "object" && typeof res.result.message === "string"
-          ? res.result.message
-          : "Действие выполнено"
-      toast.success(msg)
+      const rObj = res.result && typeof res.result === "object" ? res.result : null
+      let msg = "Действие выполнено"
+      if (rObj && typeof rObj.message === "string" && rObj.message.trim()) {
+        msg = rObj.message.trim()
+      } else if (rObj && typeof rObj.error === "string" && rObj.error.trim()) {
+        msg = rObj.error.trim()
+      } else if (rObj && typeof rObj.botState === "string") {
+        msg = `Статус бота: ${rObj.botState}${typeof rObj.linkedChats === "number" ? ` · чатов: ${rObj.linkedChats}` : ""}`
+      }
+      if (rObj && rObj.ok === false) {
+        toast.warning(msg)
+      } else {
+        toast.success(msg)
+      }
       await handleRefreshPluginLogs(plugin.id)
     } catch (err) {
       toast.error(err, "Ошибка выполнения действия плагина")
@@ -954,149 +970,174 @@ export function SettingsModal({
     }
   }, [open, section, isElectron])
 
-  function renderPluginField(pluginId: string, field: PluginSettingField) {
-    const values = pluginDrafts[pluginId] || {}
-    const val = values[field.key] ?? field.default ?? ""
-    const updateVal = (next: unknown) => {
-      setPluginDrafts((prev) => ({
-        ...prev,
-        [pluginId]: { ...(prev[pluginId] || {}), [field.key]: next },
-      }))
-    }
+  function renderPluginField(pluginId: string, field: PluginSettingField, idx = 0) {
+    try {
+      if (!field || typeof field !== "object" || !field.key) {
+        return null
+      }
+      const fieldKey = String(field.key)
+      const fieldLabel = String(field.label || fieldKey)
+      const fieldDesc = typeof field.description === "string" ? field.description : ""
+      const fieldPlaceholder = typeof field.placeholder === "string" ? field.placeholder : undefined
+      const values = pluginDrafts[pluginId] || {}
+      const val = values[fieldKey] ?? field.default ?? ""
+      const updateVal = (next: unknown) => {
+        setPluginDrafts((prev) => ({
+          ...prev,
+          [pluginId]: { ...(prev[pluginId] || {}), [fieldKey]: next },
+        }))
+      }
 
-    if (field.type === "boolean") {
-      const checked = Boolean(val)
-      return (
-        <div
-          key={field.key}
-          className="flex items-center justify-between gap-4 py-2.5 border-b border-white/[0.05] last:border-b-0"
-        >
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-zinc-100">{field.label}</div>
-            {field.description && <div className="text-[11px] text-zinc-500 mt-0.5">{field.description}</div>}
-          </div>
-          <button
-            type="button"
-            onClick={() => updateVal(!checked)}
-            className={`w-10 h-5.5 rounded-full p-0.5 transition cursor-pointer shrink-0 ${
-              checked ? "bg-violet-600" : "bg-zinc-700"
-            }`}
+      if (field.type === "boolean") {
+        const checked = Boolean(val)
+        return (
+          <div
+            key={`${fieldKey}:${idx}`}
+            className="flex items-center justify-between gap-4 py-2.5 border-b border-white/[0.05] last:border-b-0"
           >
-            <div
-              className={`w-4.5 h-4.5 rounded-full bg-white transition-transform ${
-                checked ? "translate-x-4.5" : "translate-x-0"
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-100">{fieldLabel}</div>
+              {fieldDesc && <div className="text-[11px] text-zinc-500 mt-0.5">{fieldDesc}</div>}
+            </div>
+            <button
+              type="button"
+              onClick={() => updateVal(!checked)}
+              className={`w-10 h-5.5 rounded-full p-0.5 transition cursor-pointer shrink-0 ${
+                checked ? "bg-violet-600" : "bg-zinc-700"
               }`}
+            >
+              <div
+                className={`w-4.5 h-4.5 rounded-full bg-white transition-transform ${
+                  checked ? "translate-x-4.5" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
+        )
+      }
+
+      if (field.type === "select") {
+        const opts = Array.isArray(field.options) ? field.options : []
+        return (
+          <div key={`${fieldKey}:${idx}`} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+            <label className="text-xs font-medium text-zinc-200">{fieldLabel}</label>
+            {fieldDesc && <div className="text-[11px] text-zinc-500">{fieldDesc}</div>}
+            <select
+              value={String(val ?? "")}
+              onChange={(e) => updateVal(e.target.value)}
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/50"
+            >
+              {opts.map((o, oi) => {
+                if (!o || typeof o !== "object") return null
+                const ov = String((o as { value?: unknown }).value ?? "")
+                const ol = String((o as { label?: unknown }).label ?? ov)
+                return (
+                  <option key={`${ov}:${oi}`} value={ov}>
+                    {ol}
+                  </option>
+                )
+              })}
+            </select>
+          </div>
+        )
+      }
+
+      if (field.type === "textarea") {
+        return (
+          <div key={`${fieldKey}:${idx}`} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+            <label className="text-xs font-medium text-zinc-200">{fieldLabel}</label>
+            {fieldDesc && <div className="text-[11px] text-zinc-500">{fieldDesc}</div>}
+            <textarea
+              rows={3}
+              value={String(val ?? "")}
+              placeholder={fieldPlaceholder}
+              onChange={(e) => updateVal(e.target.value)}
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
             />
-          </button>
-        </div>
-      )
-    }
+          </div>
+        )
+      }
 
-    if (field.type === "select") {
-      return (
-        <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
-          <label className="text-xs font-medium text-zinc-200">{field.label}</label>
-          {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
-          <select
-            value={String(val)}
-            onChange={(e) => updateVal(e.target.value)}
-            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/50"
-          >
-            {(field.options || []).map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </div>
-      )
-    }
+      if (field.type === "string_array") {
+        const arrText = Array.isArray(val) ? val.map((item) => String(item ?? "")).join("\n") : String(val ?? "")
+        return (
+          <div key={`${fieldKey}:${idx}`} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+            <label className="text-xs font-medium text-zinc-200">{fieldLabel}</label>
+            {fieldDesc && <div className="text-[11px] text-zinc-500">{fieldDesc}</div>}
+            <textarea
+              rows={3}
+              value={arrText}
+              placeholder={fieldPlaceholder || "Одно значение на строку"}
+              onChange={(e) =>
+                updateVal(
+                  e.target.value
+                    .split(/\r?\n/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                )
+              }
+              className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
+            />
+          </div>
+        )
+      }
 
-    if (field.type === "textarea") {
+      if (field.type === "secret") {
+        const secretKey = `${pluginId}:${fieldKey}`
+        const shown = Boolean(revealedSecrets[secretKey])
+        return (
+          <div key={`${fieldKey}:${idx}`} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+            <label className="text-xs font-medium text-zinc-200">{fieldLabel}</label>
+            {fieldDesc && <div className="text-[11px] text-zinc-500">{fieldDesc}</div>}
+            <div className="relative">
+              <input
+                type={shown ? "text" : "password"}
+                value={String(val ?? "")}
+                placeholder={fieldPlaceholder || "••••••••"}
+                onChange={(e) => updateVal(e.target.value)}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] pl-3 pr-9 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
+              />
+              <button
+                type="button"
+                onClick={() => setRevealedSecrets((prev) => ({ ...prev, [secretKey]: !shown }))}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+              >
+                {shown ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+        )
+      }
+
       return (
-        <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
-          <label className="text-xs font-medium text-zinc-200">{field.label}</label>
-          {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
-          <textarea
-            rows={3}
-            value={String(val)}
-            placeholder={field.placeholder}
-            onChange={(e) => updateVal(e.target.value)}
+        <div key={`${fieldKey}:${idx}`} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
+          <label className="text-xs font-medium text-zinc-200">{fieldLabel}</label>
+          {fieldDesc && <div className="text-[11px] text-zinc-500">{fieldDesc}</div>}
+          <input
+            type={field.type === "number" ? "number" : "text"}
+            min={field.min}
+            max={field.max}
+            step={field.step}
+            value={String(val ?? "")}
+            placeholder={fieldPlaceholder}
+            onChange={(e) =>
+              updateVal(field.type === "number" ? Number(e.target.value) : e.target.value)
+            }
             className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
           />
         </div>
       )
-    }
-
-    if (field.type === "string_array") {
-      const arrText = Array.isArray(val) ? val.join("\n") : String(val || "")
+    } catch (err) {
       return (
-        <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
-          <label className="text-xs font-medium text-zinc-200">{field.label}</label>
-          {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
-          <textarea
-            rows={3}
-            value={arrText}
-            placeholder={field.placeholder || "Одно значение на строку"}
-            onChange={(e) =>
-              updateVal(
-                e.target.value
-                  .split(/\r?\n/)
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              )
-            }
-            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
-          />
+        <div
+          key={`err-field:${idx}`}
+          className="my-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 font-mono"
+        >
+          Повреждённое поле схемы ({String((field as { key?: unknown })?.key || `#${idx}`)}):{" "}
+          {err instanceof Error ? err.message : String(err)}
         </div>
       )
     }
-
-    if (field.type === "secret") {
-      const secretKey = `${pluginId}:${field.key}`
-      const shown = Boolean(revealedSecrets[secretKey])
-      return (
-        <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
-          <label className="text-xs font-medium text-zinc-200">{field.label}</label>
-          {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
-          <div className="relative">
-            <input
-              type={shown ? "text" : "password"}
-              value={String(val)}
-              placeholder={field.placeholder || "••••••••"}
-              onChange={(e) => updateVal(e.target.value)}
-              className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] pl-3 pr-9 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
-            />
-            <button
-              type="button"
-              onClick={() => setRevealedSecrets((prev) => ({ ...prev, [secretKey]: !shown }))}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
-            >
-              {shown ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            </button>
-          </div>
-        </div>
-      )
-    }
-
-    return (
-      <div key={field.key} className="space-y-1 py-2 border-b border-white/[0.05] last:border-b-0">
-        <label className="text-xs font-medium text-zinc-200">{field.label}</label>
-        {field.description && <div className="text-[11px] text-zinc-500">{field.description}</div>}
-        <input
-          type={field.type === "number" ? "number" : "text"}
-          min={field.min}
-          max={field.max}
-          step={field.step}
-          value={String(val)}
-          placeholder={field.placeholder}
-          onChange={(e) =>
-            updateVal(field.type === "number" ? Number(e.target.value) : e.target.value)
-          }
-          className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/50"
-        />
-      </div>
-    )
   }
 
   if (!open) return null
@@ -1281,7 +1322,7 @@ export function SettingsModal({
                         >
                           {p.scope === "user" || !p.isShared ? "Личный" : "Общий"}
                         </span>
-                        {p.settingsSchema.length > 0 && (
+                        {Array.isArray(p.settingsSchema) && p.settingsSchema.length > 0 && (
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9px] font-mono text-zinc-400">
                             {p.settingsSchema.length}
                           </span>
@@ -2234,29 +2275,64 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {/* 4. DYNAMIC PER-PLUGIN SETTINGS & RUNTIME PANEL */}
-                {activePlugin && (() => {
-                  const runtimeKey: PluginRuntimeTarget = activePlugin.runtime || "sandbox"
-                  const rtBadge = RUNTIME_BADGE_META[runtimeKey]
-                  const isPersonal = activePlugin.scope === "user" || !activePlugin.isShared
-                  const canEditPlugin = activePlugin.canEdit !== false
-                  const effectiveActive = activePlugin.enabled && activePlugin.userEnabledOverride !== false
-                  const editableFields = canEditPlugin
-                    ? activePlugin.settingsSchema
-                    : activePlugin.settingsSchema.filter((f) => f.scope === "user")
-                  const hasServerWorker =
-                    (runtimeKey === "server" || runtimeKey === "cross-platform") &&
-                    Boolean(activePlugin.manifest?.engine?.entry)
-                  const rtStatus = activePlugin.runtimeStatus
-                  const logs = pluginLogsMap[activePlugin.id] || rtStatus?.logsTail || []
-                  const desktopAssets = activePlugin.manifest?.desktop?.assets || []
-                  const desktopAssetStatus = desktopAssetsMap[activePlugin.id]
-                  const uiActions = (activePlugin.manifest?.ui?.actions || []).filter(
-                    (a) => a.target !== "desktop" || isElectron
-                  )
-                  const pluginIconUrl = activePlugin.iconUrl || activePlugin.manifest?.icon || null
+                {/* 4. DYNAMIC PER-PLUGIN SETTINGS & RUNTIME PANEL (strictly isolated per plugin!) */}
+                {activePlugin && (
+                  <IsolatedBoundary
+                    key={activePlugin.id}
+                    sectionName={`Плагин «${String(activePlugin.name || activePlugin.id)}»`}
+                    description="Этот плагин вызвал ошибку при отображении настроек. Остальной интерфейс и другие плагины продолжают работать."
+                    compact
+                    extraAction={
+                      activePlugin.enabled
+                        ? {
+                            label: "Отключить плагин",
+                            danger: true,
+                            onClick: () => {
+                              void togglePluginFromSettings(activePlugin)
+                            },
+                          }
+                        : undefined
+                    }
+                    render={() => {
+                      const runtimeKey: PluginRuntimeTarget = activePlugin.runtime || "sandbox"
+                      const rtBadge = RUNTIME_BADGE_META[runtimeKey] || RUNTIME_BADGE_META.sandbox
+                      const isPersonal = activePlugin.scope === "user" || !activePlugin.isShared
+                      const canEditPlugin = activePlugin.canEdit !== false
+                      const effectiveActive = activePlugin.enabled && activePlugin.userEnabledOverride !== false
+                      const rawSchema = Array.isArray(activePlugin.settingsSchema) ? activePlugin.settingsSchema : []
+                      const editableFields = canEditPlugin
+                        ? rawSchema
+                        : rawSchema.filter((f) => f && f.scope === "user")
+                      const hasServerWorker =
+                        (runtimeKey === "server" || runtimeKey === "cross-platform") &&
+                        Boolean(activePlugin.manifest?.engine?.entry)
+                      const rtStatus = activePlugin.runtimeStatus
+                      const rawLogs = pluginLogsMap[activePlugin.id] || rtStatus?.logsTail
+                      const logs = Array.isArray(rawLogs) ? rawLogs : []
+                      const desktopAssets = Array.isArray(activePlugin.manifest?.desktop?.assets)
+                        ? activePlugin.manifest.desktop.assets
+                        : []
+                      const desktopAssetStatus = desktopAssetsMap[activePlugin.id]
+                      const rawUiActions = Array.isArray(activePlugin.manifest?.ui?.actions)
+                        ? activePlugin.manifest.ui.actions
+                        : []
+                      const uiActions = rawUiActions.filter(
+                        (a) => a && typeof a === "object" && (a.target !== "desktop" || isElectron)
+                      )
+                      const pluginIconUrl = activePlugin.iconUrl || activePlugin.manifest?.icon || null
+                      const pluginSkills = Array.isArray(activePlugin.skills) ? activePlugin.skills : []
+                      const pluginRules = Array.isArray(activePlugin.rules) ? activePlugin.rules : []
+                      const pluginPermissions = Array.isArray(activePlugin.permissions) ? activePlugin.permissions : []
+                      const engineRoutes = Array.isArray(activePlugin.manifest?.engine?.routes)
+                        ? activePlugin.manifest.engine.routes
+                        : []
+                      const middlewareProviders = Array.isArray(
+                        activePlugin.manifest?.engine?.providerMiddleware?.providers
+                      )
+                        ? activePlugin.manifest.engine.providerMiddleware.providers
+                        : []
 
-                  return (
+                      return (
                   <div key={activePlugin.id} className="space-y-4">
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 flex flex-wrap items-center justify-between gap-3">
                       <div className="min-w-0">
@@ -2669,7 +2745,7 @@ export function SettingsModal({
                               <div className="text-[10px] font-semibold uppercase tracking-wider text-violet-300/80">
                                 {groupName}
                               </div>
-                              <div>{fields.map((f) => renderPluginField(activePlugin.id, f))}</div>
+                              <div>{fields.map((f, fi) => renderPluginField(activePlugin.id, f, fi))}</div>
                             </div>
                           ))
                         })()}
@@ -2683,38 +2759,38 @@ export function SettingsModal({
                     )}
 
                     {/* Permissions & Provider / Route Capabilities */}
-                    {((activePlugin.permissions && activePlugin.permissions.length > 0) ||
-                      activePlugin.manifest?.engine?.providerMiddleware ||
-                      (activePlugin.manifest?.engine?.routes && activePlugin.manifest.engine.routes.length > 0)) && (
+                    {(pluginPermissions.length > 0 ||
+                      middlewareProviders.length > 0 ||
+                      engineRoutes.length > 0) && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2.5">
                         <div className="text-xs font-semibold text-white">Интеграция и права доступа</div>
-                        {activePlugin.manifest?.engine?.providerMiddleware && (
+                        {middlewareProviders.length > 0 && (
                           <div className="text-[11px] text-zinc-300">
                             <span className="text-zinc-500">Провайдеры: </span>
                             <span className="font-mono text-amber-300">
-                              {activePlugin.manifest.engine.providerMiddleware.providers.join(", ")}
+                              {middlewareProviders.join(", ")}
                             </span>
                           </div>
                         )}
-                        {activePlugin.manifest?.engine?.routes && activePlugin.manifest.engine.routes.length > 0 && (
+                        {engineRoutes.length > 0 && (
                           <div className="text-[11px] text-zinc-300 space-y-0.5">
                             <div className="text-zinc-500">API-эндпоинты:</div>
-                            {activePlugin.manifest.engine.routes.map((r, idx) => (
+                            {engineRoutes.map((r, idx) => (
                               <div key={idx} className="font-mono text-[10.5px] text-cyan-300">
-                                {r.method} /api/plugins/ext/{activePlugin.id}
-                                {r.path} <span className="text-zinc-500">({r.auth || "user"})</span>
+                                {String(r?.method || "GET")} /api/plugins/ext/{activePlugin.id}
+                                {String(r?.path || "")} <span className="text-zinc-500">({String(r?.auth || "user")})</span>
                               </div>
                             ))}
                           </div>
                         )}
-                        {activePlugin.permissions && activePlugin.permissions.length > 0 && (
+                        {pluginPermissions.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-1">
-                            {activePlugin.permissions.map((perm) => (
+                            {pluginPermissions.map((perm) => (
                               <span
-                                key={perm}
+                                key={String(perm)}
                                 className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] font-mono text-[10px] text-zinc-300"
                               >
-                                {perm}
+                                {String(perm)}
                               </span>
                             ))}
                           </div>
@@ -2723,65 +2799,65 @@ export function SettingsModal({
                     )}
 
                     {/* Plugin Skills & Rules Overview */}
-                    {(activePlugin.skills.length > 0 || activePlugin.rules.length > 0) && (
+                    {(pluginSkills.length > 0 || pluginRules.length > 0) && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                         <div className="text-xs font-semibold text-white">
-                          Компоненты плагина ({activePlugin.skills.length} скиллов · {activePlugin.rules.length} правил)
+                          Компоненты плагина ({pluginSkills.length} скиллов · {pluginRules.length} правил)
                         </div>
 
-                        {activePlugin.skills.length > 0 && (
+                        {pluginSkills.length > 0 && (
                           <div className="space-y-1.5">
                             <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                              Скиллы ({activePlugin.skills.length})
+                              Скиллы ({pluginSkills.length})
                             </div>
-                            {activePlugin.skills.map((s, idx) => (
+                            {pluginSkills.map((s, idx) => (
                               <div
-                                key={`${activePlugin.id}:skill:${s.id}:${idx}`}
+                                key={`${activePlugin.id}:skill:${s?.id || idx}:${idx}`}
                                 className="px-3 py-2 rounded-xl bg-[#090a10] border border-white/[0.05] flex items-center justify-between gap-2 text-xs"
                               >
                                 <div className="min-w-0">
-                                  <span className="font-medium text-zinc-100">{s.name}</span>
-                                  {s.command && (
-                                    <span className="ml-2 font-mono text-[10px] text-cyan-300">{s.command}</span>
+                                  <span className="font-medium text-zinc-100">{String(s?.name || "")}</span>
+                                  {s?.command && (
+                                    <span className="ml-2 font-mono text-[10px] text-cyan-300">{String(s.command)}</span>
                                   )}
-                                  <div className="text-[11px] text-zinc-500 truncate">{s.description}</div>
+                                  <div className="text-[11px] text-zinc-500 truncate">{String(s?.description || "")}</div>
                                 </div>
                                 <span
                                   className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
-                                    s.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-800 text-zinc-500"
+                                    s?.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-800 text-zinc-500"
                                   }`}
                                 >
-                                  {s.enabled ? "Активен" : "Выкл"}
+                                  {s?.enabled ? "Активен" : "Выкл"}
                                 </span>
                               </div>
                             ))}
                           </div>
                         )}
 
-                        {activePlugin.rules.length > 0 && (
+                        {pluginRules.length > 0 && (
                           <div className="space-y-1.5">
                             <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                              Правила ({activePlugin.rules.length})
+                              Правила ({pluginRules.length})
                             </div>
-                            {activePlugin.rules.map((r, idx) => (
+                            {pluginRules.map((r, idx) => (
                               <div
-                                key={`${activePlugin.id}:rule:${r.id}:${idx}`}
+                                key={`${activePlugin.id}:rule:${r?.id || idx}:${idx}`}
                                 className="px-3 py-2 rounded-xl bg-[#090a10] border border-white/[0.05] space-y-1 text-xs"
                               >
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="font-medium text-zinc-100 truncate">{r.title}</span>
+                                  <span className="font-medium text-zinc-100 truncate">{String(r?.title || "")}</span>
                                   <span
                                     className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
-                                      r.alwaysApply !== false
+                                      r?.alwaysApply !== false
                                         ? "bg-violet-500/15 text-violet-300"
                                         : "bg-zinc-800 text-zinc-400"
                                     }`}
                                   >
-                                    {r.alwaysApply !== false ? "Всегда активно" : "По условию"}
+                                    {r?.alwaysApply !== false ? "Всегда активно" : "По условию"}
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-zinc-400 line-clamp-3 whitespace-pre-wrap">
-                                  {r.content}
+                                  {String(r?.content || "")}
                                 </div>
                               </div>
                             ))}
@@ -2790,8 +2866,10 @@ export function SettingsModal({
                       </div>
                     )}
                   </div>
-                  )
-                })()}
+                      )
+                    }}
+                  />
+                )}
               </>
             )}
           </div>

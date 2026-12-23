@@ -136,6 +136,7 @@ export interface DesktopBridgeApi {
   updaterGetProgress?: () => Promise<ClientUpdateProgress>
   updaterCancel?: () => Promise<boolean>
   updaterRelaunch?: () => Promise<boolean>
+  safeReload?: (opts?: { forceRelaunch?: boolean; ignoreCache?: boolean }) => Promise<boolean>
   onUpdaterProgress?: (cb: (progress: ClientUpdateProgress) => void) => () => void
   pcBridgeGetState: () => Promise<PcBridgeState>
   pcBridgeConfigure: (cfg: {

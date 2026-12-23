@@ -2467,7 +2467,9 @@ export function App() {
       />
       <ErrorBoundary
         sectionName="Настройки"
+        overlay
         onReset={() => setSettingsState((prev) => ({ ...prev, open: false }))}
+        onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
       >
         {settingsState.open && (
           <Suspense

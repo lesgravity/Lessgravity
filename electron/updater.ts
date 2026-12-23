@@ -1,10 +1,13 @@
 import { app, Notification, shell } from "electron"
 import { execFile, spawn } from "node:child_process"
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   createWriteStream,
   existsSync,
-  mkdtempSync,
+  mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -170,10 +173,31 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
 }
 
+interface StagedUpdateRecord {
+  kind: "mac_app" | "linux_appimage"
+  version: string
+  stagedPath: string
+  targetPath: string
+  stageDir: string
+  releaseUrl?: string
+  createdAt: string
+}
+
+function compareTwoDigit(a: string, b: string): number {
+  const pa = parseTwoDigit(a)
+  const pb = parseTwoDigit(b)
+  if (pa.major !== pb.major) return pa.major - pb.major
+  return pa.minor - pb.minor
+}
+
 export class DesktopUpdater {
   private readonly cfgPath: string
+  private readonly stagedRootDir: string
+  private readonly stagedMetaPath: string
   private readonly progressListeners = new Set<(p: ClientUpdateProgress) => void>()
   private cachedReleasesEtag: { etag: string; releases: DesktopReleaseInfo[] } | null = null
+  private stagedUpdate: StagedUpdateRecord | null = null
+  private appliedOnExit = false
   private progress: ClientUpdateProgress = {
     status: "idle",
     version: "",
@@ -192,6 +216,175 @@ export class DesktopUpdater {
 
   constructor(userDataDir: string) {
     this.cfgPath = join(userDataDir, "updater-config.json")
+    this.stagedRootDir = join(userDataDir, "staged-updates")
+    this.stagedMetaPath = join(this.stagedRootDir, "pending.json")
+    this.cleanupAndHydrateStagedOnBoot()
+  }
+
+  hasStagedUpdate(): boolean {
+    return Boolean(
+      this.stagedUpdate &&
+        existsSync(this.stagedUpdate.stagedPath) &&
+        existsSync(this.stagedUpdate.targetPath)
+    )
+  }
+
+  private cleanupAndHydrateStagedOnBoot(): void {
+    // 1. Clean up any leftover `.prev-backup` next to the current macOS bundle (from older in-place swaps)
+    try {
+      const macBundle = detectCurrentMacAppBundle()
+      if (macBundle && !resolve(process.execPath).includes(".prev-backup")) {
+        const leftoverBackup = `${macBundle}.prev-backup`
+        if (existsSync(leftoverBackup)) {
+          rmSync(leftoverBackup, { recursive: true, force: true })
+        }
+      }
+    } catch {
+      // non-fatal (e.g. owned by root/admin)
+    }
+
+    // 2. Restore or prune any pending staged update in userData/staged-updates
+    try {
+      if (!existsSync(this.stagedMetaPath)) return
+      const parsed = JSON.parse(readFileSync(this.stagedMetaPath, "utf8")) as StagedUpdateRecord
+      const curVer = this.getClientVersion()
+      const valid =
+        parsed &&
+        typeof parsed.version === "string" &&
+        typeof parsed.stagedPath === "string" &&
+        typeof parsed.targetPath === "string" &&
+        existsSync(parsed.stagedPath) &&
+        existsSync(parsed.targetPath) &&
+        compareTwoDigit(parsed.version, curVer) > 0
+
+      if (!valid) {
+        rmSync(this.stagedRootDir, { recursive: true, force: true })
+        this.stagedUpdate = null
+        return
+      }
+
+      this.stagedUpdate = parsed
+      this.handledVersions.add(parsed.version)
+      this.progress = {
+        status: "ready_to_relaunch",
+        version: parsed.version,
+        receivedBytes: 0,
+        totalBytes: 0,
+        percent: 100,
+        message: `Версия v${parsed.version} готова к установке! Перезапустите приложение.`,
+        downloadedPath: parsed.stagedPath,
+        releaseUrl: parsed.releaseUrl,
+      }
+    } catch {
+      try {
+        rmSync(this.stagedRootDir, { recursive: true, force: true })
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private isMacTargetDirectlyWritable(targetPath: string): boolean {
+    try {
+      const parent = dirname(targetPath)
+      const probe = join(parent, `.lg-write-probe-${process.pid}-${Date.now()}`)
+      mkdirSync(probe)
+      rmSync(probe, { recursive: true, force: true })
+      accessSync(targetPath, fsConstants.W_OK)
+      const backupPath = `${targetPath}.prev-backup`
+      if (existsSync(backupPath)) {
+        accessSync(backupPath, fsConstants.W_OK)
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private buildMacDeferredSwapScript(
+    staged: StagedUpdateRecord,
+    opts: { pid: number; relaunch: boolean }
+  ): string {
+    const targetParent = dirname(staged.targetPath)
+    const backupPath = `${staged.targetPath}.prev-backup`
+    const tempSibling = join(targetParent, `.Lessgravity-update-${Date.now()}.app`)
+    const parts = [
+      `PID=${Math.max(1, Math.floor(opts.pid))}`,
+      `SRC=${posixShellQuote(staged.stagedPath)}`,
+      `DST=${posixShellQuote(staged.targetPath)}`,
+      `BAK=${posixShellQuote(backupPath)}`,
+      `TMP=${posixShellQuote(tempSibling)}`,
+      `STAGE_ROOT=${posixShellQuote(this.stagedRootDir)}`,
+      `i=0; while kill -0 "$PID" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done`,
+      `if [ -d "$SRC" ]; then`,
+      `  rm -rf "$BAK" "$TMP" 2>/dev/null || true`,
+      `  if /usr/bin/ditto "$SRC" "$TMP"; then`,
+      `    if mv "$DST" "$BAK" 2>/dev/null; then`,
+      `      if mv "$TMP" "$DST" 2>/dev/null; then`,
+      `        rm -rf "$BAK" "$STAGE_ROOT" 2>/dev/null || true`,
+      `        /usr/bin/xattr -dr com.apple.quarantine "$DST" 2>/dev/null || true`,
+      `      else`,
+      `        mv "$BAK" "$DST" 2>/dev/null || true`,
+      `        rm -rf "$TMP" 2>/dev/null || true`,
+      `      fi`,
+      `    else`,
+      `      rm -rf "$TMP" 2>/dev/null || true`,
+      `    fi`,
+      `  else`,
+      `    rm -rf "$TMP" 2>/dev/null || true`,
+      `  fi`,
+      `fi`,
+    ]
+    if (opts.relaunch) {
+      parts.push(`/usr/bin/open "$DST"`)
+    }
+    return parts.join("\n")
+  }
+
+  private buildLinuxDeferredSwapScript(
+    staged: StagedUpdateRecord,
+    opts: { pid: number; relaunch: boolean }
+  ): string {
+    const parts = [
+      `PID=${Math.max(1, Math.floor(opts.pid))}`,
+      `SRC=${posixShellQuote(staged.stagedPath)}`,
+      `DST=${posixShellQuote(staged.targetPath)}`,
+      `STAGE_ROOT=${posixShellQuote(this.stagedRootDir)}`,
+      `i=0; while kill -0 "$PID" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done`,
+      `if [ -f "$SRC" ]; then`,
+      `  chmod +x "$SRC" 2>/dev/null || true`,
+      `  mv -f "$SRC" "$DST" 2>/dev/null && rm -rf "$STAGE_ROOT" 2>/dev/null || true`,
+      `fi`,
+    ]
+    if (opts.relaunch) {
+      parts.push(`nohup "$DST" >/dev/null 2>&1 &`)
+    }
+    return parts.join("\n")
+  }
+
+  /**
+   * Silently applies a staged update after the process exits on user Quit (Cmd+Q / Tray Quit).
+   * Only runs when no OS admin dialog is needed so quitting is never interrupted.
+   */
+  applyStagedUpdateSilentlyOnQuit(): void {
+    if (this.appliedOnExit || !this.hasStagedUpdate() || !this.stagedUpdate) return
+    const staged = this.stagedUpdate
+    try {
+      if (staged.kind === "mac_app") {
+        if (!this.isMacTargetDirectlyWritable(staged.targetPath)) return
+        const script = this.buildMacDeferredSwapScript(staged, { pid: process.pid, relaunch: false })
+        const child = spawn("/bin/sh", ["-c", script], { detached: true, stdio: "ignore" })
+        child.unref()
+        this.appliedOnExit = true
+      } else if (staged.kind === "linux_appimage") {
+        const script = this.buildLinuxDeferredSwapScript(staged, { pid: process.pid, relaunch: false })
+        const child = spawn("/bin/sh", ["-c", script], { detached: true, stdio: "ignore" })
+        child.unref()
+        this.appliedOnExit = true
+      }
+    } catch {
+      // non-fatal on quit
+    }
   }
 
   onProgress(listener: (p: ClientUpdateProgress) => void): () => void {
@@ -213,8 +406,8 @@ export class DesktopUpdater {
       try {
         if (Notification.isSupported()) {
           const n = new Notification({
-            title: "Lessgravity обновлён",
-            body: `Новая версия v${snapshot.version} уже установлена. Перезапустите приложение, чтобы применить обновление.`,
+            title: "Lessgravity — доступно обновление",
+            body: `Версия v${snapshot.version} скачана и готова. Перезапустите приложение, чтобы применить обновление.`,
           })
           n.show()
         }
@@ -507,7 +700,58 @@ export class DesktopUpdater {
     return true
   }
 
-  relaunchApp(): void {
+  async relaunchApp(onBeforeExit?: () => void): Promise<boolean> {
+    if (this.hasStagedUpdate() && this.stagedUpdate) {
+      const staged = this.stagedUpdate
+      if (staged.kind === "mac_app") {
+        const script = this.buildMacDeferredSwapScript(staged, { pid: process.pid, relaunch: true })
+        if (this.isMacTargetDirectlyWritable(staged.targetPath)) {
+          try {
+            const child = spawn("/bin/sh", ["-c", script], { detached: true, stdio: "ignore" })
+            child.unref()
+            this.appliedOnExit = true
+            onBeforeExit?.()
+            app.exit(0)
+            return true
+          } catch {
+            // fall through to elevated macOS prompt below
+          }
+        }
+
+        // Needs macOS Touch ID / administrator password to replace `/Applications/Lessgravity.app`.
+        // Spawns a detached root subshell waiting for our PID BEFORE we call app.exit(0), so if
+        // the user cancels Touch ID the running app stays open cleanly!
+        try {
+          const detachedRootCmd = `nohup /bin/sh -c ${posixShellQuote(script)} >/dev/null 2>&1 &`
+          const appleScript = `do shell script ${appleScriptStringLiteral(detachedRootCmd)} with prompt ${appleScriptStringLiteral(
+            `Установка обновления Lessgravity v${staged.version}`
+          )} with administrator privileges`
+          await execFileAsync("/usr/bin/osascript", ["-e", appleScript], { timeout: 180_000 })
+          this.appliedOnExit = true
+          onBeforeExit?.()
+          app.exit(0)
+          return true
+        } catch (err) {
+          if (isMacAuthCanceledError(err)) {
+            return false
+          }
+          // Fall through to normal relaunch if elevation failed unexpectedly
+        }
+      } else if (staged.kind === "linux_appimage") {
+        try {
+          const script = this.buildLinuxDeferredSwapScript(staged, { pid: process.pid, relaunch: true })
+          const child = spawn("/bin/sh", ["-c", script], { detached: true, stdio: "ignore" })
+          child.unref()
+          this.appliedOnExit = true
+          onBeforeExit?.()
+          app.exit(0)
+          return true
+        } catch {
+          // fallback below
+        }
+      }
+    }
+
     const macBundle = detectCurrentMacAppBundle()
     if (macBundle) {
       try {
@@ -516,21 +760,24 @@ export class DesktopUpdater {
           "/bin/sh",
           [
             "-c",
-            `i=0; while kill -0 ${pid} 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; open "$1"`,
+            `i=0; while kill -0 ${pid} 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; /usr/bin/open "$1"`,
             "_",
             macBundle,
           ],
           { detached: true, stdio: "ignore" }
         )
         child.unref()
+        onBeforeExit?.()
         app.exit(0)
-        return
+        return true
       } catch {
         // fallback to Electron relaunch below
       }
     }
+    onBeforeExit?.()
     app.relaunch({ execPath: process.execPath })
     app.exit(0)
+    return true
   }
 
   /**
@@ -634,124 +881,76 @@ export class DesktopUpdater {
   }
 
   /**
-   * Atomically replaces the currently running macOS `.app` bundle from a downloaded `.zip`.
-   * Tries a silent in-place swap first; if macOS App Management TCC / `/Applications` ownership
-   * returns EPERM/EACCES, seamlessly invokes the native macOS Touch ID / admin password dialog
-   * to complete the atomic replacement cleanly (NEVER dumps a `.zip` into `~/Downloads`!).
+   * Extracts and verifies the downloaded macOS `.zip` update into `<userData>/staged-updates/`
+   * WITHOUT touching the currently running `.app` bundle on disk!
+   *
+   * CRITICAL: Replacing `/Applications/Lessgravity.app` while Electron is still running
+   * corrupts Electron's cached `app.asar` byte offsets — causing `SyntaxError: Unexpected token`
+   * on lazy React chunks (`SettingsModal`, etc.) and raw binary garbage on page reload.
+   * Staging the update keeps the running app 100% intact; the atomic swap executes only after
+   * the current process exits during `relaunchApp()` or clean Quit.
    */
-  private async installMacZipInPlace(zipPath: string, currentAppBundle: string, version: string): Promise<void> {
+  private async stageMacZipUpdate(
+    zipPath: string,
+    currentAppBundle: string,
+    version: string,
+    releaseUrl?: string
+  ): Promise<StagedUpdateRecord> {
     this.setProgress({
       status: "installing",
       version,
       percent: 100,
-      message: `Распаковка и установка v${version}...`,
+      message: `Подготовка обновления v${version}...`,
     })
-    const stageDir = mkdtempSync(join(tmpdir(), "lg-update-mac-"))
-    const backupPath = `${currentAppBundle}.prev-backup`
-    const targetParent = dirname(currentAppBundle)
-    const tempSibling = join(targetParent, `.Lessgravity-update-${Date.now()}.app`)
+    mkdirSync(this.stagedRootDir, { recursive: true })
+    const stageDir = join(this.stagedRootDir, `v${version}-${Date.now()}`)
+    mkdirSync(stageDir, { recursive: true })
+
     try {
       await execFileAsync("/usr/bin/ditto", ["-xk", zipPath, stageDir], { timeout: 120_000 })
       const extractedApp = join(stageDir, "Lessgravity.app")
       if (!existsSync(join(extractedApp, "Contents", "MacOS", "Lessgravity"))) {
         throw new Error("Архив обновления не содержит Lessgravity.app")
       }
-
-      // Attempt 1: fast silent atomic swap (succeeds when bundle & parent dir are directly modifiable)
-      let silentSucceeded = false
-      let silentErr: unknown = null
       try {
-        if (existsSync(backupPath)) {
-          rmSync(backupPath, { recursive: true, force: true })
-        }
-        await execFileAsync("/usr/bin/ditto", [extractedApp, tempSibling], { timeout: 120_000 })
-        try {
-          renameSync(currentAppBundle, backupPath)
-          renameSync(tempSibling, currentAppBundle)
-        } catch (swapErr) {
-          if (existsSync(backupPath) && !existsSync(currentAppBundle)) {
-            try {
-              renameSync(backupPath, currentAppBundle)
-            } catch {
-              // ignore
-            }
-          }
+        await execFileAsync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", extractedApp], {
+          timeout: 15_000,
+        })
+      } catch {
+        // non-fatal
+      }
+
+      // Prune any older staged update folders before saving pending.json
+      for (const entry of readdirSync(this.stagedRootDir, { withFileTypes: true })) {
+        const full = join(this.stagedRootDir, entry.name)
+        if (full !== stageDir && full !== this.stagedMetaPath) {
           try {
-            rmSync(tempSibling, { recursive: true, force: true })
+            rmSync(full, { recursive: true, force: true })
           } catch {
             // ignore
           }
-          throw swapErr
-        }
-        try {
-          rmSync(backupPath, { recursive: true, force: true })
-        } catch {
-          // non-fatal
-        }
-        try {
-          await execFileAsync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", currentAppBundle], {
-            timeout: 15_000,
-          })
-        } catch {
-          // non-fatal
-        }
-        silentSucceeded = true
-      } catch (err) {
-        silentErr = err
-        try {
-          rmSync(tempSibling, { recursive: true, force: true })
-        } catch {
-          // ignore
         }
       }
 
-      if (silentSucceeded) return
-
-      // Attempt 2: native macOS admin authorization (Touch ID / password) to replace /Applications/Lessgravity.app
-      this.setProgress({
-        status: "installing",
+      const record: StagedUpdateRecord = {
+        kind: "mac_app",
         version,
-        percent: 100,
-        message: `Подтвердите установку v${version} в системе...`,
-      })
-      const elevatedCmd = [
-        "set -e",
-        `SRC=${posixShellQuote(extractedApp)}`,
-        `DST=${posixShellQuote(currentAppBundle)}`,
-        `BAK=${posixShellQuote(backupPath)}`,
-        `TMP=${posixShellQuote(tempSibling)}`,
-        'rm -rf "$BAK" "$TMP"',
-        '/usr/bin/ditto "$SRC" "$TMP"',
-        'mv "$DST" "$BAK"',
-        'if ! mv "$TMP" "$DST"; then mv "$BAK" "$DST" || true; rm -rf "$TMP"; exit 1; fi',
-        'rm -rf "$BAK"',
-        '/usr/bin/xattr -dr com.apple.quarantine "$DST" || true',
-      ].join("; ")
-
-      const appleScript = `do shell script ${appleScriptStringLiteral(elevatedCmd)} with prompt ${appleScriptStringLiteral(
-        `Установка обновления Lessgravity v${version}`
-      )} with administrator privileges`
-
-      try {
-        await execFileAsync("/usr/bin/osascript", ["-e", appleScript], { timeout: 180_000 })
-      } catch (elevatedErr) {
-        if (isMacAuthCanceledError(elevatedErr)) {
-          throw new Error("Установка обновления отменена пользователем")
-        }
-        const detail =
-          elevatedErr instanceof Error
-            ? elevatedErr.message
-            : silentErr instanceof Error
-              ? silentErr.message
-              : String(elevatedErr)
-        throw new Error(`Не удалось установить v${version} в ${currentAppBundle}: ${detail}`)
+        stagedPath: extractedApp,
+        targetPath: currentAppBundle,
+        stageDir,
+        releaseUrl,
+        createdAt: new Date().toISOString(),
       }
-    } finally {
+      writeFileSync(this.stagedMetaPath, JSON.stringify(record, null, 2), "utf8")
+      this.stagedUpdate = record
+      return record
+    } catch (err) {
       try {
         rmSync(stageDir, { recursive: true, force: true })
       } catch {
         // ignore
       }
+      throw err
     }
   }
 
@@ -841,9 +1040,8 @@ export class DesktopUpdater {
           }
         }
 
-        // 1. macOS in-place auto-install directly onto the currently running `.app` via .zip asset.
-        // Uses silent atomic swap first, then native macOS Touch ID / password authorization if TCC blocks
-        // direct rename — NEVER dumps a `.zip` into `~/Downloads` or opens Archive Utility/Finder!
+        // 1. macOS staged update via .zip asset (NEVER overwrites the running .app bundle while live,
+        // so Electron's cached app.asar offsets stay 100% valid until relaunch / clean quit!)
         const macBundle = detectCurrentMacAppBundle()
         if (macBundle && chosen.macZipAsset?.downloadUrl) {
           const tmpZip = join(tmpdir(), chosen.macZipAsset.name)
@@ -856,7 +1054,7 @@ export class DesktopUpdater {
               chosen.macZipAsset.size,
               controller
             )
-            await this.installMacZipInPlace(tmpZip, macBundle, chosen.version)
+            const staged = await this.stageMacZipUpdate(tmpZip, macBundle, chosen.version, chosen.url)
             try {
               rmSync(tmpZip, { force: true })
             } catch {
@@ -867,8 +1065,8 @@ export class DesktopUpdater {
               status: "ready_to_relaunch",
               version: chosen.version,
               percent: 100,
-              message: `Версия v${chosen.version} установлена! Перезапустите приложение.`,
-              downloadedPath: macBundle,
+              message: `Версия v${chosen.version} готова к установке! Перезапустите приложение.`,
+              downloadedPath: staged.stagedPath,
               releaseUrl: chosen.url,
             })
             return {
@@ -876,7 +1074,7 @@ export class DesktopUpdater {
               version: chosen.version,
               installedInPlace: true,
               readyToRelaunch: true,
-              downloadedPath: macBundle,
+              downloadedPath: staged.stagedPath,
               releaseUrl: chosen.url,
             }
           } catch (inPlaceErr) {
@@ -887,8 +1085,6 @@ export class DesktopUpdater {
             }
             if (controller.signal.aborted) throw inPlaceErr
             const msg = inPlaceErr instanceof Error ? inPlaceErr.message : String(inPlaceErr)
-            // If the user explicitly cancelled macOS authorization or swap failed after download,
-            // report cleanly instead of re-downloading a second 159 MB .dmg or unzipping in ~/Downloads!
             if (existsSync(macBundle) && /отменена|Не удалось установить|Архив обновления/i.test(msg)) {
               this.setProgress({
                 status: "error",
@@ -909,7 +1105,7 @@ export class DesktopUpdater {
           }
         }
 
-        // 2. Linux AppImage in-place replace
+        // 2. Linux AppImage staged update (swaps cleanly after PID exit on relaunch/quit)
         const appImagePath = process.platform === "linux" ? process.env.APPIMAGE : undefined
         if (
           appImagePath &&
@@ -917,24 +1113,37 @@ export class DesktopUpdater {
           chosen.platformAsset?.name.endsWith(".AppImage") &&
           chosen.platformAsset.downloadUrl
         ) {
-          const nextPath = `${appImagePath}.new`
+          mkdirSync(this.stagedRootDir, { recursive: true })
+          const stageDir = join(this.stagedRootDir, `v${chosen.version}-${Date.now()}`)
+          mkdirSync(stageDir, { recursive: true })
+          const stagedAppImage = join(stageDir, "Lessgravity.AppImage")
           await this.downloadFileWithProgress(
             chosen.platformAsset.downloadUrl,
-            nextPath,
+            stagedAppImage,
             chosen.version,
             chosen.platformAsset.name,
             chosen.platformAsset.size,
             controller
           )
-          chmodSync(nextPath, 0o755)
-          renameSync(nextPath, appImagePath)
+          chmodSync(stagedAppImage, 0o755)
+          const record: StagedUpdateRecord = {
+            kind: "linux_appimage",
+            version: chosen.version,
+            stagedPath: stagedAppImage,
+            targetPath: appImagePath,
+            stageDir,
+            releaseUrl: chosen.url,
+            createdAt: new Date().toISOString(),
+          }
+          writeFileSync(this.stagedMetaPath, JSON.stringify(record, null, 2), "utf8")
+          this.stagedUpdate = record
           this.handledVersions.add(chosen.version)
           this.setProgress({
             status: "ready_to_relaunch",
             version: chosen.version,
             percent: 100,
-            message: `Версия v${chosen.version} установлена! Перезапустите приложение.`,
-            downloadedPath: appImagePath,
+            message: `Версия v${chosen.version} готова к установке! Перезапустите приложение.`,
+            downloadedPath: stagedAppImage,
             releaseUrl: chosen.url,
           })
           return {
@@ -942,7 +1151,7 @@ export class DesktopUpdater {
             version: chosen.version,
             installedInPlace: true,
             readyToRelaunch: true,
-            downloadedPath: appImagePath,
+            downloadedPath: stagedAppImage,
             releaseUrl: chosen.url,
           }
         }
