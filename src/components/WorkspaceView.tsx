@@ -345,7 +345,8 @@ export function WorkspaceView({
     for (const m of messages) {
       if (m.role !== "assistant" || !m.usage) continue
       const u = m.usage as Record<string, unknown>
-      tokens += Number(u.inputTokens || 0) + Number(u.outputTokens || 0)
+      const inTok = Math.max(Number(u.inputTokens || 0), Number(u.cachedTokens || 0))
+      tokens += inTok + Number(u.outputTokens || 0)
       costUsd += Number(u.costUsd || 0)
     }
     if (serverUsageSummary && serverUsageSummary.tokens > tokens) {

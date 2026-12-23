@@ -96,10 +96,13 @@ export interface TurnFileChange {
   addedLines: number
   removedLines: number
   isPc: boolean
+  isBinary?: boolean
 }
 
 export interface TurnWorkSummary {
   files: TurnFileChange[]
+  totalFilesCount: number
+  truncated?: boolean
   totalAdded: number
   totalRemoved: number
   commandsRun: number
@@ -247,7 +250,9 @@ const WRITE_TOOL_NAMES = new Set([
 
 const EDIT_TOOL_NAMES = new Set([
   "sandbox_edit_file",
+  "sandbox_apply_patch",
   "pc_edit_file",
+  "pc_apply_patch",
   "edit_file",
   "replace_file_content",
   "multi_replace_file_content",
@@ -305,6 +310,8 @@ const READ_SEARCH_TOOL_NAMES = new Set([
 const COMMAND_TOOL_NAMES = new Set([
   "sandbox_run_command",
   "pc_run_command",
+  "terminal_exec",
+  "terminal_run",
   "run_command",
   "Bash",
   "bash",
@@ -563,6 +570,14 @@ function describeToolAction(
       target = pickArgStr(args, "path", "file_path")
       icon = "write"
       break
+    case "sandbox_apply_patch":
+    case "pc_apply_patch":
+      title = `${prefix}Применение патча`
+      target =
+        pickArgStr(args, "path", "Path", "TargetFile", "file_path", "filePath", "target") ||
+        (Array.isArray(res?.appliedFiles) ? pluralFilesRu(res.appliedFiles.length) : "")
+      icon = "edit"
+      break
     case "sandbox_edit_file":
     case "pc_edit_file":
     case "edit_file":
@@ -675,6 +690,15 @@ function describeToolAction(
       title = `${prefix}Удаление файла`
       target = pickArgStr(args, "path", "Path", "file_path")
       icon = "delete"
+      break
+    case "terminal_exec":
+    case "terminal_run":
+      title = `${args.target === "pc" ? "ПК · " : ""}Команда`
+      target = truncateText(
+        pickArgStr(args, "toolSummary", "description", "CommandLine", "command", "cmd", "input"),
+        70
+      )
+      icon = "terminal"
       break
     case "sandbox_run_command":
     case "pc_run_command":
@@ -817,6 +841,8 @@ function describeToolAction(
         summary = [sa.toolPreset, sa.model].filter(Boolean).join(" · ")
       } else if (typeof res.completed === "number" && typeof res.total === "number") {
         summary = `${res.completed}/${res.total}`
+      } else if (Array.isArray(res.appliedFiles)) {
+        summary = res.appliedFiles.length === 0 ? "без изменений" : pluralFilesRu(res.appliedFiles.length)
       } else if (Array.isArray(res.files)) {
         summary = res.files.length === 0 ? "пусто" : pluralFilesRu(res.files.length)
       } else if (typeof res.exitCode === "number") {
@@ -845,21 +871,85 @@ function describeToolAction(
     resultRaw !== null &&
     (WRITE_TOOL_NAMES.has(name) || EDIT_TOOL_NAMES.has(name) || DELETE_TOOL_NAMES.has(name))
   ) {
-    const d = resolveToolDiffStats(name, args, res)
-    if (d.addedLines > 0 || d.removedLines > 0) {
-      addedLines = d.addedLines
-      removedLines = d.removedLines
+    if (res && Array.isArray(res.appliedFiles) && res.appliedFiles.length > 0) {
+      const add = Number(res.totalAddedLines ?? 0) || 0
+      const rem = Number(res.totalRemovedLines ?? 0) || 0
+      if (add > 0 || rem > 0) {
+        addedLines = add
+        removedLines = rem
+      }
+    } else {
+      const d = resolveToolDiffStats(name, args, res)
+      if (d.addedLines > 0 || d.removedLines > 0) {
+        addedLines = d.addedLines
+        removedLines = d.removedLines
+      }
     }
   }
 
   return { title, target, summary, addedLines, removedLines, icon, failed }
 }
 
-function extractTurnWorkSummary(steps: TimelineStep[]): TurnWorkSummary | null {
+function normalizeDisplayChangePath(rawPath: string): string {
+  return String(rawPath || "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/workspace\//, "")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+}
+
+function extractTurnWorkSummary(
+  steps: TimelineStep[],
+  assistantMsgs: SessionMessage[] = []
+): TurnWorkSummary | null {
   const fileMap = new Map<string, TurnFileChange>()
   let commandsRun = 0
   let commandsFailed = 0
   let readsCount = 0
+
+  // Prefer authoritative pre-turn -> post-turn sandbox diff stored by the Engine (covers ALL tools, shell, patches, scripts, subagents).
+  let authoritativeChanges: Array<Record<string, unknown>> | null = null
+  let authoritativeTotalChanged = 0
+  let authoritativeTruncated = false
+  for (let idx = assistantMsgs.length - 1; idx >= 0; idx--) {
+    const u = (assistantMsgs[idx]?.usage || {}) as Record<string, unknown>
+    if (Array.isArray(u.fileChanges)) {
+      authoritativeChanges = u.fileChanges.filter(
+        (item): item is Record<string, unknown> => Boolean(item) && typeof item === "object"
+      )
+      authoritativeTotalChanged =
+        typeof u.totalChangedFiles === "number" && u.totalChangedFiles > authoritativeChanges.length
+          ? u.totalChangedFiles
+          : authoritativeChanges.length
+      authoritativeTruncated = Boolean(u.fileChangesTruncated)
+      break
+    }
+  }
+
+  const hasAuthoritativeDiff = authoritativeChanges !== null
+  if (authoritativeChanges) {
+    for (const fc of authoritativeChanges) {
+      const normKey = normalizeDisplayChangePath(String(fc.path || ""))
+      if (!normKey) continue
+      const rawAction = String(fc.action || "modified").toLowerCase()
+      const action: TurnFileChange["action"] =
+        rawAction === "created" || rawAction === "added"
+          ? "created"
+          : rawAction === "deleted"
+            ? "deleted"
+            : "modified"
+      fileMap.set(normKey, {
+        path: normKey,
+        openPath: normKey,
+        action,
+        addedLines: Number(fc.addedLines || 0) || 0,
+        removedLines: Number(fc.removedLines || 0) || 0,
+        isPc: false,
+        ...(fc.isBinary ? { isBinary: true } : {}),
+      })
+    }
+  }
 
   for (const s of steps) {
     if (s.kind !== "tool" || s.status === "running" || s.status === "pending") continue
@@ -886,6 +976,48 @@ function extractTurnWorkSummary(steps: TimelineStep[]): TurnWorkSummary | null {
 
     if (!isWrite && !isEdit && !isDelete) continue
 
+    // When authoritative sandbox diff is present, only append out-of-sandbox PC Bridge or session temp edits from tool calls.
+    if (hasAuthoritativeDiff && !s.isPc && s.toolName !== "session_temp_write") {
+      continue
+    }
+
+    // Handle multi-file patch results (sandbox_apply_patch / pc_apply_patch)
+    const patchFiles = res && Array.isArray(res.appliedFiles) ? res.appliedFiles : null
+    if (patchFiles && patchFiles.length > 0) {
+      for (const rawEntry of patchFiles) {
+        if (!rawEntry || typeof rawEntry !== "object") continue
+        const pf = rawEntry as Record<string, unknown>
+        const rawPfPath = String(pf.path || "").trim()
+        const normKey = normalizeDisplayChangePath(rawPfPath)
+        if (!normKey) continue
+        const actRaw = String(pf.action || "updated").toLowerCase()
+        const action: TurnFileChange["action"] =
+          actRaw === "added" || actRaw === "created"
+            ? "created"
+            : actRaw === "deleted"
+              ? "deleted"
+              : "modified"
+        const add = Number(pf.addedLines || 0) || 0
+        const rem = Number(pf.removedLines || 0) || 0
+        const prev = fileMap.get(normKey)
+        if (prev) {
+          prev.addedLines += add
+          prev.removedLines += rem
+          if (action === "deleted") prev.action = "deleted"
+        } else {
+          fileMap.set(normKey, {
+            path: normKey,
+            openPath: s.isPc ? rawPfPath : normKey,
+            action,
+            addedLines: add,
+            removedLines: rem,
+            isPc: s.isPc,
+          })
+        }
+      }
+      continue
+    }
+
     const copiedObj =
       s.toolName === "pc_copy_to_sandbox" && res?.copiedToSandbox && typeof res.copiedToSandbox === "object"
         ? (res.copiedToSandbox as Record<string, unknown>)
@@ -910,7 +1042,8 @@ function extractTurnWorkSummary(steps: TimelineStep[]): TurnWorkSummary | null {
     }
     if (!rawPath) continue
 
-    const normKey = rawPath.replace(/\\/g, "/")
+    const normKey = normalizeDisplayChangePath(rawPath)
+    if (!normKey) continue
     const diffStats = resolveToolDiffStats(s.toolName, args, res)
     const fallbackAdded = diffStats.addedLines
     const removed = diffStats.removedLines
@@ -933,16 +1066,17 @@ function extractTurnWorkSummary(steps: TimelineStep[]): TurnWorkSummary | null {
     } else {
       fileMap.set(normKey, {
         path: normKey,
-        openPath: openPath || normKey,
+        openPath: s.isPc || s.toolName === "session_temp_write" ? openPath || normKey : normKey,
         action,
         addedLines: fallbackAdded,
         removedLines: removed,
-        isPc: s.toolName.startsWith("pc_"),
+        isPc: s.isPc,
       })
     }
   }
 
   const files = Array.from(fileMap.values())
+  const totalFilesCount = Math.max(files.length, authoritativeTotalChanged)
   if (files.length === 0 && commandsRun === 0) return null
 
   let totalAdded = 0
@@ -954,6 +1088,8 @@ function extractTurnWorkSummary(steps: TimelineStep[]): TurnWorkSummary | null {
 
   return {
     files,
+    totalFilesCount,
+    ...(authoritativeTruncated ? { truncated: true } : {}),
     totalAdded,
     totalRemoved,
     commandsRun,
@@ -1069,6 +1205,7 @@ export function groupSessionMessages(
     let costUsd = 0
     let sumLatencyMs = 0
     let turnDurationMs = 0
+    let llmSteps = 0
     let accountLabel = ""
     const orchestratorRoles: string[] = []
 
@@ -1081,11 +1218,30 @@ export function groupSessionMessages(
       const am = assistantMsgs[amIdx]
       if (am.model) turnModel = am.model
       const u = (am.usage || {}) as Record<string, unknown>
-      inputTokens += Number(u.inputTokens || 0)
-      outputTokens += Number(u.outputTokens || 0)
-      cachedTokens += Number(u.cachedTokens || 0)
+      const rawIn = Number(u.inputTokens || 0)
+      const rawOut = Number(u.outputTokens || 0)
+      const rawCached = Number(u.cachedTokens || 0)
+      const normIn = Math.max(rawIn, rawCached)
+      const normCached = Math.min(rawCached, normIn)
+      if (!(u.harnessToolCarrier === true && rawIn === 0 && rawOut === 0)) {
+        llmSteps +=
+          typeof u.llmCalls === "number" && Number.isFinite(u.llmCalls) && u.llmCalls > 0
+            ? Math.round(u.llmCalls)
+            : 1
+      }
+      inputTokens += normIn
+      outputTokens += rawOut
+      cachedTokens += normCached
       costUsd += Number(u.costUsd || 0)
-      sumLatencyMs += Number(u.latencyMs || 0)
+      if (typeof u.avgLatencyMs === "number" && u.avgLatencyMs > 0) {
+        const samples =
+          typeof u.latencySamples === "number" && Number.isFinite(u.latencySamples) && u.latencySamples > 0
+            ? Math.round(u.latencySamples)
+            : 1
+        sumLatencyMs += u.avgLatencyMs * samples
+      } else {
+        sumLatencyMs += Number(u.latencyMs || 0)
+      }
       if (typeof u.turnDurationMs === "number" && u.turnDurationMs > 0) {
         turnDurationMs = u.turnDurationMs
       } else if (typeof u.durationMs === "number" && u.durationMs > 0) {
@@ -1308,7 +1464,7 @@ export function groupSessionMessages(
       firstMessage: firstAssistant,
       finalMessage,
       steps,
-      workSummary: extractTurnWorkSummary(steps),
+      workSummary: extractTurnWorkSummary(steps, assistantMsgs),
       finalText,
       isErrorFinal,
       isLive: isLiveTurn,
@@ -1327,7 +1483,7 @@ export function groupSessionMessages(
         cachedTokens,
         costUsd,
         durationMs: resolvedDurationMs,
-        llmSteps: assistantMsgs.length,
+        llmSteps: llmSteps || assistantMsgs.length,
         accountLabel,
         orchestratorRoles,
       },
@@ -1514,6 +1670,7 @@ export function AgentTurnCard({
     () => turn.isLive || (uiPrefs.autoExpandThinking && hasThinkingOnly)
   )
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
+  const [showAllFiles, setShowAllFiles] = useState(false)
   const [stageElapsedMs, setStageElapsedMs] = useState<number>(0)
   const [liveTurnElapsedMs, setLiveTurnElapsedMs] = useState<number>(0)
   const liveTurnMountAnchorRef = useRef<number>(Date.now())
@@ -2361,101 +2518,120 @@ export function AgentTurnCard({
         ))}
 
       {/* Work Summary Badge (files created/edited/deleted with +added/-removed lines & clickable file links) */}
-      {!turn.isLive && turn.workSummary && (
-        <div className="rounded-xl border border-white/[0.08] bg-[#0e101a]/95 px-3 py-2.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <div className="flex flex-wrap items-center gap-2 text-zinc-300 font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>Выполнено</span>
-              {turn.workSummary.files.length > 0 && (
-                <span className="text-zinc-400 font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.06]">
-                  {pluralFilesRu(turn.workSummary.files.length)}
-                </span>
-              )}
-              {(turn.workSummary.totalAdded > 0 || turn.workSummary.totalRemoved > 0) && (
-                <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
-                  {turn.workSummary.totalAdded > 0 && (
-                    <span className="text-emerald-400">+{turn.workSummary.totalAdded}</span>
-                  )}
-                  {turn.workSummary.totalRemoved > 0 && (
-                    <span className="text-rose-400">-{turn.workSummary.totalRemoved}</span>
-                  )}
-                </span>
-              )}
+      {!turn.isLive && turn.workSummary && (() => {
+        const ws = turn.workSummary
+        const COLLAPSE_AT = 12
+        const hasMoreFiles = ws.files.length > COLLAPSE_AT
+        const visibleFiles = hasMoreFiles && !showAllFiles ? ws.files.slice(0, COLLAPSE_AT) : ws.files
+        return (
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e101a]/95 px-3 py-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 text-zinc-300 font-medium">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>Выполнено</span>
+                {ws.totalFilesCount > 0 && (
+                  <span className="text-zinc-400 font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.06]">
+                    {pluralFilesRu(ws.totalFilesCount)}
+                  </span>
+                )}
+                {(ws.totalAdded > 0 || ws.totalRemoved > 0) && (
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
+                    {ws.totalAdded > 0 && (
+                      <span className="text-emerald-400">+{ws.totalAdded}</span>
+                    )}
+                    {ws.totalRemoved > 0 && (
+                      <span className="text-rose-400">-{ws.totalRemoved}</span>
+                    )}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-zinc-500">
+                {ws.readsCount > 0 && (
+                  <span>чтений: {ws.readsCount}</span>
+                )}
+                {ws.commandsRun > 0 && (
+                  <span className={ws.commandsFailed > 0 ? "text-amber-300" : "text-zinc-400"}>
+                    команд: {ws.commandsRun}
+                    {ws.commandsFailed > 0 ? ` (ошибок: ${ws.commandsFailed})` : ""}
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-zinc-500">
-              {turn.workSummary.readsCount > 0 && (
-                <span>чтений: {turn.workSummary.readsCount}</span>
-              )}
-              {turn.workSummary.commandsRun > 0 && (
-                <span className={turn.workSummary.commandsFailed > 0 ? "text-amber-300" : "text-zinc-400"}>
-                  команд: {turn.workSummary.commandsRun}
-                  {turn.workSummary.commandsFailed > 0 ? ` (ошибок: ${turn.workSummary.commandsFailed})` : ""}
-                </span>
-              )}
-            </div>
-          </div>
 
-          {turn.workSummary.files.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {turn.workSummary.files.map((fc) => {
-                const fileName = fc.path.split("/").pop() || fc.path
-                const clickable = fc.action !== "deleted" && Boolean(onOpenFile)
-                const ActionIcon =
-                  fc.action === "created"
-                    ? FilePlus2
-                    : fc.action === "deleted"
-                      ? Trash2
-                      : FilePenLine
-                const iconColor =
-                  fc.action === "created"
-                    ? "text-emerald-400"
-                    : fc.action === "deleted"
-                      ? "text-rose-400"
-                      : "text-cyan-400"
-                return (
+            {ws.files.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {visibleFiles.map((fc) => {
+                  const fileName = fc.path.split("/").pop() || fc.path
+                  const clickable = fc.action !== "deleted" && Boolean(onOpenFile)
+                  const ActionIcon =
+                    fc.action === "created"
+                      ? FilePlus2
+                      : fc.action === "deleted"
+                        ? Trash2
+                        : FilePenLine
+                  const iconColor =
+                    fc.action === "created"
+                      ? "text-emerald-400"
+                      : fc.action === "deleted"
+                        ? "text-rose-400"
+                        : "text-cyan-400"
+                  return (
+                    <button
+                      key={`${fc.isPc ? "pc:" : ""}${fc.path}`}
+                      type="button"
+                      disabled={!clickable}
+                      onClick={() => {
+                        if (clickable) onOpenFile!(fc.openPath, fc.isPc)
+                      }}
+                      title={`${
+                        fc.action === "created"
+                          ? "Создан"
+                          : fc.action === "deleted"
+                            ? "Удалён"
+                            : "Изменён"
+                      }: ${fc.path}${clickable ? " (нажмите, чтобы открыть)" : ""}`}
+                      className={`inline-flex items-center gap-1.5 max-w-full rounded-lg border px-2 py-1 text-[11px] font-mono transition ${
+                        clickable
+                          ? "border-white/[0.09] bg-[#141624] hover:border-violet-400/50 hover:bg-[#1a1d30] text-zinc-200 cursor-pointer"
+                          : "border-white/[0.06] bg-[#11131e] text-zinc-400 cursor-default"
+                      }`}
+                    >
+                      <ActionIcon className={`w-3 h-3 shrink-0 ${iconColor}`} />
+                      <span className="truncate max-w-[210px]" dir="ltr">
+                        {fileName}
+                      </span>
+                      {fc.path !== fileName && (
+                        <span className="text-[9px] text-zinc-500 truncate max-w-[120px] hidden sm:inline">
+                          {fc.path.slice(0, Math.max(0, fc.path.length - fileName.length - 1))}
+                        </span>
+                      )}
+                      {(fc.addedLines > 0 || fc.removedLines > 0) ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] shrink-0">
+                          {fc.addedLines > 0 && <span className="text-emerald-400">+{fc.addedLines}</span>}
+                          {fc.removedLines > 0 && <span className="text-rose-400">-{fc.removedLines}</span>}
+                        </span>
+                      ) : fc.isBinary ? (
+                        <span className="text-[9px] text-zinc-500 shrink-0">bin</span>
+                      ) : null}
+                    </button>
+                  )
+                })}
+                {hasMoreFiles && (
                   <button
-                    key={fc.path}
                     type="button"
-                    disabled={!clickable}
-                    onClick={() => {
-                      if (clickable) onOpenFile!(fc.openPath, fc.isPc)
-                    }}
-                    title={`${
-                      fc.action === "created"
-                        ? "Создан"
-                        : fc.action === "deleted"
-                          ? "Удалён"
-                          : "Изменён"
-                    }: ${fc.path}${clickable ? " (нажмите, чтобы открыть)" : ""}`}
-                    className={`inline-flex items-center gap-1.5 max-w-full rounded-lg border px-2 py-1 text-[11px] font-mono transition ${
-                      clickable
-                        ? "border-white/[0.09] bg-[#141624] hover:border-violet-400/50 hover:bg-[#1a1d30] text-zinc-200 cursor-pointer"
-                        : "border-white/[0.06] bg-[#11131e] text-zinc-400 cursor-default"
-                    }`}
+                    onClick={() => setShowAllFiles((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 py-1 text-[11px] text-violet-300 transition cursor-pointer"
                   >
-                    <ActionIcon className={`w-3 h-3 shrink-0 ${iconColor}`} />
-                    <span className="truncate max-w-[210px]" dir="ltr">
-                      {fileName}
-                    </span>
-                    {fc.path !== fileName && (
-                      <span className="text-[9px] text-zinc-500 truncate max-w-[120px] hidden sm:inline">
-                        {fc.path.slice(0, Math.max(0, fc.path.length - fileName.length - 1))}
-                      </span>
-                    )}
-                    {(fc.addedLines > 0 || fc.removedLines > 0) && (
-                      <span className="inline-flex items-center gap-1 text-[10px] shrink-0">
-                        {fc.addedLines > 0 && <span className="text-emerald-400">+{fc.addedLines}</span>}
-                        {fc.removedLines > 0 && <span className="text-rose-400">-{fc.removedLines}</span>}
-                      </span>
-                    )}
+                    {showAllFiles
+                      ? "Свернуть"
+                      : `Показать все ${pluralFilesRu(ws.totalFilesCount)}`}
                   </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      )}
+                )}
+              </div>
+            )}
+          </div>
+        )
+      })()}
 
       {/* ALWAYS-ON Footer: Real-Time Live Telemetry while running, Completed Telemetry + Action Icons when finished */}
       {turn.isLive ? (

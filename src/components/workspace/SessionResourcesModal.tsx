@@ -184,9 +184,8 @@ export function SessionResourcesModal({
 
   const tokens = usage?.tokens ?? { input: 0, output: 0, cached: 0, total: fallbackTokens }
   const costUsd = usage?.cost.usd ?? fallbackCostUsd
-  const hasPaidCost = costUsd > 0
-  const pureSubscription = !hasPaidCost && Boolean(usage?.cost.subscription)
-  const mixedSubscription = hasPaidCost && Boolean(usage?.cost.mixedSubscription)
+  const pureSubscription = Boolean(usage?.cost.subscription) && !usage?.cost.mixedSubscription
+  const mixedSubscription = Boolean(usage?.cost.mixedSubscription)
   const cacheShare =
     tokens.input > 0
       ? Math.min(100, Math.round((tokens.cached / Math.max(tokens.input, tokens.cached)) * 100))
