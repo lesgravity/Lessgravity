@@ -56,6 +56,7 @@ import type {
 import { openExternalUrl } from "../utils/format"
 import { BootSplash } from "./BootSplash"
 import { IsolatedBoundary } from "./ErrorBoundary"
+import { confirmRequiredPluginRisk, isRequiredPlugin } from "../utils/plugin-risk"
 
 interface PluginsViewProps {
   client: EngineApiClient
@@ -468,13 +469,20 @@ export function PluginsView({
 
   // --- Native Lessgravity (Vanilla) Plugin Actions ---
   async function handleToggleVanillaPlugin(plugin: InstalledPlugin) {
+    const wasActive = plugin.enabled && plugin.userEnabledOverride !== false
+    if (wasActive && !confirmRequiredPluginRisk(plugin, "disable")) return
     setBusyPluginId(plugin.id)
     try {
       if (plugin.canEdit !== false) {
-        await client.patch(`/api/plugins/${plugin.id}`, { enabled: !plugin.enabled })
+        await client.patch(`/api/plugins/${plugin.id}`, {
+          enabled: !plugin.enabled,
+          ...(wasActive ? { confirmRisk: true } : {}),
+        })
       } else {
-        const curActive = plugin.enabled && plugin.userEnabledOverride !== false
-        await client.patch(`/api/plugins/${plugin.id}/user-settings`, { enabledOverride: !curActive })
+        await client.patch(`/api/plugins/${plugin.id}/user-settings`, {
+          enabledOverride: !wasActive,
+          ...(wasActive ? { confirmRisk: true } : {}),
+        })
       }
       await refreshAll(true)
     } catch (err) {
@@ -516,10 +524,14 @@ export function PluginsView({
   }
 
   async function handleDeleteVanillaPlugin(plugin: InstalledPlugin) {
-    if (!window.confirm(`Удалить плагин Lessgravity «${plugin.name}»?`)) return
+    if (isRequiredPlugin(plugin)) {
+      if (!confirmRequiredPluginRisk(plugin, "delete")) return
+    } else if (!window.confirm(`Удалить плагин Lessgravity «${plugin.name}»?`)) {
+      return
+    }
     setBusyPluginId(plugin.id)
     try {
-      await client.del(`/api/plugins/${plugin.id}`)
+      await client.del(`/api/plugins/${plugin.id}${isRequiredPlugin(plugin) ? "?confirmRisk=1" : ""}`)
       await window.lessgravityDesktop?.pluginsDesktopRemoveAssets?.(plugin.id).catch(() => {})
       await refreshAll(true)
       toast.success(`Плагин «${plugin.name}» удалён`)
@@ -1406,6 +1418,14 @@ export function PluginsView({
                                   {isPersonal ? <User className="w-2.5 h-2.5" /> : <Server className="w-2.5 h-2.5" />}
                                   {isPersonal ? "Личный" : "Общий"}
                                 </span>
+                                {isRequiredPlugin(p) && (
+                                  <span
+                                    title={p.manifest?.riskWarning || "Обязательный плагин"}
+                                    className="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-200 text-[10px] font-medium"
+                                  >
+                                    Обязательный
+                                  </span>
+                                )}
                                 {p.runtimeStatus?.state === "running" && (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />

@@ -1112,6 +1112,9 @@ export interface PluginUiConfig {
 }
 
 export interface PluginManifest {
+  /** Required plugin: disabling/removing it needs an explicit risk confirmation. */
+  required?: boolean
+  riskWarning?: string
   id?: string
   name: string
   version: string

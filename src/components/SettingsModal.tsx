@@ -68,6 +68,7 @@ import { CLIENT_VERSION, formatTwoDigitVersion } from "../version"
 import { SessionImportPanel } from "./workspace/SessionImportModal"
 import { BootSplash } from "./BootSplash"
 import { IsolatedBoundary } from "./ErrorBoundary"
+import { confirmRequiredPluginRisk } from "../utils/plugin-risk"
 
 const RUNTIME_BADGE_META: Record<PluginRuntimeTarget, { label: string; cls: string }> = {
   sandbox: { label: "Песочница 24/7", cls: "bg-zinc-500/15 text-zinc-300 border-zinc-500/25" },
@@ -817,10 +818,13 @@ export function SettingsModal({
   }
 
   async function togglePluginFromSettings(plugin: InstalledPlugin) {
+    const wasActive = plugin.enabled && plugin.userEnabledOverride !== false
+    if (wasActive && !confirmRequiredPluginRisk(plugin, "disable")) return
     try {
       if (plugin.canEdit !== false) {
         const res = await client.patch<{ plugin: InstalledPlugin }>(`/api/plugins/${plugin.id}`, {
           enabled: !plugin.enabled,
+          ...(wasActive ? { confirmRisk: true } : {}),
         })
         setPlugins((prev) =>
           prev.map((p) =>
@@ -840,6 +844,7 @@ export function SettingsModal({
           settingsValues: Record<string, unknown>
         }>(`/api/plugins/${plugin.id}/user-settings`, {
           enabledOverride: !curActive,
+          ...(curActive ? { confirmRisk: true } : {}),
         })
         setPlugins((prev) =>
           prev.map((p) =>

@@ -41,6 +41,7 @@
 - **Платформа харнессов в чате:** выбор агентной оболочки прямо возле селектора моделей — встроенный **Vanilla** (по умолчанию) или устанавливаемые по желанию **Claude Code**, **OpenAI Codex**, **OpenCode**, **Gemini CLI** (в изолированной песочнице Engine или локально на ПК через PC Bridge) с автоподключением официального [lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin). Все харнессы работают через единый шлюз и роутинг моделей движка.
 - **Рабочее пространство агента и субагенты:** проекты и сессии, живой таймлайн шагов и размышлений, трекер плана, интерактивные опросники (`session_ask_user`), субагенты с выбором модели и совместной работой (обмен сообщениями и чтение чатов коллег), очередь *Pull Message* с Drag-and-Drop сортировкой.
 - **Песочница, предпросмотр и терминалы:** нативный предпросмотр изображений/медиа/кода прямо в песочнице, системный Drag-and-Drop файлов из песочницы в чат, Finder/Explorer и любые приложения, постоянные мульти-терминалы с индексацией команд и отображением в стиле нативного терминала.
+- **Несколько ПК и свои настройки:** PC Bridge подключает любое число компьютеров к одному аккаунту, агент видит их список, выбирает нужный и знает, с какого ПК пришёл запрос. Папка проекта — локальная настройка конкретного ПК (пусто = личная память программы). Личные настройки хранятся на сервере и одинаковы в приложении и в браузере; серверные параметры вынесены в раздел «Админка». Веб-версия адаптирована под телефоны.
 - **Плагины и харнессы:** единый раздел для нативных плагинов Lessgravity (`lessgravity-plugin.json`) и контейнеров установленных харнессов со своими нативными плагинами. Автоматическая подгрузка иконок из GitHub, теги/возможности, сортировка поиска (`звёзды / обновление / релевантность / форки`), пагинация и встроенный редактор конфигурации плагинов.
 - **Локальные LLM в 1 клик:** автообнаружение запущенных локальных API (`Ollama`, `LM Studio`, `vLLM`, `llama.cpp` и др.) одновременно на хосте движка и на компьютере пользователя.
 - **Импорт сессий и проектов с ПК:** перенос диалогов и файлов (с копированием рабочих папок в изолированное хранилище) из Claude Code, ZCode, GitHub Copilot, Antigravity IDE, OpenAI Codex CLI и Gemini CLI с дедупликацией.
@@ -78,7 +79,7 @@ npm run dev           # десктоп-приложение Electron + Vite
 npm run typecheck      # проверка типов React + Electron
 npm run build          # vite (web) + tsc (electron) -> dist/, dist-electron/
 
-npm run package:mac    # .dmg / .zip (arm64 / x64)
+npm run package:mac    # .dmg / .zip (Apple Silicon, arm64)
 npm run package:win    # .exe (portable)
 npm run package:linux  # AppImage + .deb
 ```
@@ -121,7 +122,9 @@ CI (`.github/workflows/release-desktop.yml`) проверяет типы, соб
 
 - **Серверное ядро:** [lesgravity/lessgravity-engine](https://github.com/lesgravity/lessgravity-engine) · образ [`ghcr.io/lesgravity/lessgravity-engine`](https://github.com/lesgravity/lessgravity-engine/pkgs/container/lessgravity-engine)
 - **Плагин интеграции для харнессов:** [lesgravity/lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin)
-- **Официальный плагин Antigravity:** [lesgravity/lessgravity-antigravity-fix](https://github.com/lesgravity/lessgravity-antigravity-fix)
+- **Обязательный плагин Antigravity (ставится автоматически):** [lesgravity/antigravity-fix](https://github.com/lesgravity/antigravity-fix)
+- **Telegram-бот (плагин сервера):** [lesgravity/lessgravity-tg-bot](https://github.com/lesgravity/lessgravity-tg-bot)
+- **Скиллы для создания плагинов:** [lesgravity/lessgravity-plugin-skills](https://github.com/lesgravity/lessgravity-plugin-skills)
 - **Релизы клиента:** [GitHub Releases](https://github.com/lesgravity/Lessgravity/releases)
 - **Участие и правила:** [CONTRIBUTING.md](./CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) · [Security Policy](https://github.com/lesgravity/.github/blob/main/SECURITY.md)
 

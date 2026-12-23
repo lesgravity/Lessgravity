@@ -487,6 +487,37 @@ export function App() {
     }
   }, [pcBridgeState?.rejectedCode])
 
+  // The PC registers after /api/auth/me was loaded (and possibly before the event stream is up),
+  // so pull the authoritative list of online PCs whenever this PC (dis)connects and periodically.
+  const authedForPcList = Boolean(auth)
+  useEffect(() => {
+    if (!client || !authedForPcList) return
+    let cancelled = false
+    const refresh = async () => {
+      try {
+        const res = await client.get<{ online?: boolean; clients?: OnlinePcBridgeClient[] }>("/api/pc-bridge/status")
+        if (cancelled || !Array.isArray(res?.clients)) return
+        setAuth((prev) =>
+          prev
+            ? {
+                ...prev,
+                user: { ...prev.user, onlinePcs: res.clients },
+                server: { ...prev.server, pcOnline: Boolean(res.online) },
+              }
+            : prev
+        )
+      } catch {
+        // transient network error — next tick retries
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 30_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [client, authedForPcList, pcBridgeState?.connected, pcBridgeState?.clientId])
+
   useEffect(() => {
     if (!client || !auth) {
       setUpdateStatus(null)
