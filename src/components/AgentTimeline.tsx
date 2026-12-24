@@ -1194,11 +1194,23 @@ export function groupSessionMessages(
       continue
     }
 
-    // Collect all consecutive non-user messages belonging to this single agent turn
+    // Collect consecutive non-user messages belonging to THIS single agent turn.
+    // Split cleanly after a completed final assistant reply (no toolCalls, visible content, next msg not a tool result)
+    // so if the user deletes a user message between two assistant replies, both replies stay distinct cards.
     const turnMsgs: SessionMessage[] = []
     while (i < messages.length && messages[i].role !== "user") {
-      turnMsgs.push(messages[i])
+      const cur = messages[i]
+      turnMsgs.push(cur)
       i++
+      if (
+        cur.role === "assistant" &&
+        (!cur.toolCalls || cur.toolCalls.length === 0) &&
+        Boolean(cur.content?.trim()) &&
+        i < messages.length &&
+        messages[i].role !== "tool"
+      ) {
+        break
+      }
     }
 
     const isLastBlock = i >= messages.length
@@ -1661,6 +1673,7 @@ interface AgentTurnCardProps {
   onCopy: (id: string, text: string) => void
   onRegenerate: (msg: SessionMessage) => void
   onRevert: (msg: SessionMessage) => void
+  onDelete?: (msg: SessionMessage) => void
   onFork?: (msg: SessionMessage) => void
   onOpenFile?: (path: string, isPc?: boolean) => void
   onInspectSubagent?: (subagentId: string) => void
@@ -1698,6 +1711,7 @@ export function AgentTurnCard({
   onCopy,
   onRegenerate,
   onRevert,
+  onDelete,
   onFork,
   onOpenFile,
   onInspectSubagent,
@@ -2790,11 +2804,25 @@ export function AgentTurnCard({
                 onClick={() => onRevert(revertAnchor)}
                 className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
                 title={L(
-                  "Удалить весь этот ход агента и откатить изменения файлов в песочнице",
-                  "Delete this agent turn and revert sandbox file changes"
+                  "Откатить диалог до этого шага и вернуть изменения файлов в песочнице",
+                  "Revert conversation to this step and roll back sandbox file changes"
                 )}
               >
                 <Undo2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {actionAnchor && onDelete && (
+              <button
+                type="button"
+                disabled={Boolean(isBusy)}
+                onClick={() => onDelete(actionAnchor)}
+                className="p-1.5 rounded-lg hover:bg-rose-500/15 hover:text-rose-300 cursor-pointer"
+                title={L(
+                  "Удалить только этот ответ (не удаляя ваш запрос, последующие сообщения и файлы)",
+                  "Delete only this reply (keeps your prompt, later messages, and files)"
+                )}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
           </div>

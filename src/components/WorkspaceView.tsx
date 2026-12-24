@@ -22,6 +22,7 @@ import {
   Send,
   Settings2,
   ShieldAlert,
+  Trash2,
   Undo2,
   Upload,
   X,
@@ -1262,7 +1263,16 @@ export function WorkspaceView({
         }
         const action = String(event.payload?.action || "")
         if (activeSessionId && event.sessionId === activeSessionId) {
-          if (action === "edited" || action === "reverted") {
+          if (action === "deleted") {
+            const removed = Array.isArray(event.payload?.removedIds)
+              ? new Set((event.payload!.removedIds as unknown[]).map((x) => String(x)))
+              : null
+            if (removed && removed.size > 0) {
+              setMessages((prev) => prev.filter((m) => !removed.has(m.id)))
+              setTurnIndex((prev) => prev.filter((t) => !removed.has(t.id)))
+              setTotalMessages((prev) => Math.max(0, prev - removed.size))
+            }
+          } else if (action === "edited" || action === "reverted") {
             loadSessionDetails(activeSessionId).catch(() => {})
           } else if (st === "idle" || st === "error" || event.type === "session.updated") {
             scheduleSandboxRefresh(activeSessionId, 300)
@@ -2284,6 +2294,34 @@ export function WorkspaceView({
       setLiveStage(null)
       setRunStartedAt(null)
       toast.error(err, tr("Не удалось перезапустить запрос", "Failed to restart request"))
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  async function handleDeleteSingleMessage(msg: SessionMessage, scope: "single" | "turn") {
+    if (!activeSessionId) return
+    setActionBusyId(msg.id)
+    try {
+      const res = await client.del<{ ok: boolean; removedMessages: number; removedIds: string[] }>(
+        `/api/sessions/${activeSessionId}/messages/${msg.id}?scope=${scope}`
+      )
+      const removedSet = new Set(res?.removedIds?.length ? res.removedIds : [msg.id])
+      setMessages((prev) => prev.filter((m) => !removedSet.has(m.id)))
+      setTurnIndex((prev) => prev.filter((t) => !removedSet.has(t.id)))
+      setTotalMessages((prev) => Math.max(0, prev - removedSet.size))
+      if (editingMsgId && removedSet.has(editingMsgId)) {
+        setEditingMsgId(null)
+      }
+      client
+        .get<{ context?: SessionContextStatus }>(`/api/sessions/${activeSessionId}/context`)
+        .then((r) => {
+          if (r?.context) setContextStatus(r.context)
+        })
+        .catch(() => {})
+      toast.info(tr("Сообщение удалено", "Message deleted"))
+    } catch (err) {
+      toast.error(err, tr("Не удалось удалить сообщение", "Failed to delete message"))
     } finally {
       setActionBusyId(null)
     }
@@ -3461,6 +3499,15 @@ export function WorkspaceView({
                                         setTemplatesModalOpen(true)
                                       },
                                     },
+                                    {
+                                      label: L("Удалить только это сообщение", "Delete only this message"),
+                                      separatorBefore: true,
+                                      danger: true,
+                                      icon: <Trash2 className="w-3.5 h-3.5" />,
+                                      onSelect: () => {
+                                        handleDeleteSingleMessage(m, "single").catch(() => {})
+                                      },
+                                    },
                                   ],
                                   {
                                     title: L("Сообщение", "Message"),
@@ -3717,11 +3764,25 @@ export function WorkspaceView({
                                 onClick={() => handleRevertMessage(m, true)}
                                 className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
                                 title={L(
-                                  "Отменить этот шаг и откатить изменения файлов в песочнице",
-                                  "Undo this step and revert sandbox file changes"
+                                  "Откатить диалог до этого шага и вернуть изменения файлов в песочнице",
+                                  "Revert conversation to this step and roll back sandbox file changes"
                                 )}
                               >
                                 <Undo2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={actionBusyId === m.id}
+                                onClick={() => {
+                                  handleDeleteSingleMessage(m, "single").catch(() => {})
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-rose-500/15 hover:text-rose-300 cursor-pointer"
+                                title={L(
+                                  "Удалить только это сообщение (не удаляя ответ, последующие сообщения и файлы)",
+                                  "Delete only this message (keeps replies, later messages, and files)"
+                                )}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           </div>
@@ -3760,6 +3821,9 @@ export function WorkspaceView({
                     onCopy={handleCopyText}
                     onRegenerate={handleRegenerateMessage}
                     onRevert={(msg) => handleRevertMessage(msg, true)}
+                    onDelete={(msg) => {
+                      handleDeleteSingleMessage(msg, "turn").catch(() => {})
+                    }}
                     onFork={(msg) => {
                       handleForkSession(msg.seq).catch(() => {})
                     }}
@@ -3788,6 +3852,7 @@ export function WorkspaceView({
           )}
           {!initialLoading && !sessionLoading && effectiveTurnIndex.length >= 2 && (
             <MessageScrubRail
+              sessionId={activeSessionId}
               turns={effectiveTurnIndex}
               loadedMinSeq={oldestSeq}
               scrollContainerRef={scrollRef}

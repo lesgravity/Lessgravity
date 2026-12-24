@@ -11,6 +11,7 @@ export interface SessionTurnNavItem {
 }
 
 interface MessageScrubRailProps {
+  sessionId?: string | null
   turns: SessionTurnNavItem[]
   loadedMinSeq: number | null
   scrollContainerRef: React.RefObject<HTMLDivElement | null>
@@ -145,6 +146,7 @@ function pickDayTitle(turns: SessionTurnNavItem[], fullDateLabel: string, fallba
  * - Navigation occurs strictly on click (hover never yanks scroll).
  */
 export function MessageScrubRail({
+  sessionId = null,
   turns,
   loadedMinSeq,
   scrollContainerRef,
@@ -153,8 +155,13 @@ export function MessageScrubRail({
 }: MessageScrubRailProps) {
   const { lang, locale, L } = useI18n()
   const outerRef = useRef<HTMLDivElement | null>(null)
+  const railBoxRef = useRef<HTMLDivElement | null>(null)
   const trackRef = useRef<HTMLDivElement | null>(null)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isRailHoveredRef = useRef(false)
+  const manualRailScrollUntilRef = useRef(0)
+  const prevSyncedActiveSeqRef = useRef<number | null>(null)
+  const initializedSessionKeyRef = useRef<string | null>(null)
 
   const [viewportHeight, setViewportHeight] = useState<number>(600)
   const [activeSeq, setActiveSeq] = useState<number | null>(null)
@@ -164,6 +171,7 @@ export function MessageScrubRail({
   const [canScrollDown, setCanScrollDown] = useState(false)
 
   const clearCloseTimer = useCallback(() => {
+    isRailHoveredRef.current = true
     if (closeTimerRef.current !== null) {
       clearTimeout(closeTimerRef.current)
       closeTimerRef.current = null
@@ -171,12 +179,15 @@ export function MessageScrubRail({
   }, [])
 
   const scheduleClosePopover = useCallback(() => {
-    clearCloseTimer()
+    isRailHoveredRef.current = false
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current)
+    }
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null
       setHoveredKey(null)
-    }, 240)
-  }, [clearCloseTimer])
+    }, 260)
+  }, [])
 
   useEffect(() => {
     return () => clearCloseTimer()
@@ -190,8 +201,11 @@ export function MessageScrubRail({
     setCanScrollDown(overflow && el.scrollTop + el.clientHeight < el.scrollHeight - 2)
   }, [])
 
+  const isVisible = turns.length >= 2
+
   // Measure the available chat height (between chat top and message composer)
   useEffect(() => {
+    if (!isVisible) return
     const outer = outerRef.current
     const container = scrollContainerRef.current
     const target = outer || container
@@ -210,7 +224,7 @@ export function MessageScrubRail({
     if (outer) ro.observe(outer)
     if (container && container !== outer) ro.observe(container)
     return () => ro.disconnect()
-  }, [scrollContainerRef, syncTrackScrollEdges])
+  }, [isVisible, scrollContainerRef, syncTrackScrollEdges])
 
   // Keep active indicator synced with the currently visible user prompt in the chat viewport
   const syncActiveFromScroll = useCallback(() => {
@@ -269,7 +283,7 @@ export function MessageScrubRail({
   const entries = useMemo<RailEntry[]>(() => {
     if (turns.length === 0) return []
 
-    const emptyFallback = L("Вложение / пустой запрос", "Attachment / empty prompt")
+    const emptyFallback = lang === "en" ? "Attachment / empty prompt" : "Вложение / пустой запрос"
     const todayKey = getLocalDayKey(new Date())
 
     const dayKeyOf = (t: SessionTurnNavItem) => {
@@ -342,7 +356,7 @@ export function MessageScrubRail({
     }
 
     return result
-  }, [turns, lang, locale, L])
+  }, [turns, lang, locale])
 
   // Sync track overflow state whenever entries or viewport height change
   useEffect(() => {
@@ -350,22 +364,29 @@ export function MessageScrubRail({
     return () => cancelAnimationFrame(id)
   }, [entries.length, viewportHeight, syncTrackScrollEdges])
 
-  // On initial mount / session switch with long rail, scroll rail to bottom so newest/today dots are immediately visible
-  const lastSessionFirstIdRef = useRef<string | null>(null)
-  const firstTurnId = turns[0]?.id ?? null
+  // On initial mount / session switch ONLY, scroll the rail once to the bottom so newest dots are visible.
+  // Never re-snap to bottom when messages are deleted/appended or while the user is browsing older days!
+  const sessionInitKey = sessionId ?? "__default__"
   useEffect(() => {
     const el = trackRef.current
     if (!el || entries.length === 0) return
-    if (lastSessionFirstIdRef.current !== firstTurnId) {
-      lastSessionFirstIdRef.current = firstTurnId
+    if (initializedSessionKeyRef.current !== sessionInitKey) {
+      initializedSessionKeyRef.current = sessionInitKey
+      manualRailScrollUntilRef.current = 0
+      prevSyncedActiveSeqRef.current = null
       el.scrollTop = el.scrollHeight
       syncTrackScrollEdges()
     }
-  }, [entries.length, firstTurnId, syncTrackScrollEdges])
+  }, [entries.length, sessionInitKey, syncTrackScrollEdges])
 
-  // Keep active pill/dot scrolled into view inside the rail when user scrolls the chat
+  // Keep active pill/dot visible inside the rail ONLY when `activeSeq` genuinely changes from scrolling
+  // the main chat feed — NEVER while the user is hovering or manually scrolling the rail!
   useEffect(() => {
     if (activeSeq === null) return
+    if (prevSyncedActiveSeqRef.current === activeSeq) return
+    prevSyncedActiveSeqRef.current = activeSeq
+    if (isRailHoveredRef.current || Date.now() < manualRailScrollUntilRef.current) return
+
     const track = trackRef.current
     if (!track || track.scrollHeight <= track.clientHeight + 2) return
     const activeEntry = entries.find((e) =>
@@ -378,27 +399,33 @@ export function MessageScrubRail({
     if (!btn) return
     const tRect = track.getBoundingClientRect()
     const bRect = btn.getBoundingClientRect()
-    if (bRect.top < tRect.top + 22 || bRect.bottom > tRect.bottom - 22) {
-      btn.scrollIntoView({ block: "nearest", behavior: "smooth" })
+    if (bRect.top < tRect.top + 22) {
+      const targetTop = Math.max(0, track.scrollTop - (tRect.top + 24 - bRect.top))
+      track.scrollTo({ top: targetTop, behavior: "smooth" })
+    } else if (bRect.bottom > tRect.bottom - 22) {
+      const targetTop = track.scrollTop + (bRect.bottom - (tRect.bottom - 24))
+      track.scrollTo({ top: targetTop, behavior: "smooth" })
     }
   }, [activeSeq, entries])
 
-  // Wheel over the rail: scroll the rail itself when it overflows; otherwise scroll the chat feed smoothly
+  // Wheel over the entire rail box: when the rail overflows, ALWAYS scroll ONLY the rail
+  // (never leak scroll at top/bottom to the chat behind it, which would fight the user and yank activeSeq!).
   useEffect(() => {
-    const track = trackRef.current
-    if (!track) return
+    if (!isVisible) return
+    const box = railBoxRef.current
+    if (!box) return
     const onWheel = (e: WheelEvent) => {
+      const track = trackRef.current
+      if (!track) return
       const overflows = track.scrollHeight > track.clientHeight + 2
       if (overflows) {
-        const atTop = track.scrollTop <= 1 && e.deltaY < 0
-        const atBottom = track.scrollTop + track.clientHeight >= track.scrollHeight - 1 && e.deltaY > 0
-        if (!atTop && !atBottom) {
-          e.preventDefault()
-          const dy = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaY
-          track.scrollTop += dy
-          syncTrackScrollEdges()
-          return
-        }
+        e.preventDefault()
+        e.stopPropagation()
+        manualRailScrollUntilRef.current = Date.now() + 5000
+        const dy = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaY
+        track.scrollTop += dy
+        syncTrackScrollEdges()
+        return
       }
       const container = scrollContainerRef.current
       if (!container) return
@@ -411,14 +438,15 @@ export function MessageScrubRail({
             : e.deltaY
       container.scrollTop += deltaY
     }
-    track.addEventListener("wheel", onWheel, { passive: false })
-    return () => track.removeEventListener("wheel", onWheel)
-  }, [scrollContainerRef, syncTrackScrollEdges])
+    box.addEventListener("wheel", onWheel, { passive: false })
+    return () => box.removeEventListener("wheel", onWheel)
+  }, [isVisible, scrollContainerRef, syncTrackScrollEdges])
 
   const scrollTrackBy = useCallback(
     (delta: number) => {
       const el = trackRef.current
       if (!el) return
+      manualRailScrollUntilRef.current = Date.now() + 5000
       el.scrollBy({ top: delta, behavior: "smooth" })
       setTimeout(syncTrackScrollEdges, 180)
     },
@@ -557,6 +585,7 @@ export function MessageScrubRail({
 
       {/* Sleek vertical rail with top/bottom scroll chevrons, vertical day capsules, and today message dots */}
       <div
+        ref={railBoxRef}
         onMouseEnter={clearCloseTimer}
         onMouseLeave={scheduleClosePopover}
         role="navigation"

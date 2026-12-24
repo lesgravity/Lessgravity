@@ -615,17 +615,7 @@ export function SessionsSidebar({
         ) : projects.length === 0 && sessions.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-zinc-500 space-y-3">
             <div>{L("Нет сессий", "No sessions")}</div>
-            {onOpenGlobalSearch && (
-            <button
-              type="button"
-              onClick={onOpenGlobalSearch}
-              className="p-1.5 rounded-lg bg-violet-500/12 hover:bg-violet-500/22 text-violet-300 border border-violet-500/25 transition cursor-pointer"
-              title={L("Полнотекстовый поиск по всем сессиям (⌘⇧F)", "Full-text search across all sessions (⌘⇧F)")}
-            >
-              <Search className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {onOpenImport && (
+            {onOpenImport && (
               <button
                 type="button"
                 onClick={onOpenImport}
