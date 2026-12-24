@@ -19,6 +19,7 @@ import {
   Filter,
   Folder,
   FolderOpen,
+  GitBranch,
   GripVertical,
   Link2,
   Loader2,
@@ -42,6 +43,7 @@ import type {
 } from "../../types"
 import { formatAttachmentSize, type SandboxFileItem } from "./workspace-utils"
 import { CodeLines } from "./CodeView"
+import { GitPanel } from "./GitPanel"
 import { SubagentsPanel, type SubagentLiveBuffer } from "./SubagentsPanel"
 import { TerminalPanel } from "./TerminalPanel"
 import { MarkdownContent } from "../MarkdownContent"
@@ -232,6 +234,8 @@ function FileIcon({ name }: { name: string }) {
   return <File className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
 }
 
+export type SandboxInspectorTab = "files" | "git" | "terminals" | "subagents"
+
 interface SandboxInspectorProps {
   width: number
   fullWidth?: boolean
@@ -257,8 +261,12 @@ interface SandboxInspectorProps {
   onEditableDraftChange: (val: string) => void
   onSaveEditableDraft: () => void
   onClosePreview: () => void
-  activeTab?: "files" | "terminals" | "subagents"
-  onActiveTabChange?: (tab: "files" | "terminals" | "subagents") => void
+  activeTab?: SandboxInspectorTab
+  onActiveTabChange?: (tab: SandboxInspectorTab) => void
+  gitDirtyCount?: number
+  gitRefreshTick?: number
+  onGitChanged?: () => void
+  onOpenGitSettings?: () => void
   canUseSandbox?: boolean
   subagents?: SubagentRunSummary[]
   subagentPeerMessages?: SubagentPeerMessage[]
@@ -300,6 +308,10 @@ export function SandboxInspector({
   onClosePreview,
   activeTab: controlledTab,
   onActiveTabChange,
+  gitDirtyCount,
+  gitRefreshTick,
+  onGitChanged,
+  onOpenGitSettings,
   canUseSandbox = true,
   subagents = [],
   subagentPeerMessages = [],
@@ -314,12 +326,12 @@ export function SandboxInspector({
   sandboxPath,
 }: SandboxInspectorProps) {
   const { L } = useI18n()
-  const [internalTab, setInternalTab] = useState<"files" | "terminals" | "subagents">(
+  const [internalTab, setInternalTab] = useState<SandboxInspectorTab>(
     canUseSandbox ? "files" : "subagents"
   )
   const rawActiveTab = controlledTab ?? internalTab
   const activeTab = !canUseSandbox ? "subagents" : rawActiveTab
-  const setActiveTab = (next: "files" | "terminals" | "subagents") => {
+  const setActiveTab = (next: SandboxInspectorTab) => {
     setInternalTab(next)
     onActiveTabChange?.(next)
   }
@@ -754,7 +766,7 @@ export function SandboxInspector({
       style={fullWidth ? undefined : { width }}
       className={`${fullWidth ? "w-full h-full" : "shrink-0"} border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0 lg-panel-right`}
     >
-      {/* Header with Files / Terminals / Subagents switcher (balanced compact pills so labels never clip) */}
+      {/* Header with Files / Git / Terminals / Subagents switcher (balanced compact pills so labels never clip) */}
       <div className="px-2 py-2 border-b border-white/[0.06] flex items-center justify-between gap-1 min-w-0">
         <div className="flex-1 min-w-0 flex items-center gap-0.5 p-0.5 rounded-lg bg-[#090a10] border border-white/[0.06]">
           {canUseSandbox && (
@@ -770,10 +782,32 @@ export function SandboxInspector({
                 }`}
               >
                 <FileCode2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span>{L("Файлы", "Files")}</span>
+                <span className="truncate">{L("Файлы", "Files")}</span>
                 {fileCount > 0 && (
                   <span className="px-1 rounded bg-cyan-500/15 text-cyan-300 text-[9px] font-mono tabular-nums shrink-0">
                     {fileCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("git")}
+                title={
+                  (gitDirtyCount ?? 0) > 0
+                    ? L(`Git (${gitDirtyCount} изм.)`, `Git (${gitDirtyCount} changed)`)
+                    : "Git"
+                }
+                className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
+                  activeTab === "git"
+                    ? "bg-violet-600/25 text-white border border-violet-500/35"
+                    : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+                }`}
+              >
+                <GitBranch className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">Git</span>
+                {(gitDirtyCount ?? 0) > 0 && (
+                  <span className="px-1 rounded bg-amber-500/20 text-amber-300 text-[9px] font-mono tabular-nums shrink-0">
+                    {gitDirtyCount}
                   </span>
                 )}
               </button>
@@ -792,7 +826,7 @@ export function SandboxInspector({
                 }`}
               >
                 <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span>{L("Терминалы", "Terminals")}</span>
+                <span className="truncate">{L("Терминалы", "Terminals")}</span>
                 {activeTerminalCount > 0 && (
                   <span className="px-1 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono tabular-nums shrink-0">
                     {activeTerminalCount}
@@ -823,7 +857,7 @@ export function SandboxInspector({
                 runningSubagentCount > 0 ? "text-zinc-100 animate-pulse" : "text-zinc-400"
               }`}
             />
-            <span>{L("Сабагенты", "Subagents")}</span>
+            <span className="truncate">{L("Сабагенты", "Subagents")}</span>
             {(runningSubagentCount > 0 || subagents.length > 0) && (
               <span className="px-1 rounded bg-white/[0.08] text-zinc-200 text-[9px] font-mono tabular-nums shrink-0">
                 {runningSubagentCount > 0 ? runningSubagentCount : subagents.length}
@@ -841,7 +875,17 @@ export function SandboxInspector({
         </button>
       </div>
 
-      {activeTab === "terminals" && canUseSandbox ? (
+      {activeTab === "git" && canUseSandbox ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
+          <GitPanel
+            client={client}
+            sessionId={activeSessionId}
+            refreshTick={gitRefreshTick}
+            onChanged={onGitChanged}
+            onOpenGitSettings={onOpenGitSettings}
+          />
+        </div>
+      ) : activeTab === "terminals" && canUseSandbox ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
           <TerminalPanel
             client={client}

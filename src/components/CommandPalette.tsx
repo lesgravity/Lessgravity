@@ -176,6 +176,7 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
 
   const shortcuts: Array<[string, string]> = [
     [`${mod}K`, L("Командная палитра", "Command palette")],
+    [`${mod}⇧F`, L("Поиск по всем сессиям", "Global search across all sessions")],
     [`${mod}N`, L("Новая сессия агента", "New agent session")],
     [`${mod}B`, L("Скрыть / показать панель сессий", "Toggle sessions sidebar")],
     [`${mod}\\`, L("Скрыть / показать песочницу", "Toggle sandbox inspector")],
@@ -195,6 +196,7 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
     ["/settings", L("Настройки текущей сессии", "Current session settings")],
     ["/export", L("Экспортировать чат в Markdown (.md)", "Export chat to Markdown (.md)")],
     ["/stop", L("Остановить выполнение агента", "Stop agent run")],
+    ["/<slug>", L("Вставить сохранённый шаблон промпта", "Insert a saved prompt template")],
   ]
 
   return (

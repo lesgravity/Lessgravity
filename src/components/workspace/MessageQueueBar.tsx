@@ -1,19 +1,26 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   ArrowDown,
   ArrowUp,
+  CalendarClock,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   GripVertical,
+  Laptop,
   ListOrdered,
   Paperclip,
+  Pause,
   Pencil,
   Play,
+  Repeat,
   Trash2,
   X,
+  Zap,
 } from "lucide-react"
-import type { QueuedSessionMessage } from "../../types"
+import type { QueueMessageTrigger, QueuedSessionMessage } from "../../types"
 import { useI18n } from "../../i18n"
 
 interface MessageQueueBarProps {
@@ -21,9 +28,148 @@ interface MessageQueueBarProps {
   isRunning: boolean
   busy?: boolean
   onEdit: (itemId: string, content: string) => Promise<void> | void
+  onToggleTriggerPause?: (itemId: string, paused: boolean) => Promise<void> | void
   onDelete: (itemId: string) => Promise<void> | void
   onReorder: (orderedIds: string[]) => Promise<void> | void
   onRunNext?: (itemId?: string) => Promise<void> | void
+}
+
+function formatTriggerCountdown(
+  fireAt: string | null | undefined,
+  nowMs: number,
+  locale: string,
+  L: (ru: string, en: string) => string
+): string {
+  if (!fireAt) return ""
+  const ts = Date.parse(fireAt)
+  if (!Number.isFinite(ts)) return ""
+  const diffMs = ts - nowMs
+  if (diffMs <= 0) return L("сейчас", "due now")
+  const mins = Math.ceil(diffMs / 60_000)
+  if (mins < 60) return L(`через ${mins}м`, `in ${mins}m`)
+  const hrs = Math.floor(mins / 60)
+  const remM = mins % 60
+  if (hrs < 24) return L(`через ${hrs}ч ${remM}м`, `in ${hrs}h ${remM}m`)
+  return new Date(ts).toLocaleString(locale, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+}
+
+function TriggerBadge({
+  trigger,
+  nowMs,
+}: {
+  trigger: QueueMessageTrigger
+  nowMs: number
+}) {
+  const { L, locale } = useI18n()
+  const paused = Boolean(trigger.paused)
+
+  if (trigger.kind === "delay") {
+    const countdown = formatTriggerCountdown(trigger.fireAt, nowMs, locale, L)
+    return (
+      <span
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${
+          paused
+            ? "bg-zinc-500/10 border-zinc-500/25 text-zinc-400"
+            : "bg-amber-500/15 border-amber-500/35 text-amber-200"
+        }`}
+        title={trigger.fireAt ? new Date(trigger.fireAt).toLocaleString(locale) : undefined}
+      >
+        <Clock className="w-2.5 h-2.5 shrink-0" />
+        <span className="truncate max-w-[200px]">
+          {trigger.label || L("Отложено", "Scheduled")}
+          {countdown ? ` · ${countdown}` : ""}
+        </span>
+      </span>
+    )
+  }
+
+  if (trigger.kind === "cron") {
+    const nextStr = formatTriggerCountdown(trigger.fireAt, nowMs, locale, L)
+    return (
+      <span
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${
+          paused
+            ? "bg-zinc-500/10 border-zinc-500/25 text-zinc-400"
+            : "bg-cyan-500/15 border-cyan-500/35 text-cyan-200"
+        }`}
+        title={
+          trigger.fireAt
+            ? `${L("Следующий запуск:", "Next run:")} ${new Date(trigger.fireAt).toLocaleString(locale)}`
+            : trigger.cronExpr
+        }
+      >
+        <Repeat className="w-2.5 h-2.5 shrink-0" />
+        <span className="font-mono">{trigger.cronExpr}</span>
+        {nextStr && <span className="opacity-80">· {nextStr}</span>}
+        {Number(trigger.fireCount || 0) > 0 && (
+          <span className="opacity-70 font-mono">×{trigger.fireCount}</span>
+        )}
+      </span>
+    )
+  }
+
+  if (trigger.kind === "quota_reset") {
+    const pct = trigger.minQuotaPct ?? 15
+    const who = trigger.accountName ? ` (${trigger.accountName})` : ""
+    return (
+      <span
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${
+          paused
+            ? "bg-zinc-500/10 border-zinc-500/25 text-zinc-400"
+            : "bg-emerald-500/15 border-emerald-500/35 text-emerald-200"
+        }`}
+      >
+        <Zap className="w-2.5 h-2.5 shrink-0" />
+        <span className="truncate max-w-[240px]">
+          {trigger.waitForReset
+            ? L(`Сброс квоты ≥${pct}%${who}`, `Quota reset ≥${pct}%${who}`)
+            : L(`Квота ≥${pct}%${who}`, `Quota ≥${pct}%${who}`)}
+        </span>
+      </span>
+    )
+  }
+
+  if (trigger.kind === "pc_online") {
+    const pcLabel = trigger.pcName ? ` (${trigger.pcName})` : ""
+    return (
+      <span
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${
+          paused
+            ? "bg-zinc-500/10 border-zinc-500/25 text-zinc-400"
+            : "bg-sky-500/15 border-sky-500/35 text-sky-200"
+        }`}
+      >
+        <Laptop className="w-2.5 h-2.5 shrink-0" />
+        <span className="truncate max-w-[200px]">
+          {L(`Когда ПК онлайн${pcLabel}`, `When PC online${pcLabel}`)}
+        </span>
+      </span>
+    )
+  }
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${
+        paused
+          ? "bg-zinc-500/10 border-zinc-500/25 text-zinc-400"
+          : "bg-violet-500/15 border-violet-500/35 text-violet-200"
+      }`}
+    >
+      <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+      <span className="truncate max-w-[220px]">
+        {L(
+          `После «${trigger.targetSessionTitle || "сессии"}»`,
+          `After "${trigger.targetSessionTitle || "session"}"`
+        )}
+      </span>
+    </span>
+  )
 }
 
 export function MessageQueueBar({
@@ -31,6 +177,7 @@ export function MessageQueueBar({
   isRunning,
   busy,
   onEdit,
+  onToggleTriggerPause,
   onDelete,
   onReorder,
   onRunNext,
@@ -42,6 +189,17 @@ export function MessageQueueBar({
   const [savingId, setSavingId] = useState<string | null>(null)
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: string; position: "before" | "after" } | null>(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  const scheduledCount = queue.filter((q) => Boolean(q.trigger)).length
+  const plainCount = queue.length - scheduledCount
+
+  // Lightweight 30s ticker only while countdown triggers exist in the queue
+  useEffect(() => {
+    if (!queue.some((q) => q.trigger?.kind === "delay" || q.trigger?.kind === "cron")) return
+    const t = setInterval(() => setNowMs(Date.now()), 30_000)
+    return () => clearInterval(t)
+  }, [queue])
 
   if (queue.length === 0) return null
 
@@ -90,12 +248,26 @@ export function MessageQueueBar({
           onClick={() => setCollapsed((v) => !v)}
           className="flex items-center gap-2 min-w-0 text-left cursor-pointer group"
         >
-          <ListOrdered className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-          <span className="text-xs font-semibold text-zinc-100">{L("Очередь сообщений", "Message queue")}</span>
+          {scheduledCount > 0 && plainCount === 0 ? (
+            <CalendarClock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          ) : (
+            <ListOrdered className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+          )}
+          <span className="text-xs font-semibold text-zinc-100">
+            {scheduledCount > 0 && plainCount === 0
+              ? L("Отложенные / по событию", "Scheduled / Event queue")
+              : L("Очередь сообщений", "Message queue")}
+          </span>
           <span className="px-1.5 py-0.5 rounded-md bg-violet-500/25 border border-violet-500/35 text-[10px] font-mono font-semibold text-violet-200 tabular-nums">
             {queue.length}
           </span>
-          {!isRunning && (
+          {scheduledCount > 0 && plainCount > 0 && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-[10px] font-medium text-amber-200">
+              <CalendarClock className="w-2.5 h-2.5" />
+              {scheduledCount} {L("по событию", "event")}
+            </span>
+          )}
+          {!isRunning && plainCount > 0 && (
             <span className="text-[10px] text-zinc-500 hidden sm:inline">{L("Пауза", "Paused")}</span>
           )}
           {collapsed ? (
@@ -105,11 +277,14 @@ export function MessageQueueBar({
           )}
         </button>
 
-        {!isRunning && onRunNext && (
+        {!isRunning && onRunNext && plainCount > 0 && (
           <button
             type="button"
             disabled={busy}
-            onClick={() => onRunNext()}
+            onClick={() => {
+              const firstPlain = queue.find((q) => !q.trigger)
+              onRunNext(firstPlain?.id)
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600/30 hover:bg-violet-600/45 disabled:opacity-40 border border-violet-500/40 text-[11px] font-semibold text-violet-100 cursor-pointer shrink-0 transition"
             title={L("Запустить первое сообщение из очереди", "Run first queued message")}
           >
@@ -120,12 +295,13 @@ export function MessageQueueBar({
 
       {/* Queue Items */}
       {!collapsed && (
-        <div className="max-h-52 overflow-y-auto divide-y divide-white/[0.05]">
+        <div className="max-h-60 overflow-y-auto divide-y divide-white/[0.05]">
           {queue.map((item, idx) => {
             const isEditing = editingId === item.id
             const isDragged = draggedId === item.id
             const showBefore = dropTarget?.id === item.id && dropTarget.position === "before"
             const showAfter = dropTarget?.id === item.id && dropTarget.position === "after"
+            const trig = item.trigger || null
 
             return (
               <div
@@ -170,7 +346,7 @@ export function MessageQueueBar({
                 }}
                 className={`group relative px-3 py-2 transition-all ${
                   isDragged ? "opacity-40 bg-violet-500/10" : "hover:bg-white/[0.025]"
-                } ${showBefore ? "border-t-2 border-t-violet-400" : ""} ${
+                } ${trig?.paused ? "opacity-65" : ""} ${showBefore ? "border-t-2 border-t-violet-400" : ""} ${
                   showAfter ? "border-b-2 border-b-violet-400" : ""
                 }`}
               >
@@ -227,14 +403,25 @@ export function MessageQueueBar({
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="text-xs text-zinc-200 line-clamp-2 whitespace-pre-wrap break-words leading-snug">
-                        {item.content || <span className="italic text-zinc-500">{L("(только вложения)", "(attachments only)")}</span>}
+                        {item.content || (
+                          <span className="italic text-zinc-500">
+                            {L("(только вложения)", "(attachments only)")}
+                          </span>
+                        )}
                       </div>
-                      {(item.attachments && item.attachments.length > 0) || item.model ? (
+                      {(trig || (item.attachments && item.attachments.length > 0) || item.model) && (
                         <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {trig && <TriggerBadge trigger={trig} nowMs={nowMs} />}
+                          {trig?.paused && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-700/50 text-zinc-300">
+                              {L("На паузе", "Paused")}
+                            </span>
+                          )}
                           {item.attachments && item.attachments.length > 0 && (
                             <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400">
                               <Paperclip className="w-2.5 h-2.5" />
-                              {item.attachments.length} {L("файл.", item.attachments.length === 1 ? "file" : "files")}
+                              {item.attachments.length}{" "}
+                              {L("файл.", item.attachments.length === 1 ? "file" : "files")}
                             </span>
                           )}
                           {item.model && (
@@ -243,11 +430,29 @@ export function MessageQueueBar({
                             </span>
                           )}
                         </div>
-                      ) : null}
+                      )}
                     </div>
 
                     {/* Row actions */}
-                    <div className="flex items-center gap-0.5 shrink-0 opacity-75 group-hover:opacity-100 transition">
+                    <div className="flex items-center gap-0.5 shrink-0 opacity-80 group-hover:opacity-100 transition">
+                      {trig && onToggleTriggerPause && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleTriggerPause(item.id, !trig.paused)}
+                          className={`p-1 rounded-md cursor-pointer transition ${
+                            trig.paused
+                              ? "text-amber-300 hover:bg-amber-500/15"
+                              : "text-zinc-400 hover:text-amber-200 hover:bg-white/[0.06]"
+                          }`}
+                          title={
+                            trig.paused
+                              ? L("Возобновить триггер", "Resume trigger")
+                              : L("Поставить триггер на паузу", "Pause trigger")
+                          }
+                        >
+                          {trig.paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                        </button>
+                      )}
                       {queue.length > 1 && (
                         <>
                           <button

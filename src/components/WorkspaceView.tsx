@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   ArrowDown,
+  BookMarked,
   Bot,
   Check,
   Copy,
@@ -11,6 +12,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  GitFork,
   Loader2,
   PanelLeftOpen,
   PanelRightOpen,
@@ -48,14 +50,17 @@ import {
 import { ResizeHandle, useResizableWidth } from "./ResizeHandle"
 import { ProjectModal, SessionSettingsModal } from "./WorkspaceModals"
 import { AgentQuestionCard } from "./workspace/AgentQuestionCard"
+import { GlobalSearchModal } from "./workspace/GlobalSearchModal"
 import { MessageQueueBar } from "./workspace/MessageQueueBar"
 import { MessageScrubRail, type SessionTurnNavItem } from "./workspace/MessageScrubRail"
 import { PlanTrackerWidget } from "./workspace/PlanTrackerWidget"
 import { PromptComposer } from "./workspace/PromptComposer"
+import { PromptTemplatesModal } from "./workspace/PromptTemplatesModal"
 import {
   classifySandboxPreviewKind,
   SANDBOX_DRAG_MIME,
   SandboxInspector,
+  type SandboxInspectorTab,
   type SandboxPreviewState,
 } from "./workspace/SandboxInspector"
 import { SessionImportModal } from "./workspace/SessionImportModal"
@@ -85,15 +90,21 @@ import type {
   AgentSession,
   ChatAttachment,
   EffortLevel,
+  GlobalSearchHit,
   HarnessExecutionTarget,
   HarnessId,
   HarnessRecord,
+  OnlinePcBridgeClient,
   PcApproval,
   PcBridgeState,
   PcPermissionMode,
+  PromptTemplateRecord,
+  QueueMessageTrigger,
   QueuedSessionMessage,
   RequestClientContext,
+  SanitizedAccount,
   ServerSettings,
+  SessionGitRepoSummary,
   SessionMessage,
   SessionPlan,
   SessionSubagentsSnapshot,
@@ -112,9 +123,11 @@ interface WorkspaceViewProps {
   quotas?: UserQuotas
   pcBridgeState: PcBridgeState | null
   serverPcOnline: boolean
+  onlinePcs?: OnlinePcBridgeClient[]
   onTogglePcBridge: (enabled: boolean) => void
   onGoToAccounts?: () => void
   onGoToPlugins?: () => void
+  onOpenGitSettings?: () => void
   onInitialReady?: () => void
 }
 
@@ -126,9 +139,11 @@ export function WorkspaceView({
   quotas,
   pcBridgeState,
   serverPcOnline,
+  onlinePcs = [],
   onTogglePcBridge,
   onGoToAccounts,
   onGoToPlugins,
+  onOpenGitSettings,
   onInitialReady,
 }: WorkspaceViewProps) {
   const { L, lang, locale } = useI18n()
@@ -164,6 +179,24 @@ export function WorkspaceView({
   const [settingsSession, setSettingsSession] = useState<AgentSession | null>(null)
   const [resourcesOpen, setResourcesOpen] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false)
+  const [templatesInitialDraft, setTemplatesInitialDraft] = useState<{
+    title?: string
+    content?: string
+    slug?: string
+  } | null>(null)
+  const [promptTemplates, setPromptTemplates] = useState<PromptTemplateRecord[]>([])
+  const [selectedTemplateTrigger, setSelectedTemplateTrigger] = useState<{
+    template: PromptTemplateRecord
+    nonce: number
+    alreadyCounted?: boolean
+  } | null>(null)
+  const [userAccounts, setUserAccounts] = useState<SanitizedAccount[]>([])
+  const [gitDirtyCount, setGitDirtyCount] = useState(0)
+  const [gitRefreshTick, setGitRefreshTick] = useState(0)
+  const [forkingSession, setForkingSession] = useState(false)
+  const crossSessionJumpRef = useRef<{ sessionId: string; seq: number } | null>(null)
   const [terminals, setTerminals] = useState<SessionTerminalInfo[]>([])
   const [activeTempDir, setActiveTempDir] = useState<{
     path: string
@@ -258,7 +291,7 @@ export function WorkspaceView({
   }, [isMobile])
   const sessionsPanel = useResizableWidth("lg:panel:sessionsWidth", 256, 190, 440)
   const sandboxPanel = useResizableWidth("lg:panel:sandboxWidth", 380, 280, 840)
-  const [rightPanelTab, setRightPanelTab] = useState<"files" | "terminals" | "subagents">(
+  const [rightPanelTab, setRightPanelTab] = useState<SandboxInspectorTab>(
     canUseSandbox ? "files" : "subagents"
   )
   const [subagentRuns, setSubagentRuns] = useState<SubagentRunSummary[]>([])
@@ -653,6 +686,36 @@ export function WorkspaceView({
         setSelectedEffort(detail.session.metadata.reasoningEffort)
       }
       setSandboxFiles(filesRes.files || [])
+      if (canUseSandbox) {
+        client
+          .get<{ repos?: SessionGitRepoSummary[] }>(`/api/sessions/${sessionId}/git/repos`)
+          .then((r) => {
+            if (activeSessionIdRef.current !== sessionId) return
+            const dirty = (r.repos || []).reduce((acc, repo) => acc + (repo.dirtyCount || 0), 0)
+            setGitDirtyCount(dirty)
+          })
+          .catch(() => {
+            if (activeSessionIdRef.current === sessionId) setGitDirtyCount(0)
+          })
+      }
+      // Honor cross-session jump requested from Global Search (⌘⇧F)
+      const crossJump = crossSessionJumpRef.current
+      if (crossJump && crossJump.sessionId === sessionId) {
+        crossSessionJumpRef.current = null
+        pendingInstantScrollRef.current = false
+        pendingJumpToSeqRef.current = crossJump.seq
+        const loadedOldest =
+          typeof detail.oldestSeq === "number"
+            ? detail.oldestSeq
+            : nextMsgs.length > 0
+              ? nextMsgs[0].seq
+              : null
+        if (detail.hasMoreMessages && loadedOldest !== null && crossJump.seq < loadedOldest) {
+          setTimeout(() => {
+            handleLoadOlderMessages({ downToSeq: crossJump.seq }).catch(() => {})
+          }, 0)
+        }
+      }
     } catch (err) {
       if (sessionLoadSeqRef.current === loadSeq) {
         toast.error(err, tr("Не удалось загрузить сессию", "Failed to load session"))
@@ -753,10 +816,24 @@ export function WorkspaceView({
     }
   }
 
+  function findElementForSeq(el: HTMLElement, targetSeq: number): HTMLElement | null {
+    const exactUser = el.querySelector<HTMLElement>(`[data-lg-user-seq="${targetSeq}"]`)
+    if (exactUser) return exactUser
+    const turns = el.querySelectorAll<HTMLElement>("[data-lg-turn-min-seq]")
+    for (const node of turns) {
+      const minSeq = Number(node.dataset.lgTurnMinSeq)
+      const maxSeq = Number(node.dataset.lgTurnMaxSeq)
+      if (Number.isFinite(minSeq) && Number.isFinite(maxSeq) && targetSeq >= minSeq && targetSeq <= maxSeq) {
+        return node
+      }
+    }
+    return null
+  }
+
   function handleJumpToTurnSeq(targetSeq: number) {
     const el = scrollRef.current
     if (el) {
-      const existing = el.querySelector<HTMLElement>(`[data-lg-user-seq="${targetSeq}"]`)
+      const existing = findElementForSeq(el, targetSeq)
       if (existing) {
         pendingJumpToSeqRef.current = null
         suppressAutoScrollOnceRef.current = true
@@ -782,6 +859,63 @@ export function WorkspaceView({
       handleLoadOlderMessages({ downToSeq: targetSeq }).catch(() => {})
     }
   }
+
+  function handleSelectGlobalSearchHit(hit: GlobalSearchHit) {
+    if (!hit.sessionId) return
+    const targetSeq = typeof hit.seq === "number" && hit.seq > 0 ? hit.seq : null
+    if (hit.sessionId === activeSessionId) {
+      if (targetSeq !== null) handleJumpToTurnSeq(targetSeq)
+      return
+    }
+    if (targetSeq !== null) {
+      crossSessionJumpRef.current = { sessionId: hit.sessionId, seq: targetSeq }
+    } else {
+      crossSessionJumpRef.current = null
+    }
+    setActiveSessionId(hit.sessionId)
+    if (isMobile) setShowSessionsPane(false)
+  }
+
+  async function refreshGitDirtyCount(sessionId: string) {
+    if (!canUseSandbox) return
+    try {
+      const r = await client.get<{ repos?: SessionGitRepoSummary[] }>(`/api/sessions/${sessionId}/git/repos`)
+      if (activeSessionIdRef.current !== sessionId) return
+      const dirty = (r.repos || []).reduce((acc, repo) => acc + (repo.dirtyCount || 0), 0)
+      setGitDirtyCount(dirty)
+    } catch {
+      // ignore
+    }
+  }
+
+  async function refreshPromptTemplates() {
+    try {
+      const res = await client.get<{ templates?: PromptTemplateRecord[] }>("/api/templates")
+      if (Array.isArray(res?.templates)) setPromptTemplates(res.templates)
+    } catch {
+      // ignore
+    }
+  }
+
+  async function refreshUserAccountsForTriggers() {
+    try {
+      const res = await client.get<{ accounts?: SanitizedAccount[] }>("/api/accounts")
+      if (Array.isArray(res?.accounts)) setUserAccounts(res.accounts)
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    refreshPromptTemplates().catch(() => {})
+    refreshUserAccountsForTriggers().catch(() => {})
+  }, [client])
+
+  useEffect(() => {
+    if (openPicker === "schedule") {
+      refreshUserAccountsForTriggers().catch(() => {})
+    }
+  }, [openPicker])
 
   async function refreshSandboxFiles(sessionId: string) {
     const r = await client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`)
@@ -939,6 +1073,7 @@ export function WorkspaceView({
       setSelectedSubagentId(null)
       setSelectedSubagentDetail(null)
       setSubagentLiveBuffers({})
+      setGitDirtyCount(0)
       loadSessionDetails(activeSessionId, { jumpToBottom: true }).catch(() => {})
     } else {
       setSessionLoading(false)
@@ -1062,6 +1197,10 @@ export function WorkspaceView({
         if (Array.isArray(nextQueue)) {
           setQueuedMessages(nextQueue as QueuedSessionMessage[])
         }
+      } else if (event.type === "session.git" && event.sessionId === activeSessionId) {
+        setGitRefreshTick((n) => n + 1)
+        refreshGitDirtyCount(activeSessionId).catch(() => {})
+        scheduleSandboxRefresh(activeSessionId, 250)
       } else if (event.type === "session.question" && event.sessionId === activeSessionId) {
         const q = event.payload?.question as AgentQuestionPrompt | undefined
         if (q) setPendingQuestion(q)
@@ -1268,7 +1407,7 @@ export function WorkspaceView({
     if (!el) return
     if (pendingJumpToSeqRef.current !== null) {
       const targetSeq = pendingJumpToSeqRef.current
-      const target = el.querySelector<HTMLElement>(`[data-lg-user-seq="${targetSeq}"]`)
+      const target = findElementForSeq(el, targetSeq)
       if (target) {
         pendingJumpToSeqRef.current = null
         prependScrollRestoreRef.current = null
@@ -1389,6 +1528,16 @@ export function WorkspaceView({
         handleExportSessionJson(activeSession.id).catch(() => {})
       } else if (detail.type === "open_session_import") {
         setImportModalOpen(true)
+      } else if (detail.type === "global_search") {
+        setGlobalSearchOpen(true)
+      } else if (detail.type === "open_templates") {
+        setTemplatesInitialDraft(null)
+        setTemplatesModalOpen(true)
+      } else if (detail.type === "open_git") {
+        if (canUseSandbox) {
+          toggleSandboxPane(true)
+          setRightPanelTab("git")
+        }
       } else if (detail.type === "refresh_sessions") {
         loadSessionsAndModels().catch(() => {})
       }
@@ -1399,7 +1548,7 @@ export function WorkspaceView({
         setOpenPicker(null)
         return
       }
-      if (projectModalState.open || settingsSession || lightboxImage) return
+      if (projectModalState.open || settingsSession || lightboxImage || globalSearchOpen || templatesModalOpen) return
       if (activeSession?.status === "running") {
         handleStop().catch(() => {})
       }
@@ -1418,6 +1567,9 @@ export function WorkspaceView({
     projectModalState.open,
     settingsSession,
     lightboxImage,
+    globalSearchOpen,
+    templatesModalOpen,
+    canUseSandbox,
     messages,
   ])
 
@@ -1829,6 +1981,98 @@ export function WorkspaceView({
     }
   }
 
+  async function handleForkSession(upToSeq?: number) {
+    if (!activeSessionId || forkingSession) return
+    setForkingSession(true)
+    try {
+      const res = await client.post<{ session: AgentSession; copiedMessages: number }>(
+        `/api/sessions/${activeSessionId}/fork`,
+        typeof upToSeq === "number" ? { upToSeq } : {}
+      )
+      if (res?.session) {
+        setSessions((prev) => [res.session, ...prev.filter((s) => s.id !== res.session.id)])
+        if (res.session.projectId) {
+          setCollapsedProjects((prev) => ({ ...prev, [res.session.projectId!]: false }))
+        }
+        setActiveSessionId(res.session.id)
+        toast.success(
+          tr(
+            `Создано ответвление «${res.session.title}» (${res.copiedMessages ?? 0} сообщ.)`,
+            `Forked session "${res.session.title}" (${res.copiedMessages ?? 0} msgs)`
+          )
+        )
+      }
+    } catch (err) {
+      toast.error(err, tr("Не удалось создать ответвление сессии", "Failed to fork session"))
+    } finally {
+      setForkingSession(false)
+    }
+  }
+
+  async function handleQueueWithTrigger(trigger: QueueMessageTrigger) {
+    const text = prompt.trim()
+    const attachmentsToSend = pendingAttachments
+    if (!text && attachmentsToSend.length === 0) return
+    setSending(true)
+    try {
+      let sid = activeSessionId
+      if (!sid) {
+        const created = await client.post<{ session: AgentSession }>("/api/sessions", {
+          model: selectedModel,
+          runtime: selectedHarness,
+          ...(selectedHarness !== "vanilla" ? { harnessTarget: selectedHarnessTarget } : {}),
+        })
+        sid = created.session.id
+        setSessions((prev) => [created.session, ...prev])
+        setActiveSessionId(sid)
+      }
+      setPrompt("")
+      setUndoEnhancePrompt(null)
+      setPendingAttachments([])
+      if (sid) delete draftsRef.current[sid]
+      setHistoryCursor(-1)
+      const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
+      const res = await client.post<{
+        queued?: boolean
+        queue?: QueuedSessionMessage[]
+      }>(`/api/sessions/${sid}/messages`, {
+        content: text,
+        ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
+        model: selectedModel,
+        runtime: selectedHarness,
+        ...(selectedHarness !== "vanilla" ? { harnessTarget: selectedHarnessTarget } : {}),
+        permissionMode,
+        ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+        clientContext: buildClientContext(sid),
+        trigger,
+      })
+      if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
+      toast.success(
+        tr("Задача добавлена в очередь с триггером события", "Added to queue with event trigger")
+      )
+    } catch (err) {
+      if (attachmentsToSend.length > 0) setPendingAttachments(attachmentsToSend)
+      toast.error(err, tr("Не удалось запланировать сообщение", "Failed to schedule queued message"))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function handleToggleTriggerPause(itemId: string, paused: boolean) {
+    if (!activeSessionId) return
+    const item = queuedMessages.find((q) => q.id === itemId)
+    if (!item?.trigger) return
+    try {
+      const res = await client.patch<{ queue: QueuedSessionMessage[] }>(
+        `/api/sessions/${activeSessionId}/queue/${itemId}`,
+        { trigger: { ...item.trigger, paused } }
+      )
+      if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
+    } catch (err) {
+      toast.error(err, tr("Не удалось изменить состояние триггера", "Failed to update trigger status"))
+    }
+  }
+
   async function handleSend() {
     const trimmed = prompt.trim()
     if (!trimmed && pendingAttachments.length === 0) return
@@ -1837,6 +2081,14 @@ export function WorkspaceView({
       if (exactSlash) {
         await runSlashCommand(exactSlash.cmd)
         return
+      }
+      if (trimmed.startsWith("/") && !trimmed.includes(" ") && !trimmed.includes("\n")) {
+        const slug = trimmed.slice(1).toLowerCase()
+        const exactTpl = promptTemplates.find((t) => t.slug.toLowerCase() === slug)
+        if (exactTpl) {
+          setSelectedTemplateTrigger({ template: exactTpl, nonce: Date.now() })
+          return
+        }
       }
     }
     await sendPromptText(trimmed)
@@ -2653,6 +2905,10 @@ export function WorkspaceView({
         if (isMobile) setShowSessionsPane(false)
         setImportModalOpen(true)
       }}
+      onOpenGlobalSearch={() => {
+        if (isMobile) setShowSessionsPane(false)
+        setGlobalSearchOpen(true)
+      }}
       onRetry={() => {
         loadSessionsAndModels({ isInitialBoot: true }).catch(() => {})
       }}
@@ -2781,6 +3037,25 @@ export function WorkspaceView({
                     <Folder className="w-2.5 h-2.5 shrink-0" />
                     <span className="truncate">{activeProject.name}</span>
                   </span>
+                )}
+                {activeSession.metadata?.forkedFrom && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const parentId = activeSession.metadata?.forkedFrom?.sessionId
+                      if (parentId && sessions.some((s) => s.id === parentId)) {
+                        setActiveSessionId(parentId)
+                      }
+                    }}
+                    className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-violet-500/12 hover:bg-violet-500/22 border border-violet-500/25 text-[10px] text-violet-300 shrink-0 max-w-[180px] truncate cursor-pointer transition"
+                    title={L(
+                      `Ответвление от «${activeSession.metadata.forkedFrom.sessionTitle}» (шаг #${activeSession.metadata.forkedFrom.upToSeq}) — нажмите, чтобы открыть родительский чат`,
+                      `Forked from "${activeSession.metadata.forkedFrom.sessionTitle}" (msg #${activeSession.metadata.forkedFrom.upToSeq}) — click to open parent chat`
+                    )}
+                  >
+                    <GitFork className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">{activeSession.metadata.forkedFrom.sessionTitle}</span>
+                  </button>
                 )}
               </div>
             ) : initialLoading ? (
@@ -3166,6 +3441,26 @@ export function WorkspaceView({
                                       icon: <Pencil className="w-3.5 h-3.5" />,
                                       onSelect: () => startEditingMessage(m),
                                     },
+                                    {
+                                      label: L("Ответвить сессию отсюда", "Fork session from here"),
+                                      icon: <GitFork className="w-3.5 h-3.5" />,
+                                      onSelect: () => {
+                                        handleForkSession(m.seq).catch(() => {})
+                                      },
+                                    },
+                                    {
+                                      label: L("Сохранить как шаблон промпта", "Save as prompt template"),
+                                      icon: <BookMarked className="w-3.5 h-3.5" />,
+                                      disabled: !m.content.trim(),
+                                      onSelect: () => {
+                                        const firstLine = m.content.trim().split("\n")[0].slice(0, 60)
+                                        setTemplatesInitialDraft({
+                                          title: firstLine,
+                                          content: m.content,
+                                        })
+                                        setTemplatesModalOpen(true)
+                                      },
+                                    },
                                   ],
                                   {
                                     title: L("Сообщение", "Message"),
@@ -3404,6 +3699,20 @@ export function WorkspaceView({
                               </button>
                               <button
                                 type="button"
+                                disabled={actionBusyId === m.id || forkingSession}
+                                onClick={() => {
+                                  handleForkSession(m.seq).catch(() => {})
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-violet-500/15 hover:text-violet-200 cursor-pointer"
+                                title={L(
+                                  "Ответвить новую сессию от этого сообщения",
+                                  "Fork a new session from this message"
+                                )}
+                              >
+                                <GitFork className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
                                 disabled={actionBusyId === m.id}
                                 onClick={() => handleRevertMessage(m, true)}
                                 className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
@@ -3423,8 +3732,27 @@ export function WorkspaceView({
                 )
               }
 
+              const turnSeqs = [
+                entry.firstMessage?.seq,
+                entry.finalMessage?.seq,
+              ].filter((n): n is number => typeof n === "number")
+              const turnMinSeq = turnSeqs.length > 0 ? Math.min(...turnSeqs) : undefined
+              const turnMaxSeq = turnSeqs.length > 0 ? Math.max(...turnSeqs) : undefined
+              const isTurnHighlighted =
+                highlightedSeq !== null &&
+                turnMinSeq !== undefined &&
+                turnMaxSeq !== undefined &&
+                highlightedSeq >= turnMinSeq &&
+                highlightedSeq <= turnMaxSeq
               return (
-                <div key={entry.id} className="group flex flex-col items-start w-full min-w-0 lg-msg-in">
+                <div
+                  key={entry.id}
+                  data-lg-turn-min-seq={turnMinSeq}
+                  data-lg-turn-max-seq={turnMaxSeq}
+                  className={`group flex flex-col items-start w-full min-w-0 lg-msg-in rounded-2xl transition ${
+                    isTurnHighlighted ? "ring-2 ring-violet-400/50 bg-violet-500/[0.04]" : ""
+                  }`}
+                >
                   <AgentTurnCard
                     turn={entry}
                     copiedId={copiedMsgId}
@@ -3432,6 +3760,9 @@ export function WorkspaceView({
                     onCopy={handleCopyText}
                     onRegenerate={handleRegenerateMessage}
                     onRevert={(msg) => handleRevertMessage(msg, true)}
+                    onFork={(msg) => {
+                      handleForkSession(msg.seq).catch(() => {})
+                    }}
                     onOpenFile={(p, isPc) => {
                       handleOpenFileFromTimeline(p, isPc).catch(() => {})
                     }}
@@ -3527,6 +3858,7 @@ export function WorkspaceView({
             }
             busy={sending}
             onEdit={handleEditQueuedMessage}
+            onToggleTriggerPause={handleToggleTriggerPause}
             onDelete={handleDeleteQueuedMessage}
             onReorder={handleReorderQueuedMessages}
             onRunNext={handleRunNextQueued}
@@ -3553,6 +3885,7 @@ export function WorkspaceView({
             activeSession?.status === "awaiting_user_input"
           }
           queuedCount={queuedMessages.length}
+          scheduledCount={queuedMessages.filter((q) => Boolean(q.trigger)).length}
           pendingAttachments={pendingAttachments}
           userPromptHistory={userPromptHistory}
           historyCursor={historyCursor}
@@ -3603,6 +3936,29 @@ export function WorkspaceView({
           onSend={() => {
             handleSend().catch(() => {})
           }}
+          onQueueWithTrigger={(trigger) => {
+            handleQueueWithTrigger(trigger).catch(() => {})
+          }}
+          promptTemplates={promptTemplates}
+          selectedTemplateTrigger={selectedTemplateTrigger}
+          onOpenTemplatesModal={() => {
+            setTemplatesInitialDraft(null)
+            setTemplatesModalOpen(true)
+          }}
+          onTemplateUsed={(tpl) => {
+            if (!tpl.isBuiltin) {
+              client.post(`/api/templates/${encodeURIComponent(tpl.id)}/use`).catch(() => {})
+              setPromptTemplates((prev) =>
+                prev.map((item) =>
+                  item.id === tpl.id ? { ...item, usageCount: (item.usageCount || 0) + 1 } : item
+                )
+              )
+            }
+          }}
+          accounts={userAccounts}
+          sessions={sessions}
+          onlinePcs={onlinePcs}
+          activeSessionId={activeSessionId}
           context={effectiveContextStatus}
           compacting={compacting}
           onCompactContext={() => {
@@ -3626,6 +3982,15 @@ export function WorkspaceView({
             canUseSandbox={canUseSandbox}
             activeTab={rightPanelTab}
             onActiveTabChange={setRightPanelTab}
+            gitDirtyCount={gitDirtyCount}
+            gitRefreshTick={gitRefreshTick}
+            onGitChanged={() => {
+              if (activeSessionId) {
+                refreshGitDirtyCount(activeSessionId).catch(() => {})
+                refreshSandboxFiles(activeSessionId).catch(() => {})
+              }
+            }}
+            onOpenGitSettings={onOpenGitSettings}
             subagents={subagentRuns}
             subagentPeerMessages={subagentPeerMessages}
             selectedSubagentId={selectedSubagentId}
@@ -3749,6 +4114,33 @@ export function WorkspaceView({
         onClose={() => setImportModalOpen(false)}
         onImported={() => {
           loadSessionsAndModels().catch(() => {})
+        }}
+      />
+
+      <GlobalSearchModal
+        open={globalSearchOpen}
+        client={client}
+        projects={projects}
+        activeProjectId={activeSession?.projectId ?? null}
+        onClose={() => setGlobalSearchOpen(false)}
+        onSelectHit={handleSelectGlobalSearchHit}
+      />
+
+      <PromptTemplatesModal
+        open={templatesModalOpen}
+        client={client}
+        isAdmin={isAdmin}
+        templates={promptTemplates}
+        initialDraft={templatesInitialDraft}
+        onTemplatesChange={setPromptTemplates}
+        onUseTemplate={(tpl) => {
+          setTemplatesModalOpen(false)
+          setTemplatesInitialDraft(null)
+          setSelectedTemplateTrigger({ template: tpl, nonce: Date.now(), alreadyCounted: true })
+        }}
+        onClose={() => {
+          setTemplatesModalOpen(false)
+          setTemplatesInitialDraft(null)
         }}
       />
 

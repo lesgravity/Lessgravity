@@ -4,9 +4,11 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   Bell,
+  BookMarked,
   Bot,
   Download,
   FolderPlus,
+  GitBranch,
   Globe,
   Keyboard,
   KeyRound,
@@ -1183,6 +1185,27 @@ export function App() {
           description: reason,
           durationMs: 7000,
         })
+      } else if (event.type === "automation.triggered") {
+        const trig = (p.trigger || {}) as { kind?: string; label?: string; cronExpr?: string }
+        const preview = typeof p.contentPreview === "string" ? p.contentPreview : ""
+        const kindTitle =
+          trig.label ||
+          (trig.kind === "quota_reset"
+            ? L("Квота обновилась", "Quota recovered")
+            : trig.kind === "cron"
+              ? `Cron (${trig.cronExpr || ""})`
+              : trig.kind === "pc_online"
+                ? L("ПК в сети", "PC online")
+                : trig.kind === "session_idle"
+                  ? L("Сессия завершена", "Session idle")
+                  : L("Таймер", "Timer"))
+        toast.info(
+          L(`Сработала отложенная задача · ${kindTitle}`, `Scheduled task triggered · ${kindTitle}`),
+          {
+            description: preview || undefined,
+            durationMs: 6500,
+          }
+        )
       } else if (event.type === "plugins.updated" && p.action === "auto_updated") {
         const name = typeof p.name === "string" ? p.name : "Plugin"
         const prev = typeof p.previousVersion === "string" ? p.previousVersion : ""
@@ -1225,6 +1248,12 @@ export function App() {
       if (key === "k") {
         e.preventDefault()
         setPaletteOpen((v) => !v)
+        return
+      }
+      if (key === "f" && e.shiftKey) {
+        e.preventDefault()
+        switchTab("workspace")
+        setTimeout(() => dispatchWorkspaceAction("global_search"), 0)
         return
       }
       if (key === "/") {
@@ -1490,6 +1519,40 @@ export function App() {
 
   const quickActionsGroup = L("Быстрые действия", "Quick Actions")
   const paletteItems: CommandPaletteItem[] = [
+    {
+      id: "act_global_search",
+      group: quickActionsGroup,
+      label: L("Глобальный поиск по всем сессиям", "Global search across all sessions"),
+      shortcut: `${modSymbol}⇧F`,
+      icon: <Search className="w-3.5 h-3.5" />,
+      keywords: "search find grep fulltext sessions messages поиск найти сообщения чаты",
+      onRun: () => {
+        switchTab("workspace")
+        setTimeout(() => dispatchWorkspaceAction("global_search"), 0)
+      },
+    },
+    {
+      id: "act_prompt_templates",
+      group: quickActionsGroup,
+      label: L("Библиотека шаблонов и slash-команд", "Prompt & slash templates library"),
+      icon: <BookMarked className="w-3.5 h-3.5" />,
+      keywords: "templates slash prompts library macros шаблоны промпты команды",
+      onRun: () => {
+        switchTab("workspace")
+        setTimeout(() => dispatchWorkspaceAction("open_templates"), 0)
+      },
+    },
+    {
+      id: "act_open_git",
+      group: quickActionsGroup,
+      label: L("Открыть Git-инспектор сессии", "Open session Git inspector"),
+      icon: <GitBranch className="w-3.5 h-3.5" />,
+      keywords: "git diff commit push pull branch repo репозитории ветки коммит",
+      onRun: () => {
+        switchTab("workspace")
+        setTimeout(() => dispatchWorkspaceAction("open_git"), 0)
+      },
+    },
     {
       id: "act_new_session",
       group: quickActionsGroup,
@@ -2422,9 +2485,11 @@ export function App() {
                 quotas={auth.user.quotas}
                 pcBridgeState={pcBridgeState}
                 serverPcOnline={effectivePcOnline}
+                onlinePcs={auth.user.onlinePcs || []}
                 onTogglePcBridge={handleTogglePcBridge}
                 onGoToAccounts={() => switchTab("accounts")}
                 onGoToPlugins={() => switchTab("plugins")}
+                onOpenGitSettings={() => setSettingsState({ open: true, section: "git" })}
                 onInitialReady={() => setWorkspaceReady(true)}
               />
             </ErrorBoundary>

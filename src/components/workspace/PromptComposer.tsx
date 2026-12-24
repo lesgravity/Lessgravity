@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangle,
+  BookMarked,
   Box,
+  CalendarClock,
   Check,
+  CheckCircle2,
   ChevronDown,
+  Clock,
+  CornerDownLeft,
   File,
   FileText,
   Gauge,
   Image as ImageIcon,
+  Laptop,
   Layers,
   ListPlus,
   Loader2,
@@ -15,6 +21,7 @@ import {
   Paperclip,
   Play,
   Plus,
+  Repeat,
   Search,
   Send,
   Shield,
@@ -35,8 +42,13 @@ import type {
   HarnessExecutionTarget,
   HarnessId,
   HarnessRecord,
+  OnlinePcBridgeClient,
   PcBridgeState,
   PcPermissionMode,
+  PromptTemplateRecord,
+  QueueMessageTrigger,
+  QueueTriggerKind,
+  SanitizedAccount,
   UnifiedModel,
 } from "../../types"
 import { ProviderBadge, QuotaBar } from "../Logo"
@@ -48,10 +60,24 @@ import {
   formatAttachmentSize,
   formatTokenCount,
   getSlashCommands,
+  parseTemplateVars,
+  renderTemplateContent,
   type ComposerPicker,
   type SessionContextStatus,
+  type TemplateVarSpec,
 } from "./workspace-utils"
 import { useI18n } from "../../i18n"
+
+function toLocalDateTimeInputValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function isValidFiveFieldCron(expr: string): boolean {
+  const parts = expr.trim().split(/\s+/)
+  if (parts.length !== 5) return false
+  return parts.every((p) => /^[\d*,\-/]+$/.test(p))
+}
 
 interface PromptComposerProps {
   prompt: string
@@ -95,8 +121,21 @@ interface PromptComposerProps {
   /** True when submitting will place the prompt into the Pull Message queue instead of starting immediately. */
   willQueue?: boolean
   queuedCount?: number
+  scheduledCount?: number
   onStop: () => void
   onSend: () => void
+  /** Queue the current draft with an event or time trigger. */
+  onQueueWithTrigger?: (trigger: QueueMessageTrigger) => void
+  /** Saved prompt templates merged into `/` autocomplete and Templates button. */
+  promptTemplates?: PromptTemplateRecord[]
+  selectedTemplateTrigger?: { template: PromptTemplateRecord; nonce: number; alreadyCounted?: boolean } | null
+  onOpenTemplatesModal?: () => void
+  onTemplateUsed?: (tpl: PromptTemplateRecord) => void
+  /** Accounts, sessions, and online PCs for configuring event triggers. */
+  accounts?: SanitizedAccount[]
+  sessions?: AgentSession[]
+  onlinePcs?: OnlinePcBridgeClient[]
+  activeSessionId?: string | null
   /** Live context-window fill for the active session (null until loaded). */
   context?: SessionContextStatus | null
   compacting?: boolean
@@ -145,8 +184,18 @@ export function PromptComposer({
   canStop,
   willQueue,
   queuedCount = 0,
+  scheduledCount = 0,
   onStop,
   onSend,
+  onQueueWithTrigger,
+  promptTemplates = [],
+  selectedTemplateTrigger,
+  onOpenTemplatesModal,
+  onTemplateUsed,
+  accounts = [],
+  sessions = [],
+  onlinePcs = [],
+  activeSessionId = null,
   allowExternalHarnesses = true,
   canUsePcBridge = true,
   context,
@@ -164,7 +213,76 @@ export function PromptComposer({
   })
   const [resizingHeight, setResizingHeight] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [sendOnEnter, setSendOnEnter] = useState<boolean>(() => readLocalUiPreferences().sendOnEnter)
+
+  // Inline {{variable}} fill state when picking a prompt template with variables
+  const [activeTemplateFill, setActiveTemplateFill] = useState<{
+    template: PromptTemplateRecord
+    vars: TemplateVarSpec[]
+    values: Record<string, string>
+    alreadyCounted?: boolean
+  } | null>(null)
+  const lastTemplateNonceRef = useRef<number>(0)
+
+  // Event / Schedule Queue popover state
+  const [triggerKind, setTriggerKind] = useState<QueueTriggerKind>("delay")
+  const [delayLocalStr, setDelayLocalStr] = useState<string>(() =>
+    toLocalDateTimeInputValue(new Date(Date.now() + 60 * 60_000))
+  )
+  const [cronExpr, setCronExpr] = useState("0 9 * * *")
+  const [quotaAccountId, setQuotaAccountId] = useState<string>("")
+  const [quotaMinPct, setQuotaMinPct] = useState<number>(10)
+  const [quotaWaitReset, setQuotaWaitReset] = useState<boolean>(true)
+  const [pcTargetId, setPcTargetId] = useState<string>("")
+  const [idleTargetSessionId, setIdleTargetSessionId] = useState<string>("")
+  const [triggerLabel, setTriggerLabel] = useState<string>("")
+
+  // Refresh default delay time & sensible defaults whenever the schedule popover opens
+  useEffect(() => {
+    if (openPicker !== "schedule") return
+    setDelayLocalStr(toLocalDateTimeInputValue(new Date(Date.now() + 60 * 60_000)))
+    const runningOther = sessions.find((s) => s.id !== activeSessionId && s.status === "running")
+    if (runningOther && !idleTargetSessionId) {
+      setIdleTargetSessionId(runningOther.id)
+    } else if (!idleTargetSessionId) {
+      const anyOther = sessions.find((s) => s.id !== activeSessionId)
+      if (anyOther) setIdleTargetSessionId(anyOther.id)
+    }
+  }, [openPicker, sessions, activeSessionId])
+
+  function applySelectedTemplate(tpl: PromptTemplateRecord, alreadyCounted = false) {
+    const vars = parseTemplateVars(tpl.content)
+    if (vars.length === 0) {
+      setActiveTemplateFill(null)
+      onPromptChange(tpl.content)
+      if (!alreadyCounted) onTemplateUsed?.(tpl)
+      setTimeout(() => textareaRef.current?.focus(), 0)
+      return
+    }
+    const initValues: Record<string, string> = {}
+    for (const v of vars) initValues[v.name] = v.defaultValue
+    setActiveTemplateFill({ template: tpl, vars, values: initValues, alreadyCounted })
+    if (prompt.trim().startsWith("/")) {
+      onPromptChange("")
+    }
+  }
+
+  function commitActiveTemplateFill() {
+    if (!activeTemplateFill) return
+    const rendered = renderTemplateContent(activeTemplateFill.template.content, activeTemplateFill.values)
+    onPromptChange(rendered)
+    if (!activeTemplateFill.alreadyCounted) onTemplateUsed?.(activeTemplateFill.template)
+    setActiveTemplateFill(null)
+    setTimeout(() => textareaRef.current?.focus(), 0)
+  }
+
+  useEffect(() => {
+    if (!selectedTemplateTrigger) return
+    if (selectedTemplateTrigger.nonce === lastTemplateNonceRef.current) return
+    lastTemplateNonceRef.current = selectedTemplateTrigger.nonce
+    applySelectedTemplate(selectedTemplateTrigger.template, Boolean(selectedTemplateTrigger.alreadyCounted))
+  }, [selectedTemplateTrigger])
 
   useEffect(() => {
     const sync = () => setSendOnEnter(readLocalUiPreferences().sendOnEnter)
@@ -203,8 +321,108 @@ export function PromptComposer({
   const slashMatches = useMemo(() => {
     if (!prompt.startsWith("/") || prompt.includes("\n") || prompt.includes(" ")) return []
     const q = prompt.toLowerCase()
-    return slashCommands.filter((c) => c.cmd.startsWith(q))
-  }, [prompt, slashCommands])
+    const cleanQ = q.slice(1)
+    const builtIns: Array<{
+      cmd: string
+      desc: string
+      template?: PromptTemplateRecord
+      varCount?: number
+    }> = slashCommands
+      .filter((c) => c.cmd.startsWith(q))
+      .map((c) => ({ cmd: c.cmd, desc: c.desc }))
+    const builtInSet = new Set(slashCommands.map((c) => c.cmd.toLowerCase()))
+    const tplMatches = promptTemplates
+      .filter((tpl) => {
+        const cmd = `/${tpl.slug}`.toLowerCase()
+        if (builtInSet.has(cmd)) return false
+        if (!cleanQ) return true
+        return (
+          tpl.slug.toLowerCase().includes(cleanQ) ||
+          tpl.title.toLowerCase().includes(cleanQ)
+        )
+      })
+      .slice(0, 12)
+      .map((tpl) => ({
+        cmd: `/${tpl.slug}`,
+        desc: tpl.title || tpl.description || tpl.slug,
+        template: tpl,
+        varCount: parseTemplateVars(tpl.content).length,
+      }))
+    return [...builtIns, ...tplMatches]
+  }, [prompt, slashCommands, promptTemplates])
+
+  function executeSlashMatch(item: (typeof slashMatches)[number]) {
+    setSlashIdx(0)
+    if (item.template) {
+      applySelectedTemplate(item.template)
+    } else {
+      onRunSlashCommand(item.cmd)
+    }
+  }
+
+  function buildCurrentTrigger(): QueueMessageTrigger | null {
+    const cleanLabel = triggerLabel.trim() || undefined
+    if (triggerKind === "delay") {
+      const ts = Date.parse(delayLocalStr)
+      if (!Number.isFinite(ts)) return null
+      return {
+        kind: "delay",
+        fireAt: new Date(Math.max(ts, Date.now() + 5_000)).toISOString(),
+        label: cleanLabel,
+        notifyOnFire: true,
+      }
+    }
+    if (triggerKind === "cron") {
+      const expr = cronExpr.trim()
+      if (!isValidFiveFieldCron(expr)) return null
+      return {
+        kind: "cron",
+        cronExpr: expr,
+        label: cleanLabel,
+        notifyOnFire: true,
+      }
+    }
+    if (triggerKind === "quota_reset") {
+      const acc = quotaAccountId ? accounts.find((a) => a.id === quotaAccountId) : null
+      return {
+        kind: "quota_reset",
+        accountId: acc ? acc.id : null,
+        accountName: acc ? acc.label || acc.email || acc.provider : null,
+        minQuotaPct: Math.max(1, Math.min(100, Math.round(quotaMinPct || 10))),
+        waitForReset: quotaWaitReset,
+        label: cleanLabel,
+        notifyOnFire: true,
+      }
+    }
+    if (triggerKind === "pc_online") {
+      const pc = pcTargetId ? onlinePcs.find((p) => p.clientId === pcTargetId) : null
+      return {
+        kind: "pc_online",
+        pcId: pc ? pc.clientId : null,
+        pcName: pc ? pc.hostname : null,
+        label: cleanLabel,
+        notifyOnFire: true,
+      }
+    }
+    if (triggerKind === "session_idle") {
+      const target = sessions.find((s) => s.id === idleTargetSessionId)
+      if (!target) return null
+      return {
+        kind: "session_idle",
+        targetSessionId: target.id,
+        targetSessionTitle: target.title,
+        label: cleanLabel,
+        notifyOnFire: true,
+      }
+    }
+    return null
+  }
+
+  const canSubmitSchedule =
+    Boolean(onQueueWithTrigger) &&
+    !sending &&
+    (Boolean(prompt.trim()) || pendingAttachments.length > 0) &&
+    buildCurrentTrigger() !== null
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase()
@@ -250,7 +468,7 @@ export function PromptComposer({
         />
       )}
       {slashMatches.length > 0 && (
-        <div className="pointer-events-auto absolute left-2.5 right-2.5 sm:left-4 sm:right-4 bottom-full mb-1.5 z-40 rounded-xl border border-white/[0.12] bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 p-1.5 space-y-0.5 lg-pop-in">
+        <div className="pointer-events-auto absolute left-2.5 right-2.5 sm:left-4 sm:right-4 bottom-full mb-1.5 z-40 rounded-xl border border-white/[0.12] bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 p-1.5 space-y-0.5 max-h-[280px] overflow-y-auto lg-pop-in">
           {slashMatches.map((item, idx) => {
             const active = idx === Math.min(slashIdx, slashMatches.length - 1)
             return (
@@ -258,21 +476,46 @@ export function PromptComposer({
                 key={item.cmd}
                 type="button"
                 onMouseEnter={() => setSlashIdx(idx)}
-                onClick={() => {
-                  setSlashIdx(0)
-                  onRunSlashCommand(item.cmd)
-                }}
+                onClick={() => executeSlashMatch(item)}
                 className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer ${
                   active
                     ? "bg-violet-600/25 border border-violet-500/35 text-white"
                     : "border border-transparent text-zinc-300 hover:bg-white/[0.04]"
                 }`}
               >
-                <code className="font-mono font-semibold text-violet-300">{item.cmd}</code>
-                <span className="text-[11px] text-zinc-400">{item.desc}</span>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <code className="font-mono font-semibold text-violet-300 shrink-0">{item.cmd}</code>
+                  {item.template && (
+                    <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/25 text-[9px] text-cyan-300 shrink-0">
+                      {L("шаблон", "template")}
+                    </span>
+                  )}
+                  {(item.varCount ?? 0) > 0 && (
+                    <span className="px-1 py-0.2 rounded bg-violet-500/15 text-[9px] font-mono text-violet-200 shrink-0">
+                      {`{{${item.varCount}}}`}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11px] text-zinc-400 truncate">{item.desc}</span>
               </button>
             )
           })}
+          {onOpenTemplatesModal && (
+            <button
+              type="button"
+              onClick={() => {
+                onPromptChange("")
+                onOpenTemplatesModal()
+              }}
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 mt-1 border-t border-white/[0.07] text-[11px] text-violet-300 hover:text-violet-200 hover:bg-white/[0.04] rounded-b-lg cursor-pointer transition"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <BookMarked className="w-3 h-3" />
+                {L("Библиотека шаблонов и slash-команд…", "Manage prompt & slash templates…")}
+              </span>
+              <span className="text-[10px] text-zinc-500 font-mono">{promptTemplates.length}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -374,7 +617,80 @@ export function PromptComposer({
           </div>
         )}
 
+        {activeTemplateFill && (
+          <div className="mb-2 p-2.5 rounded-xl border border-violet-500/35 bg-violet-500/[0.08] space-y-2 lg-fade-in">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <BookMarked className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                <code className="text-[11px] font-mono font-semibold text-violet-200 shrink-0">
+                  /{activeTemplateFill.template.slug}
+                </code>
+                <span className="text-[11px] text-zinc-300 truncate">
+                  {activeTemplateFill.template.title}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTemplateFill(null)}
+                className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                title={L("Отмена", "Cancel")}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {activeTemplateFill.vars.map((v, idx) => (
+                <label key={v.name} className="flex flex-col gap-0.5">
+                  <span className="text-[10px] font-mono text-violet-200/80 px-0.5">
+                    {`{{${v.name}}}`}
+                  </span>
+                  <input
+                    autoFocus={idx === 0}
+                    value={activeTemplateFill.values[v.name] ?? ""}
+                    onChange={(e) =>
+                      setActiveTemplateFill((prev) =>
+                        prev
+                          ? { ...prev, values: { ...prev.values, [v.name]: e.target.value } }
+                          : prev
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault()
+                        commitActiveTemplateFill()
+                      } else if (e.key === "Escape") {
+                        e.preventDefault()
+                        setActiveTemplateFill(null)
+                      }
+                    }}
+                    placeholder={v.defaultValue || v.name}
+                    className="rounded-lg bg-[#090a12] border border-white/[0.12] focus:border-violet-400/70 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTemplateFill(null)}
+                className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300 cursor-pointer transition"
+              >
+                {L("Отмена", "Cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={commitActiveTemplateFill}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-[11px] font-semibold text-white cursor-pointer transition"
+              >
+                <CornerDownLeft className="w-3 h-3" />
+                {L("Вставить шаблон", "Insert template")}
+              </button>
+            </div>
+          </div>
+        )}
+
         <textarea
+          ref={textareaRef}
           style={{ height: textareaHeight }}
           value={prompt}
           onContextMenu={(e) => openTextEditingMenu(e, e.currentTarget)}
@@ -413,8 +729,7 @@ export function PromptComposer({
                 e.preventDefault()
                 const chosen = slashMatches[Math.min(slashIdx, slashMatches.length - 1)]
                 if (chosen) {
-                  setSlashIdx(0)
-                  onRunSlashCommand(chosen.cmd)
+                  executeSlashMatch(chosen)
                 }
                 return
               }
@@ -1231,6 +1546,17 @@ export function PromptComposer({
                 )}
               </button>
             )}
+            {onOpenTemplatesModal && (
+              <button
+                type="button"
+                onClick={onOpenTemplatesModal}
+                className="inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-[#1a1c2c] hover:bg-[#242740] border border-white/[0.1] text-zinc-300 hover:text-violet-200 cursor-pointer transition shrink-0"
+                title={L("Библиотека шаблонов (/шаблоны)", "Prompt templates library (/templates)")}
+                aria-label={L("Шаблоны промптов", "Prompt templates")}
+              >
+                <BookMarked className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -1270,6 +1596,348 @@ export function PromptComposer({
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
               </button>
+            )}
+            {onQueueWithTrigger && (
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => togglePicker("schedule")}
+                  className={`relative inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-xl border cursor-pointer transition shrink-0 ${
+                    openPicker === "schedule"
+                      ? "bg-amber-500/25 border-amber-400/50 text-amber-100"
+                      : scheduledCount > 0
+                        ? "bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-200"
+                        : "bg-[#1a1c2c] hover:bg-[#242740] border-white/[0.1] text-zinc-300 hover:text-amber-200"
+                  }`}
+                  title={L(
+                    "Отложить отправку в очередь по событию или расписанию (таймер, квота, cron, ПК онлайн)",
+                    "Queue with event or schedule trigger (timer, quota reset, cron, PC online)"
+                  )}
+                  aria-label={L("Отложенная отправка по событию", "Schedule or event trigger")}
+                >
+                  <CalendarClock className="w-3.5 h-3.5" />
+                  {scheduledCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-500 text-black text-[9px] font-bold font-mono flex items-center justify-center leading-none">
+                      {scheduledCount}
+                    </span>
+                  )}
+                </button>
+
+                {openPicker === "schedule" && (
+                  <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-11 z-50 w-auto sm:w-[376px] sm:max-w-[calc(100vw-2rem)] max-h-[68dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <CalendarClock className="w-4 h-4 text-amber-300 shrink-0" />
+                        <span className="text-xs font-semibold text-white truncate">
+                          {L("В очередь по событию / таймеру", "Queue on event / schedule")}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenPickerChange(null)}
+                        className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Trigger Kind Tabs */}
+                    <div className="grid grid-cols-5 gap-1">
+                      {(
+                        [
+                          { id: "delay", icon: Clock, label: L("Таймер", "Timer") },
+                          { id: "quota_reset", icon: Gauge, label: L("Квота", "Quota") },
+                          { id: "cron", icon: Repeat, label: "Cron" },
+                          { id: "pc_online", icon: Laptop, label: L("ПК", "PC") },
+                          { id: "session_idle", icon: CheckCircle2, label: L("Чат", "Chat") },
+                        ] as Array<{ id: QueueTriggerKind; icon: typeof Clock; label: string }>
+                      ).map((tab) => {
+                        const Icon = tab.icon
+                        const active = triggerKind === tab.id
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setTriggerKind(tab.id)}
+                            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl border text-[10px] font-medium transition cursor-pointer ${
+                              active
+                                ? "bg-violet-600/25 border-violet-500/45 text-white"
+                                : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]"
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate max-w-full">{tab.label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    {/* Delay / One-shot Timer */}
+                    {triggerKind === "delay" && (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-1">
+                          {[
+                            { label: L("+15 мин", "+15m"), ms: 15 * 60_000 },
+                            { label: L("+1 час", "+1h"), ms: 60 * 60_000 },
+                            { label: L("+3 часа", "+3h"), ms: 3 * 60 * 60_000 },
+                            { label: L("+6 часов", "+6h"), ms: 6 * 60 * 60_000 },
+                          ].map((p) => (
+                            <button
+                              key={p.label}
+                              type="button"
+                              onClick={() =>
+                                setDelayLocalStr(toLocalDateTimeInputValue(new Date(Date.now() + p.ms)))
+                              }
+                              className="px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-amber-500/20 border border-white/[0.09] hover:border-amber-500/40 text-[11px] text-zinc-200 cursor-pointer transition"
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const d = new Date()
+                              d.setDate(d.getDate() + 1)
+                              d.setHours(9, 0, 0, 0)
+                              setDelayLocalStr(toLocalDateTimeInputValue(d))
+                            }}
+                            className="px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-amber-500/20 border border-white/[0.09] hover:border-amber-500/40 text-[11px] text-zinc-200 cursor-pointer transition"
+                          >
+                            {L("Завтра 09:00", "Tomorrow 09:00")}
+                          </button>
+                        </div>
+                        <label className="block space-y-1">
+                          <span className="text-[10px] text-zinc-400">
+                            {L("Дата и время запуска", "Fire date & time")}
+                          </span>
+                          <input
+                            type="datetime-local"
+                            value={delayLocalStr}
+                            onChange={(e) => setDelayLocalStr(e.target.value)}
+                            className="w-full rounded-xl bg-[#090a12] border border-white/[0.12] px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-amber-400/60"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Quota Reset Trigger */}
+                    {triggerKind === "quota_reset" && (
+                      <div className="space-y-2">
+                        <label className="block space-y-1">
+                          <span className="text-[10px] text-zinc-400">
+                            {L("Аккаунт для отслеживания квоты", "Account to watch")}
+                          </span>
+                          <select
+                            value={quotaAccountId}
+                            onChange={(e) => setQuotaAccountId(e.target.value)}
+                            className="w-full rounded-xl bg-[#090a12] border border-white/[0.12] px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-emerald-400/60"
+                          >
+                            <option value="">
+                              {L("Любой активный аккаунт (при обновлении квоты)", "Any active account (on quota recovery)")}
+                            </option>
+                            {accounts.map((acc) => {
+                              const pct = Math.round(acc.quota?.overallRemainingPct ?? 0)
+                              const resetStr = acc.quota?.resetAt
+                                ? ` · ↻ ${new Date(acc.quota.resetAt).toLocaleTimeString(locale, {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}`
+                                : ""
+                              return (
+                                <option key={acc.id} value={acc.id}>
+                                  {acc.label || acc.email || acc.id} ({acc.provider} · {pct}%{resetStr})
+                                </option>
+                              )
+                            })}
+                          </select>
+                        </label>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                            <span>{L("Минимальный остаток квоты", "Minimum remaining quota")}</span>
+                            <span className="font-mono text-emerald-300 font-semibold">{quotaMinPct}%</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {[5, 10, 25, 50, 90].map((v) => (
+                              <button
+                                key={v}
+                                type="button"
+                                onClick={() => setQuotaMinPct(v)}
+                                className={`flex-1 py-1 rounded-lg border text-[10px] font-mono cursor-pointer transition ${
+                                  quotaMinPct === v
+                                    ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200"
+                                    : "bg-white/[0.03] border-white/[0.08] text-zinc-400 hover:text-zinc-200"
+                                }`}
+                              >
+                                ≥{v}%
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <label className="flex items-start gap-2 text-[11px] text-zinc-300 cursor-pointer pt-0.5">
+                          <input
+                            type="checkbox"
+                            checked={quotaWaitReset}
+                            onChange={(e) => setQuotaWaitReset(e.target.checked)}
+                            className="mt-0.5 accent-emerald-500"
+                          />
+                          <span className="leading-snug">
+                            {L(
+                              "Ждать именно следующего сброса/роста квоты (не отправлять сразу, если квота сейчас уже выше порога)",
+                              "Wait for the next quota reset/increase (don't fire immediately if already above threshold)"
+                            )}
+                          </span>
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Cron Recurring Schedule */}
+                    {triggerKind === "cron" && (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-1">
+                          {[
+                            { label: L("Каждый день 09:00", "Daily 09:00"), expr: "0 9 * * *" },
+                            { label: L("Будни 09:00", "Weekdays 09:00"), expr: "0 9 * * 1-5" },
+                            { label: L("Каждый час", "Hourly"), expr: "0 * * * *" },
+                            { label: L("Пн 10:00", "Mon 10:00"), expr: "0 10 * * 1" },
+                          ].map((p) => (
+                            <button
+                              key={p.expr}
+                              type="button"
+                              onClick={() => setCronExpr(p.expr)}
+                              className={`px-2 py-1 rounded-lg border text-[11px] cursor-pointer transition ${
+                                cronExpr === p.expr
+                                  ? "bg-violet-500/25 border-violet-500/45 text-violet-100"
+                                  : "bg-white/[0.04] border-white/[0.08] text-zinc-300 hover:bg-white/[0.08]"
+                              }`}
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                        <label className="block space-y-1">
+                          <span className="text-[10px] text-zinc-400">
+                            {L("Cron-выражение (мин час день месяц день_нед)", "Cron expression (min hour day month dow)")}
+                          </span>
+                          <input
+                            value={cronExpr}
+                            onChange={(e) => setCronExpr(e.target.value)}
+                            placeholder="0 9 * * 1-5"
+                            className={`w-full rounded-xl bg-[#090a12] border px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none ${
+                              isValidFiveFieldCron(cronExpr)
+                                ? "border-white/[0.12] focus:border-violet-400/60"
+                                : "border-rose-500/60"
+                            }`}
+                          />
+                        </label>
+                        <div className="text-[10px] text-zinc-500 leading-snug">
+                          {L(
+                            "Повторяющаяся задача остаётся в очереди и автоматически перепланируется после каждого запуска.",
+                            "Recurring items stay in the queue and automatically reschedule after each run."
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* PC Online Trigger */}
+                    {triggerKind === "pc_online" && (
+                      <div className="space-y-2">
+                        <label className="block space-y-1">
+                          <span className="text-[10px] text-zinc-400">
+                            {L("Какой ПК ждать", "Which PC to wait for")}
+                          </span>
+                          <select
+                            value={pcTargetId}
+                            onChange={(e) => setPcTargetId(e.target.value)}
+                            className="w-full rounded-xl bg-[#090a12] border border-white/[0.12] px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-cyan-400/60"
+                          >
+                            <option value="">
+                              {L("Любой ваш ПК через PC Bridge", "Any of your PC Bridge devices")}
+                            </option>
+                            {onlinePcs.map((pc) => (
+                              <option key={pc.clientId} value={pc.clientId}>
+                                {pc.hostname} ({pc.platform}/{pc.arch})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <div className="text-[10px] text-zinc-400 leading-snug">
+                          {effectivePcOnline
+                            ? L(
+                                "ПК сейчас в сети — задача может запуститься сразу при добавлении, если не поставить её на паузу.",
+                                "A PC is currently online — the task may run immediately unless paused."
+                              )
+                            : L(
+                                "Сообщение останется в очереди и автоматически отправится, как только PC Bridge подключится.",
+                                "The message stays queued and fires automatically as soon as PC Bridge comes online."
+                              )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Another Session Idle Trigger */}
+                    {triggerKind === "session_idle" && (
+                      <div className="space-y-2">
+                        <label className="block space-y-1">
+                          <span className="text-[10px] text-zinc-400">
+                            {L("После завершения какой сессии отправить", "Fire when this session becomes idle")}
+                          </span>
+                          <select
+                            value={idleTargetSessionId}
+                            onChange={(e) => setIdleTargetSessionId(e.target.value)}
+                            className="w-full rounded-xl bg-[#090a12] border border-white/[0.12] px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-indigo-400/60"
+                          >
+                            <option value="">{L("Выберите сессию...", "Select a session...")}</option>
+                            {sessions
+                              .filter((s) => s.id !== activeSessionId)
+                              .map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.status === "running" ? "● " : ""}
+                                  {s.title} ({s.status})
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Optional short label */}
+                    <input
+                      value={triggerLabel}
+                      onChange={(e) => setTriggerLabel(e.target.value)}
+                      maxLength={60}
+                      placeholder={L("Пометка события (необязательно)", "Event label (optional)")}
+                      className="w-full rounded-xl bg-[#090a12] border border-white/[0.09] px-2.5 py-1.5 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-violet-400/50"
+                    />
+
+                    {!prompt.trim() && pendingAttachments.length === 0 && (
+                      <div className="text-[10px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                        {L(
+                          "Введите текст задачи в поле чата, затем нажмите кнопку ниже.",
+                          "Type your prompt in the chat box first, then click the button below."
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={!canSubmitSchedule}
+                      onClick={() => {
+                        const trig = buildCurrentTrigger()
+                        if (!trig) return
+                        onQueueWithTrigger(trig)
+                        setTriggerLabel("")
+                        onOpenPickerChange(null)
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-violet-600 hover:from-amber-400 hover:to-violet-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer transition shadow-md shadow-black/40"
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      {L("В очередь по событию", "Queue with event trigger")}
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
             <button
               type="button"

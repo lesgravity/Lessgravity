@@ -400,6 +400,30 @@ export interface SessionPlan {
   updatedAt: string
 }
 
+export type QueueTriggerKind = "delay" | "cron" | "quota_reset" | "pc_online" | "session_idle"
+
+export interface QueueMessageTrigger {
+  kind: QueueTriggerKind
+  label?: string
+  paused?: boolean
+  fireAt?: string | null
+  cronExpr?: string
+  accountId?: string | null
+  accountName?: string | null
+  minQuotaPct?: number
+  waitForReset?: boolean
+  armedAt?: string
+  baselineQuotaPct?: number | null
+  baselineResetAt?: string | null
+  pcId?: string | null
+  pcName?: string | null
+  targetSessionId?: string | null
+  targetSessionTitle?: string | null
+  lastFiredAt?: string | null
+  fireCount?: number
+  notifyOnFire?: boolean
+}
+
 export interface QueuedSessionMessage {
   id: string
   content: string
@@ -407,8 +431,124 @@ export interface QueuedSessionMessage {
   model?: string
   permissionMode?: PcPermissionMode
   reasoningEffort?: EffortLevel
+  trigger?: QueueMessageTrigger | null
   createdAt: string
   updatedAt?: string
+}
+
+export interface SessionGitRepoBinding {
+  id: string
+  url: string
+  name: string
+  mountPath: string
+  branch?: string
+  credentialId?: string | null
+  lastSyncedAt?: string | null
+  lastCommitHash?: string | null
+  addedAt: string
+}
+
+export interface SessionGitFileChange {
+  path: string
+  origPath?: string
+  indexStatus: string
+  worktreeStatus: string
+  staged: boolean
+  unstaged: boolean
+  untracked: boolean
+  conflicted: boolean
+  statusLabel: "M" | "A" | "D" | "R" | "U" | "?"
+}
+
+export interface SessionGitCommitEntry {
+  hash: string
+  shortHash: string
+  subject: string
+  author: string
+  date: string
+}
+
+export interface SessionGitRepoSummary {
+  id: string
+  name: string
+  mountPath: string
+  url: string
+  credentialId?: string | null
+  attached: boolean
+  existsOnDisk: boolean
+  branch: string
+  detached: boolean
+  ahead: number
+  behind: number
+  stagedCount: number
+  unstagedCount: number
+  untrackedCount: number
+  dirtyCount: number
+  lastSyncedAt?: string | null
+  lastCommitHash?: string | null
+}
+
+export interface SessionGitStatusDetail {
+  repo: SessionGitRepoSummary
+  files: SessionGitFileChange[]
+  branches: string[]
+  commits: SessionGitCommitEntry[]
+  remoteUrl: string
+  hasRemote: boolean
+}
+
+export interface SessionGitDiffResponse {
+  path: string
+  staged: boolean
+  diff: string
+  isBinary: boolean
+  truncated: boolean
+  additions: number
+  deletions: number
+}
+
+export interface SessionForkMeta {
+  sessionId: string
+  sessionTitle: string
+  upToSeq: number
+  forkedAt: string
+}
+
+export interface GlobalSearchHit {
+  sessionId: string
+  sessionTitle: string
+  projectId: string | null
+  projectName: string | null
+  messageId: string | null
+  seq: number | null
+  role: "session" | "user" | "assistant" | "tool"
+  toolName: string | null
+  snippet: string
+  matchStart: number
+  matchLength: number
+  createdAt: string
+}
+
+export interface PromptTemplateRecord {
+  id: string
+  userId: string | null
+  slug: string
+  title: string
+  description: string
+  content: string
+  category: string
+  isShared: boolean
+  isBuiltin?: boolean
+  usageCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ActiveAutomationEntry {
+  sessionId: string
+  sessionTitle: string
+  projectId: string | null
+  item: QueuedSessionMessage
 }
 
 export interface AgentQuestionOption {
@@ -786,6 +926,8 @@ export interface AgentSession {
   activeRunId: string | null
   metadata?: {
     permissionMode?: PcPermissionMode
+    forkedFrom?: SessionForkMeta | null
+    attachedRepos?: SessionGitRepoBinding[]
     reasoningEffort?: EffortLevel
     harnessTarget?: HarnessExecutionTarget
     harnessSessionId?: string | null

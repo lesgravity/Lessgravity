@@ -10,6 +10,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  GitFork,
   MinusSquare,
   PanelLeftClose,
   Plus,
@@ -204,6 +205,17 @@ function SessionRow({
             }`}
           />
           <span className="text-xs font-medium truncate">{session.title}</span>
+          {session.metadata?.forkedFrom && (
+            <span
+              className="shrink-0 text-violet-400/80"
+              title={L(
+                `Ответвление от «${session.metadata.forkedFrom.sessionTitle}»`,
+                `Forked from "${session.metadata.forkedFrom.sessionTitle}"`
+              )}
+            >
+              <GitFork className="w-3 h-3" />
+            </span>
+          )}
         </div>
         <div className="text-[10px] font-mono text-zinc-500 truncate mt-0.5">
           {session.model} · {session.status}
@@ -263,6 +275,7 @@ interface SessionsSidebarProps {
   onBatchMoveSessions?: (sessionIds: string[], targetProjectId: string | null) => Promise<void> | void
   onExportSessionBundle?: (sessionId: string) => void
   onOpenImport?: () => void
+  onOpenGlobalSearch?: () => void
   onRetry?: () => void
   onClose: () => void
 }
@@ -291,6 +304,7 @@ export function SessionsSidebar({
   onBatchMoveSessions,
   onExportSessionBundle,
   onOpenImport,
+  onOpenGlobalSearch,
   onRetry,
   onClose,
 }: SessionsSidebarProps) {
@@ -506,6 +520,16 @@ export function SessionsSidebar({
               <CheckSquare className="w-3.5 h-3.5" />
             </button>
           )}
+          {onOpenGlobalSearch && (
+            <button
+              type="button"
+              onClick={onOpenGlobalSearch}
+              className="p-1.5 rounded-lg bg-violet-500/12 hover:bg-violet-500/22 text-violet-300 border border-violet-500/25 transition cursor-pointer"
+              title={L("Полнотекстовый поиск по всем сессиям (⌘⇧F)", "Full-text search across all sessions (⌘⇧F)")}
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
+          )}
           {onOpenImport && (
             <button
               type="button"
@@ -591,7 +615,17 @@ export function SessionsSidebar({
         ) : projects.length === 0 && sessions.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-zinc-500 space-y-3">
             <div>{L("Нет сессий", "No sessions")}</div>
-            {onOpenImport && (
+            {onOpenGlobalSearch && (
+            <button
+              type="button"
+              onClick={onOpenGlobalSearch}
+              className="p-1.5 rounded-lg bg-violet-500/12 hover:bg-violet-500/22 text-violet-300 border border-violet-500/25 transition cursor-pointer"
+              title={L("Полнотекстовый поиск по всем сессиям (⌘⇧F)", "Full-text search across all sessions (⌘⇧F)")}
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onOpenImport && (
               <button
                 type="button"
                 onClick={onOpenImport}

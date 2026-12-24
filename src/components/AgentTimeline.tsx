@@ -13,6 +13,7 @@ import {
   FilePlus2,
   FileText,
   FolderOpen,
+  GitFork,
   Globe,
   Layers,
   ListTodo,
@@ -1660,6 +1661,7 @@ interface AgentTurnCardProps {
   onCopy: (id: string, text: string) => void
   onRegenerate: (msg: SessionMessage) => void
   onRevert: (msg: SessionMessage) => void
+  onFork?: (msg: SessionMessage) => void
   onOpenFile?: (path: string, isPc?: boolean) => void
   onInspectSubagent?: (subagentId: string) => void
 }
@@ -1696,6 +1698,7 @@ export function AgentTurnCard({
   onCopy,
   onRegenerate,
   onRevert,
+  onFork,
   onOpenFile,
   onInspectSubagent,
 }: AgentTurnCardProps) {
@@ -2764,6 +2767,20 @@ export function AgentTurnCard({
                 )}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? "animate-spin" : ""}`} />
+              </button>
+            )}
+            {actionAnchor && onFork && (
+              <button
+                type="button"
+                disabled={Boolean(isBusy)}
+                onClick={() => onFork(actionAnchor)}
+                className="p-1.5 rounded-lg hover:bg-violet-500/15 hover:text-violet-200 cursor-pointer"
+                title={L(
+                  "Ответвить новую сессию от этого ответа (с состоянием файлов песочницы)",
+                  "Fork a new session from this reply (with sandbox files snapshot)"
+                )}
+              >
+                <GitFork className="w-3.5 h-3.5" />
               </button>
             )}
             {revertAnchor && (

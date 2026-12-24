@@ -30,7 +30,36 @@ export interface SandboxFileItem {
   pcPath?: string
 }
 
-export type ComposerPicker = "model" | "effort" | "harness" | "perm" | "context" | null
+export type ComposerPicker = "model" | "effort" | "harness" | "perm" | "context" | "schedule" | null
+
+export interface TemplateVarSpec {
+  name: string
+  defaultValue: string
+}
+
+export function parseTemplateVars(content: string): TemplateVarSpec[] {
+  const seen = new Set<string>()
+  const out: TemplateVarSpec[] = []
+  const re = /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*:\s*([^}]*))?\s*\}\}/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(content)) !== null) {
+    const name = m[1].trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    out.push({ name, defaultValue: (m[2] || "").trim() })
+  }
+  return out
+}
+
+export function renderTemplateContent(content: string, values: Record<string, string>): string {
+  return content.replace(/\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*:\s*([^}]*))?\s*\}\}/g, (_m, rawName, rawDef) => {
+    const name = String(rawName || "").trim()
+    const val = values[name]
+    if (typeof val === "string" && val.trim().length > 0) return val.trim()
+    const defVal = String(rawDef || "").trim()
+    return defVal || `{{${name}}}`
+  })
+}
 
 export interface ContextCompactionRecord {
   upToSeq: number
