@@ -31,6 +31,14 @@ type RailEntry =
 
 const MESSAGE_SLOT_PX = 8
 
+function cleanTurnPreview(raw: string | undefined): string {
+  const cleaned = String(raw || "")
+    .replace(/<\/?USER_REQUEST>/gi, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  return cleaned || "Вложение / пустой запрос"
+}
+
 function getLocalDayInfo(iso: string | undefined): {
   dayKey: string
   shortLabel: string
@@ -121,7 +129,7 @@ export function MessageScrubRail({
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null
       setHoveredKey(null)
-    }, 180)
+    }, 260)
   }, [clearCloseTimer])
 
   useEffect(() => {
@@ -130,10 +138,12 @@ export function MessageScrubRail({
 
   // Measure the available chat height (between chat top and message composer)
   useEffect(() => {
+    const outer = outerRef.current
     const container = scrollContainerRef.current
-    if (!container) return
+    const target = outer || container
+    if (!target) return
     const update = () => {
-      const h = container.clientHeight
+      const h = outer?.clientHeight || container?.clientHeight || 0
       if (h > 0) setViewportHeight(h)
     }
     update()
@@ -142,7 +152,8 @@ export function MessageScrubRail({
       return () => window.removeEventListener("resize", update)
     }
     const ro = new ResizeObserver(update)
-    ro.observe(container)
+    if (outer) ro.observe(outer)
+    if (container && container !== outer) ro.observe(container)
     return () => ro.disconnect()
   }, [scrollContainerRef])
 
@@ -338,7 +349,7 @@ export function MessageScrubRail({
                 </div>
               </div>
               <div className="text-xs text-zinc-100 leading-snug line-clamp-2 break-words">
-                {hoveredEntry.turn.preview || "Вложение / пустой запрос"}
+                {cleanTurnPreview(hoveredEntry.turn.preview)}
               </div>
             </div>
           ) : (
@@ -377,7 +388,7 @@ export function MessageScrubRail({
                         {timeOnly && <span className="text-zinc-500">{timeOnly}</span>}
                       </div>
                       <div className="text-[11px] leading-snug line-clamp-2 break-words text-zinc-100">
-                        {turn.preview || "Вложение / пустой запрос"}
+                        {cleanTurnPreview(turn.preview)}
                       </div>
                     </button>
                   )
@@ -395,13 +406,13 @@ export function MessageScrubRail({
         onMouseLeave={scheduleClosePopover}
         role="navigation"
         aria-label="Навигация по сообщениям в чате"
-        className={`pointer-events-auto flex flex-col items-end py-1.5 px-1 rounded-full border transition-colors duration-150 overflow-y-auto ${
+        className={`pointer-events-auto max-h-full flex flex-col items-end py-1.5 px-1 rounded-full border transition-colors duration-150 overflow-y-auto ${
           hoveredKey !== null
             ? "bg-[#12131c]/90 border-white/[0.14] shadow-xl shadow-black/70 backdrop-blur-md"
             : "bg-transparent border-transparent hover:bg-[#12131c]/75"
         }`}
         style={{
-          maxHeight: Math.max(180, viewportHeight - 20),
+          maxHeight: Math.max(180, viewportHeight - 16),
           scrollbarWidth: "none",
         }}
       >
@@ -426,7 +437,7 @@ export function MessageScrubRail({
                 if (target) handleJump(target.seq)
               }}
               aria-label={`${day.fullLabel} (${day.turns.length})`}
-              className="w-7 h-[12px] shrink-0 flex items-center justify-end pr-0.5 cursor-pointer focus:outline-none"
+              className="w-7 h-[10px] shrink-0 flex items-center justify-end pr-0.5 cursor-pointer focus:outline-none"
             >
               <span
                 className={`block rounded-full h-[4px] transition-all duration-100 ${widthClass} ${colorClass}`}
