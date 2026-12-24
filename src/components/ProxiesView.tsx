@@ -18,6 +18,7 @@ import {
   Trash2,
 } from "lucide-react"
 import type { EngineApiClient } from "../api"
+import { tr, useI18n } from "../i18n"
 import { toast } from "../toast"
 import type { BypassRule, SanitizedProxy } from "../types"
 import { HealthBadge, PanelCard } from "./Logo"
@@ -44,22 +45,25 @@ interface SubscriptionInfo {
   lastError: string
 }
 
-const SUB_AUTO_UPDATE_OPTIONS = [
-  { value: 15, label: "Авто: 15 мин" },
-  { value: 30, label: "Авто: 30 мин" },
-  { value: 60, label: "Авто: 1 ч" },
-  { value: 360, label: "Авто: 6 ч" },
-  { value: 0, label: "Автообн.: выкл" },
-] as const
+function getSubAutoUpdateOptions() {
+  return [
+    { value: 15, label: tr("Авто: 15 мин", "Auto: 15m") },
+    { value: 30, label: tr("Авто: 30 мин", "Auto: 30m") },
+    { value: 60, label: tr("Авто: 1 ч", "Auto: 1h") },
+    { value: 360, label: tr("Авто: 6 ч", "Auto: 6h") },
+    { value: 0, label: tr("Автообн.: выкл", "Auto-update: off") },
+  ] as const
+}
 
 function formatRelativeSync(iso: string | null): string {
-  if (!iso) return "не синхронизировалась"
+  if (!iso) return tr("не синхронизировалась", "never synced")
   const diffMin = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60_000))
-  if (diffMin < 1) return "обн. только что"
-  if (diffMin < 60) return `обн. ${diffMin} мин назад`
+  if (diffMin < 1) return tr("обн. только что", "synced just now")
+  if (diffMin < 60) return tr(`обн. ${diffMin} мин назад`, `synced ${diffMin}m ago`)
   const diffH = Math.floor(diffMin / 60)
-  if (diffH < 24) return `обн. ${diffH} ч назад`
-  return `обн. ${Math.floor(diffH / 24)} д назад`
+  if (diffH < 24) return tr(`обн. ${diffH} ч назад`, `synced ${diffH}h ago`)
+  const diffD = Math.floor(diffH / 24)
+  return tr(`обн. ${diffD} д назад`, `synced ${diffD}d ago`)
 }
 
 export function ProxiesView({
@@ -71,6 +75,8 @@ export function ProxiesView({
   isAdmin: boolean
   canManageOwnProxies?: boolean
 }) {
+  const { L } = useI18n()
+  const subAutoUpdateOptions = getSubAutoUpdateOptions()
   const [proxies, setProxies] = useState<SanitizedProxy[]>([])
   const [loading, setLoading] = useState(true)
   const [subscriptions, setSubscriptions] = useState<SubscriptionInfo[]>([])
@@ -163,9 +169,9 @@ export function ProxiesView({
             : hwidDraft.trim()
       setSubscriptionHwid(saved)
       setHwidDraft(saved)
-      toast.success("HWID подписок сохранён")
+      toast.success(L("HWID подписок сохранён", "Subscription HWID saved"))
     } catch (err) {
-      toast.error(err, "Не удалось сохранить HWID подписок")
+      toast.error(err, L("Не удалось сохранить HWID подписок", "Failed to save subscription HWID"))
     } finally {
       setSavingHwid(false)
     }
@@ -189,9 +195,9 @@ export function ProxiesView({
       } else {
         await load()
       }
-      toast.success("Новый HWID подписок сгенерирован")
+      toast.success(L("Новый HWID подписок сгенерирован", "Generated new subscription HWID"))
     } catch (err) {
-      toast.error(err, "Не удалось сгенерировать HWID")
+      toast.error(err, L("Не удалось сгенерировать HWID", "Failed to generate HWID"))
     } finally {
       setSavingHwid(false)
     }
@@ -210,16 +216,16 @@ export function ProxiesView({
     try {
       await client.post("/api/proxies", { uris })
       setBulkUris("")
-      toast.success(`Добавлено прокси-нод: ${uris.length}`)
+      toast.success(L(`Добавлено прокси-нод: ${uris.length}`, `Added proxy nodes: ${uris.length}`))
       await load()
     } catch (err) {
-      toast.error(err, "Не удалось добавить прокси")
+      toast.error(err, L("Не удалось добавить прокси", "Failed to add proxies"))
     }
   }
 
   async function handleAddSubscription() {
     if (!subUrl.trim()) return
-    const tid = toast.loading("Синхронизация подписки...")
+    const tid = toast.loading(L("Синхронизация подписки...", "Syncing subscription..."))
     try {
       const res = await client.post<{ importedCount: number; error?: string }>("/api/proxy-subscriptions", {
         name: subName.trim() || "VLESS/SS Subscription",
@@ -231,7 +237,10 @@ export function ProxiesView({
       if (res.error) {
         toast.error(res.error, { id: tid })
       } else {
-        toast.success(`Подписка подключена: ${res.importedCount} нод`, { id: tid })
+        toast.success(
+          L(`Подписка подключена: ${res.importedCount} нод`, `Subscription connected: ${res.importedCount} nodes`),
+          { id: tid }
+        )
       }
       await load()
     } catch (err) {
@@ -244,9 +253,9 @@ export function ProxiesView({
     try {
       await client.post(`/api/proxies/${id}/probe`, {})
       await load()
-      toast.success("Проверка прокси завершена")
+      toast.success(L("Проверка прокси завершена", "Proxy check completed"))
     } catch (err) {
-      toast.error(err, "Ошибка проверки прокси")
+      toast.error(err, L("Ошибка проверки прокси", "Proxy check failed"))
     } finally {
       setProbingId(null)
     }
@@ -254,10 +263,13 @@ export function ProxiesView({
 
   async function handleCanarySweep() {
     setSweeping(true)
-    const tid = toast.loading("Запущена Canary-проверка прокси...")
+    const tid = toast.loading(L("Запущена Canary-проверка прокси...", "Running Canary proxy sweep..."))
     try {
       const res = await client.post<{ probed: number }>("/api/proxies/canary-sweep")
-      toast.success(`Canary-проверка завершена (${res.probed} пар)`, { id: tid })
+      toast.success(
+        L(`Canary-проверка завершена (${res.probed} пар)`, `Canary sweep completed (${res.probed} pairs)`),
+        { id: tid }
+      )
       await load()
     } catch (err) {
       toast.error(err, { id: tid })
@@ -270,9 +282,9 @@ export function ProxiesView({
     try {
       await client.post("/api/singbox/reload")
       await load()
-      toast.success("sing-box перезагружен")
+      toast.success(L("sing-box перезагружен", "sing-box reloaded"))
     } catch (err) {
-      toast.error(err, "Ошибка перезагрузки sing-box")
+      toast.error(err, L("Ошибка перезагрузки sing-box", "Failed to reload sing-box"))
     }
   }
 
@@ -284,7 +296,7 @@ export function ProxiesView({
       )
       setDohResult(`${dohHost} → [${res.addresses.join(", ")}] via ${res.resolver} (${res.latencyMs}ms)`)
     } catch (err) {
-      toast.error(err, "Ошибка DoH-проверки")
+      toast.error(err, L("Ошибка DoH-проверки", "DoH lookup failed"))
     }
   }
 
@@ -299,19 +311,22 @@ export function ProxiesView({
         dohEnabled: true,
       })
       setNewRuleDomain("")
-      toast.success("Правило маршрутизации добавлено")
+      toast.success(L("Правило маршрутизации добавлено", "Routing rule added"))
       await load()
     } catch (err) {
-      toast.error(err, "Не удалось добавить правило")
+      toast.error(err, L("Не удалось добавить правило", "Failed to add rule"))
     }
   }
 
   if (!isAdmin && !canManageOwnProxies) {
     return (
       <div className="h-full overflow-y-auto p-3.5 sm:p-6">
-        <PanelCard title="Управление прокси недоступно">
+        <PanelCard title={L("Управление прокси недоступно", "Proxy management unavailable")}>
           <div className="py-6 text-xs text-zinc-400">
-            Управление личными прокси отключено администратором для вашей учётной записи.
+            {L(
+              "Управление личными прокси отключено администратором для вашей учётной записи.",
+              "Personal proxy management has been disabled by an administrator for your account."
+            )}
           </div>
         </PanelCard>
       </div>
@@ -322,8 +337,8 @@ export function ProxiesView({
     return (
       <BootSplash
         variant="panel"
-        title="Прокси и VPN"
-        subtitle="Загрузка прокси и подписок..."
+        title={L("Прокси и VPN", "Proxies & VPN")}
+        subtitle={L("Загрузка прокси и подписок...", "Loading proxies and subscriptions...")}
         className="h-full"
       />
     )
@@ -333,7 +348,9 @@ export function ProxiesView({
     <div className="h-full overflow-y-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">Прокси, sing-box и обход блокировок</h1>
+          <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+            {L("Прокси, sing-box и обход блокировок", "Proxies, sing-box & Bypass")}
+          </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {isAdmin && (
@@ -345,14 +362,14 @@ export function ProxiesView({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/35 text-xs font-medium text-cyan-200 cursor-pointer"
               >
                 <Activity className={`w-3.5 h-3.5 ${sweeping ? "animate-spin" : ""}`} />
-                Canary Sweep по всем API
+                {L("Canary Sweep по всем API", "Canary Sweep across APIs")}
               </button>
               <button
                 type="button"
                 onClick={handleReloadSingbox}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5" /> Перезагрузить sing-box
+                <RefreshCw className="w-3.5 h-3.5" /> {L("Перезагрузить sing-box", "Reload sing-box")}
               </button>
             </>
           )}
@@ -362,7 +379,7 @@ export function ProxiesView({
       <div className={`grid grid-cols-1 ${isAdmin ? "lg:grid-cols-2" : ""} gap-5`}>
         {/* Bulk add HTTP/SOCKS5/VLESS/SS/Trojan */}
         <PanelCard
-          title="Добавить прокси / туннели"
+          title={L("Добавить прокси / туннели", "Add proxies / tunnels")}
           subtitle="http · socks5 · vless · vmess · ss · trojan · hy2"
         >
           <textarea
@@ -378,14 +395,14 @@ export function ProxiesView({
             onClick={handleAddProxies}
             className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" /> Добавить в пул
+            <Plus className="w-3.5 h-3.5" /> {L("Добавить в пул", "Add to pool")}
           </button>
         </PanelCard>
 
         {/* sing-box Sidecar + Subscriptions (Admin only) */}
         {isAdmin && (
         <PanelCard
-          title="sing-box Sidecar и подписки"
+          title={L("sing-box Sidecar и подписки", "sing-box Sidecar & Subscriptions")}
           action={
             <span
               className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
@@ -412,7 +429,7 @@ export function ProxiesView({
                 <input
                   value={subName}
                   onChange={(e) => setSubName(e.target.value)}
-                  placeholder="Имя подписки"
+                  placeholder={L("Имя подписки", "Subscription name")}
                   className="rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
                 />
                 <input
@@ -429,15 +446,15 @@ export function ProxiesView({
                   onClick={handleAddSubscription}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-500/35 text-xs font-medium text-cyan-200 cursor-pointer"
                 >
-                  <Link2 className="w-3.5 h-3.5" /> Подключить подписку
+                  <Link2 className="w-3.5 h-3.5" /> {L("Подключить подписку", "Connect subscription")}
                 </button>
                 <select
                   value={subInterval}
                   onChange={(e) => setSubInterval(Number(e.target.value))}
-                  aria-label="Интервал автообновления подписки"
+                  aria-label={L("Интервал автообновления подписки", "Subscription auto-update interval")}
                   className="rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-2 text-xs text-zinc-300"
                 >
-                  {SUB_AUTO_UPDATE_OPTIONS.map((opt) => (
+                  {subAutoUpdateOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
@@ -449,7 +466,7 @@ export function ProxiesView({
                 <div className="space-y-1.5 pt-2 border-t border-white/[0.06] max-h-52 overflow-y-auto pr-1">
                   {subscriptions.map((s) => {
                     const currentInterval = typeof s.autoUpdateMinutes === "number" ? s.autoUpdateMinutes : 30
-                    const hasCustomOption = !SUB_AUTO_UPDATE_OPTIONS.some((o) => o.value === currentInterval)
+                    const hasCustomOption = !subAutoUpdateOptions.some((o) => o.value === currentInterval)
                     const isSyncing = syncingSubId === s.id
                     return (
                       <div
@@ -459,12 +476,12 @@ export function ProxiesView({
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="font-medium text-zinc-200 truncate">{s.name}</span>
-                            <span className="text-zinc-500 shrink-0">{s.nodeCount} нод</span>
+                            <span className="text-zinc-500 shrink-0">{s.nodeCount} {L("нод", "nodes")}</span>
                             <span className="text-[11px] text-zinc-500 shrink-0">· {formatRelativeSync(s.lastSyncedAt)}</span>
                           </div>
                           {s.lastError && (
                             <div className="text-[11px] text-rose-400/90 truncate mt-0.5" title={s.lastError}>
-                              Ошибка: {s.lastError}
+                              {L("Ошибка", "Error")}: {s.lastError}
                             </div>
                           )}
                         </div>
@@ -479,19 +496,29 @@ export function ProxiesView({
                                 })
                                 toast.success(
                                   nextMinutes > 0
-                                    ? `Автообновление «${s.name}»: каждые ${nextMinutes} мин`
-                                    : `Автообновление «${s.name}» выключено`
+                                    ? L(
+                                        `Автообновление «${s.name}»: каждые ${nextMinutes} мин`,
+                                        `Auto-update "${s.name}": every ${nextMinutes}m`
+                                      )
+                                    : L(
+                                        `Автообновление «${s.name}» выключено`,
+                                        `Auto-update disabled for "${s.name}"`
+                                      )
                                 )
                                 await load()
                               } catch (err) {
-                                toast.error(err, "Не удалось обновить интервал")
+                                toast.error(err, L("Не удалось обновить интервал", "Failed to update interval"))
                               }
                             }}
-                            title="Интервал автообновления подписки"
+                            title={L("Интервал автообновления подписки", "Subscription auto-update interval")}
                             className="rounded-md bg-[#12141e] border border-white/[0.08] px-2 py-1 text-[11px] text-zinc-300"
                           >
-                            {hasCustomOption && <option value={currentInterval}>Авто: {currentInterval} мин</option>}
-                            {SUB_AUTO_UPDATE_OPTIONS.map((opt) => (
+                            {hasCustomOption && (
+                              <option value={currentInterval}>
+                                {L(`Авто: ${currentInterval} мин`, `Auto: ${currentInterval}m`)}
+                              </option>
+                            )}
+                            {subAutoUpdateOptions.map((opt) => (
                               <option key={opt.value} value={opt.value}>
                                 {opt.label}
                               </option>
@@ -500,7 +527,7 @@ export function ProxiesView({
                           <button
                             type="button"
                             disabled={isSyncing}
-                            title="Обновить подписку сейчас"
+                            title={L("Обновить подписку сейчас", "Sync subscription now")}
                             onClick={async () => {
                               setSyncingSubId(s.id)
                               try {
@@ -511,12 +538,15 @@ export function ProxiesView({
                                   toast.error(res.error)
                                 } else {
                                   toast.success(
-                                    `Подписка «${s.name}» обновлена (${res?.importedCount ?? s.nodeCount} нод)`
+                                    L(
+                                      `Подписка «${s.name}» обновлена (${res?.importedCount ?? s.nodeCount} нод)`,
+                                      `Subscription "${s.name}" synced (${res?.importedCount ?? s.nodeCount} nodes)`
+                                    )
                                   )
                                 }
                                 await load()
                               } catch (err) {
-                                toast.error(err, "Ошибка синхронизации подписки")
+                                toast.error(err, L("Ошибка синхронизации подписки", "Subscription sync failed"))
                               } finally {
                                 setSyncingSubId(null)
                               }
@@ -527,14 +557,14 @@ export function ProxiesView({
                           </button>
                           <button
                             type="button"
-                            title="Удалить подписку"
+                            title={L("Удалить подписку", "Delete subscription")}
                             onClick={async () => {
                               try {
                                 await client.del(`/api/proxy-subscriptions/${s.id}`)
-                                toast.success("Подписка удалена")
+                                toast.success(L("Подписка удалена", "Subscription deleted"))
                                 await load()
                               } catch (err) {
-                                toast.error(err, "Не удалось удалить подписку")
+                                toast.error(err, L("Не удалось удалить подписку", "Failed to delete subscription"))
                               }
                             }}
                             className="p-1 text-zinc-400 hover:text-rose-400 cursor-pointer"
@@ -553,10 +583,10 @@ export function ProxiesView({
                 <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
                   <span
                     className="inline-flex items-center gap-1.5 font-medium text-zinc-300"
-                    title="Заголовок x-hwid для подписок"
+                    title={L("Заголовок x-hwid для подписок", "x-hwid header sent to subscriptions")}
                   >
                     <Fingerprint className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                    HWID подписок
+                    {L("HWID подписок", "Subscription HWID")}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -568,18 +598,18 @@ export function ProxiesView({
                         handleSaveHwid().catch(() => {})
                       }
                     }}
-                    placeholder="Автоматический HWID..."
+                    placeholder={L("Автоматический HWID...", "Automatic HWID...")}
                     className="flex-1 min-w-0 rounded-lg bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-cyan-500/50"
                   />
                   <button
                     type="button"
                     disabled={savingHwid || hwidDraft.trim() === subscriptionHwid}
                     onClick={() => handleSaveHwid()}
-                    title="Сохранить HWID"
+                    title={L("Сохранить HWID", "Save HWID")}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 disabled:opacity-40 border border-cyan-500/35 text-[11px] font-medium text-cyan-200 cursor-pointer shrink-0"
                   >
                     <Save className="w-3 h-3" />
-                    <span>Сохранить</span>
+                    <span>{L("Сохранить", "Save")}</span>
                   </button>
                   <button
                     type="button"
@@ -588,9 +618,9 @@ export function ProxiesView({
                       navigator.clipboard.writeText(hwidDraft.trim()).catch(() => {})
                       setCopiedHwid(true)
                       setTimeout(() => setCopiedHwid(false), 1500)
-                      toast.success("HWID скопирован")
+                      toast.success(L("HWID скопирован", "HWID copied"))
                     }}
-                    title="Копировать HWID"
+                    title={L("Копировать HWID", "Copy HWID")}
                     className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-40 border border-white/[0.08] text-zinc-300 cursor-pointer shrink-0"
                   >
                     {copiedHwid ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
@@ -599,7 +629,7 @@ export function ProxiesView({
                     type="button"
                     disabled={savingHwid}
                     onClick={() => handleRegenerateHwid()}
-                    title="Сгенерировать новый HWID"
+                    title={L("Сгенерировать новый HWID", "Generate new HWID")}
                     className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-40 border border-white/[0.08] text-zinc-300 hover:text-cyan-200 cursor-pointer shrink-0"
                   >
                     <Shuffle className={`w-3.5 h-3.5 ${savingHwid ? "animate-spin" : ""}`} />
@@ -614,7 +644,7 @@ export function ProxiesView({
 
       {/* Proxy Pool & Canary Matrix */}
       <PanelCard
-        title={`Пул прокси (${visibleProxies.length}${visibleProxies.length !== proxies.length ? ` из ${proxies.length}` : ""})`}
+        title={`${L("Пул прокси", "Proxy pool")} (${visibleProxies.length}${visibleProxies.length !== proxies.length ? ` ${L("из", "of")} ${proxies.length}` : ""})`}
         action={
           proxies.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -623,17 +653,17 @@ export function ProxiesView({
                 <input
                   value={proxySearch}
                   onChange={(e) => setProxySearch(e.target.value)}
-                  placeholder="Поиск ноды, страны..."
+                  placeholder={L("Поиск ноды, страны...", "Search node, country...")}
                   className="w-44 rounded-xl bg-[#0b0c12] border border-white/[0.08] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
                 />
               </div>
               <div className="flex rounded-xl border border-white/[0.08] bg-[#0b0c12] p-0.5 text-[11px]">
                 {(
                   [
-                    ["all", "Все"],
+                    ["all", L("Все", "All")],
                     ["healthy", "OK"],
-                    ["issues", "Проблемы"],
-                    ["unchecked", "Новые"],
+                    ["issues", L("Проблемы", "Issues")],
+                    ["unchecked", L("Новые", "Unchecked")],
                   ] as const
                 ).map(([id, lbl]) => (
                   <button
@@ -656,12 +686,12 @@ export function ProxiesView({
                   onChange={(e) => setProxySort(e.target.value as typeof proxySort)}
                   className="bg-transparent text-zinc-300 focus:outline-none cursor-pointer"
                 >
-                  <option value="latency">По пингу</option>
-                  <option value="status">По статусу</option>
-                  <option value="name">По имени</option>
-                  <option value="country">По стране</option>
-                  <option value="protocol">По протоколу</option>
-                  <option value="fails">По ошибкам</option>
+                  <option value="latency">{L("По пингу", "By latency")}</option>
+                  <option value="status">{L("По статусу", "By status")}</option>
+                  <option value="name">{L("По имени", "By name")}</option>
+                  <option value="country">{L("По стране", "By country")}</option>
+                  <option value="protocol">{L("По протоколу", "By protocol")}</option>
+                  <option value="fails">{L("По ошибкам", "By errors")}</option>
                 </select>
                 <button
                   type="button"
@@ -678,16 +708,16 @@ export function ProxiesView({
         {loading && proxies.length === 0 ? (
           <BootSplash
             variant="panel"
-            title="Прокси и VPN"
-            subtitle="Загрузка прокси и подписок..."
+            title={L("Прокси и VPN", "Proxies & VPN")}
+            subtitle={L("Загрузка прокси и подписок...", "Loading proxies and subscriptions...")}
           />
         ) : proxies.length === 0 ? (
           <div className="py-8 text-center text-xs text-zinc-500">
-            Прокси не добавлены (работа напрямую)
+            {L("Прокси не добавлены (работа напрямую)", "No proxies configured (direct connection)")}
           </div>
         ) : visibleProxies.length === 0 ? (
           <div className="py-6 text-center text-xs text-zinc-500">
-            Нет прокси по выбранному фильтру.
+            {L("Нет прокси по выбранному фильтру.", "No proxies match the selected filter.")}
           </div>
         ) : (
           <div className="space-y-2.5 max-h-[440px] overflow-y-auto pr-1">
@@ -705,9 +735,12 @@ export function ProxiesView({
                     {p.isAutoRouter && (
                       <span
                         className="text-[10px] font-medium px-2 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-200"
-                        title="Авто-роутер или узел без определённой страны: избегается по умолчанию при выборе маршрута"
+                        title={L(
+                          "Авто-роутер или узел без определённой страны: избегается по умолчанию при выборе маршрута",
+                          "Auto-router or node without a detected country: avoided by default when selecting routes"
+                        )}
                       >
-                        Авто-роутер
+                        {L("Авто-роутер", "Auto-router")}
                       </span>
                     )}
                     <HealthBadge status={p.healthStatus} />
@@ -755,10 +788,10 @@ export function ProxiesView({
                     onClick={async () => {
                       try {
                         await client.del(`/api/proxies/${p.id}`)
-                        toast.success(`Прокси «${p.name}» удалён`)
+                        toast.success(L(`Прокси «${p.name}» удалён`, `Proxy "${p.name}" deleted`))
                         await load()
                       } catch (err) {
-                        toast.error(err, "Не удалось удалить прокси")
+                        toast.error(err, L("Не удалось удалить прокси", "Failed to delete proxy"))
                       }
                     }}
                     className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
@@ -776,7 +809,7 @@ export function ProxiesView({
       {isAdmin && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <PanelCard
-          title="Правила маршрутизации доменов"
+          title={L("Правила маршрутизации доменов", "Domain routing rules")}
           className="lg:col-span-2"
         >
           <div className="space-y-1.5 max-h-64 overflow-y-auto">
@@ -802,10 +835,10 @@ export function ProxiesView({
                       onClick={async () => {
                         try {
                           await client.del(`/api/bypass-rules/${r.id}`)
-                          toast.success("Правило удалено")
+                          toast.success(L("Правило удалено", "Rule deleted"))
                           await load()
                         } catch (err) {
-                          toast.error(err, "Не удалось удалить правило")
+                          toast.error(err, L("Не удалось удалить правило", "Failed to delete rule"))
                         }
                       }}
                       className="text-zinc-500 hover:text-rose-400 cursor-pointer"
@@ -837,13 +870,13 @@ export function ProxiesView({
                 onClick={handleAddRule}
                 className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
               >
-                Добавить
+                {L("Добавить", "Add")}
               </button>
             </div>
           )}
         </PanelCard>
 
-        <PanelCard title="Проверка DoH / IPv4">
+        <PanelCard title={L("Проверка DoH / IPv4", "DoH / IPv4 Lookup")}>
           <div className="space-y-3">
             <input
               value={dohHost}
@@ -855,7 +888,7 @@ export function ProxiesView({
               onClick={handleDohTest}
               className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-zinc-100 cursor-pointer"
             >
-              <Globe className="w-3.5 h-3.5 text-cyan-400" /> Резолвить через DoH
+              <Globe className="w-3.5 h-3.5 text-cyan-400" /> {L("Резолвить через DoH", "Resolve via DoH")}
             </button>
             {dohResult && (
               <pre className="rounded-xl bg-[#090a10] border border-cyan-500/25 p-3 text-[11px] font-mono text-cyan-200 whitespace-pre-wrap">

@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react"
 import { AlertTriangle, RotateCcw, RefreshCw, X } from "lucide-react"
+import { tr } from "../i18n"
 
 export interface ErrorBoundaryAction {
   label: string
@@ -85,16 +86,25 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       const isElectron = typeof window !== "undefined" && Boolean(window.lessgravityDesktop)
 
       const title = sectionName
-        ? `Ошибка отображения: ${sectionName}`
-        : "Произошла ошибка интерфейса"
+        ? tr(`Ошибка отображения: ${sectionName}`, `Render error: ${sectionName}`)
+        : tr("Произошла ошибка интерфейса", "An interface error occurred")
 
       const subtitle =
         description ||
         (staleChunk && isElectron
-          ? "Файлы приложения были обновлены на диске во время работы. Перезапустите приложение, чтобы загрузить новую версию."
+          ? tr(
+              "Файлы приложения были обновлены на диске во время работы. Перезапустите приложение, чтобы загрузить новую версию.",
+              "App files were updated on disk while running. Restart the app to load the new version."
+            )
           : compact
-            ? "Этот элемент изолирован из-за ошибки. Остальные разделы и плагины продолжают работать."
-            : "Раздел остановлен из-за неожиданной ошибки рендера. Остальной интерфейс продолжает работать.")
+            ? tr(
+                "Этот элемент изолирован из-за ошибки. Остальные разделы и плагины продолжают работать.",
+                "This element was isolated due to an error. Other sections and plugins continue running."
+              )
+            : tr(
+                "Раздел остановлен из-за неожиданной ошибки рендера. Остальной интерфейс продолжает работать.",
+                "This section stopped due to an unexpected render error. The rest of the UI continues working."
+              ))
 
       if (compact) {
         return (
@@ -110,7 +120,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             </div>
 
             <pre className="rounded-xl bg-black/40 border border-white/[0.06] px-3 py-2 text-[10.5px] font-mono text-rose-200/80 whitespace-pre-wrap break-words max-h-28 overflow-y-auto">
-              {this.state.error.message || "Неизвестная ошибка рендера"}
+              {this.state.error.message || tr("Неизвестная ошибка рендера", "Unknown render error")}
             </pre>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -120,7 +130,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-[11px] font-medium text-white transition cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
-                Повторить
+                {tr("Повторить", "Retry")}
               </button>
               {extraAction && (
                 <button
@@ -163,7 +173,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   onClose()
                 }}
                 className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition cursor-pointer shrink-0"
-                title="Закрыть"
+                title={tr("Закрыть", "Close")}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -171,7 +181,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           </div>
 
           <pre className="rounded-xl bg-black/40 border border-white/[0.06] p-3 text-[11px] font-mono text-zinc-400 whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
-            {this.state.error.message || "Неизвестная ошибка рендера"}
+            {this.state.error.message || tr("Неизвестная ошибка рендера", "Unknown render error")}
           </pre>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -181,7 +191,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.09] hover:bg-white/[0.15] border border-white/[0.12] text-xs font-medium text-white transition cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Повторить
+              {tr("Повторить", "Retry")}
             </button>
             <button
               type="button"
@@ -189,7 +199,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-zinc-300 transition cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              {staleChunk && isElectron ? "Перезапустить приложение" : "Перезагрузить"}
+              {staleChunk && isElectron
+                ? tr("Перезапустить приложение", "Restart application")
+                : tr("Перезагрузить", "Reload")}
             </button>
             {extraAction && (
               <button

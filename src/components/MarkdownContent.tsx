@@ -34,6 +34,7 @@ import {
   X,
 } from "lucide-react"
 import { copyImageFromSrc, copyText, downloadFromSrc, guessFileName, openContextMenu } from "./ContextMenu"
+import { tr, useI18n } from "../i18n"
 
 const SANITIZE_SCHEMA = {
   ...defaultSchema,
@@ -99,6 +100,7 @@ function extractText(node: ReactNode): string {
 let mermaidInitialized = false
 
 function MermaidBlock({ code }: { code: string }) {
+  const { L } = useI18n()
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "")
   const [svg, setSvg] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -155,22 +157,26 @@ function MermaidBlock({ code }: { code: string }) {
   }
 
   function handleContextMenu(event: React.MouseEvent) {
+    const lineCount = code.split("\n").length
     openContextMenu(
       event,
       [
         {
-          label: "Копировать код диаграммы",
+          label: L("Копировать код диаграммы", "Copy diagram code"),
           hint: "⌘C",
           icon: <Copy className="w-3.5 h-3.5" />,
-          onSelect: () => copyText(code, "Код диаграммы скопирован"),
+          onSelect: () => copyText(code, L("Код диаграммы скопирован", "Diagram code copied")),
         },
         {
-          label: "Копировать как Markdown",
+          label: L("Копировать как Markdown", "Copy as Markdown"),
           icon: <Code2 className="w-3.5 h-3.5" />,
-          onSelect: () => copyText("```mermaid\n" + code + "\n```", "Блок скопирован"),
+          onSelect: () => copyText("```mermaid\n" + code + "\n```", L("Блок скопирован", "Block copied")),
         },
       ],
-      { title: "Mermaid-диаграмма", subtitle: `${code.split("\n").length} строк` }
+      {
+        title: L("Mermaid-диаграмма", "Mermaid diagram"),
+        subtitle: L(`${lineCount} строк`, `${lineCount} ${lineCount === 1 ? "line" : "lines"}`),
+      }
     )
   }
 
@@ -191,14 +197,14 @@ function MermaidBlock({ code }: { code: string }) {
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md hover:bg-white/[0.08] text-zinc-300 transition cursor-pointer text-[10px]"
             >
               <Code2 className="w-3 h-3" />
-              {showCode ? "Диаграмма" : "Код"}
+              {showCode ? L("Диаграмма", "Diagram") : L("Код", "Code")}
             </button>
           )}
           <button
             type="button"
             onClick={handleCopy}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] hover:text-zinc-100 transition cursor-pointer"
-            title="Копировать код диаграммы"
+            title={L("Копировать код диаграммы", "Copy diagram code")}
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
           </button>
@@ -228,6 +234,7 @@ function CodeBlock({
   code: string
   renderedCode: ReactNode
 }) {
+  const { L } = useI18n()
   const [copied, setCopied] = useState(false)
   const [wrapped, setWrapped] = useState(false)
 
@@ -242,22 +249,24 @@ function CodeBlock({
   }
 
   function handleContextMenu(event: React.MouseEvent) {
+    const lineCount = code.split("\n").length
     openContextMenu(
       event,
       [
         {
-          label: "Копировать код",
+          label: L("Копировать код", "Copy code"),
           hint: "⌘C",
           icon: <Copy className="w-3.5 h-3.5" />,
-          onSelect: () => copyText(code, "Код скопирован"),
+          onSelect: () => copyText(code, L("Код скопирован", "Code copied")),
         },
         {
-          label: "Копировать как Markdown",
+          label: L("Копировать как Markdown", "Copy as Markdown"),
           icon: <Code2 className="w-3.5 h-3.5" />,
-          onSelect: () => copyText("```" + (language || "") + "\n" + code + "\n```", "Блок скопирован"),
+          onSelect: () =>
+            copyText("```" + (language || "") + "\n" + code + "\n```", L("Блок скопирован", "Block copied")),
         },
         {
-          label: "Сохранить как файл…",
+          label: L("Сохранить как файл…", "Save as file…"),
           separatorBefore: true,
           icon: <Download className="w-3.5 h-3.5" />,
           onSelect: () => {
@@ -269,12 +278,17 @@ function CodeBlock({
           },
         },
         {
-          label: wrapped ? "Отключить перенос строк" : "Переносить длинные строки",
+          label: wrapped
+            ? L("Отключить перенос строк", "Disable line wrap")
+            : L("Переносить длинные строки", "Wrap long lines"),
           icon: <WrapText className="w-3.5 h-3.5" />,
           onSelect: () => setWrapped((v) => !v),
         },
       ],
-      { title: language ? `Код · ${language}` : "Код", subtitle: `${code.split("\n").length} строк` }
+      {
+        title: language ? `${L("Код", "Code")} · ${language}` : L("Код", "Code"),
+        subtitle: L(`${lineCount} строк`, `${lineCount} ${lineCount === 1 ? "line" : "lines"}`),
+      }
     )
   }
 
@@ -294,7 +308,11 @@ function CodeBlock({
                 ? "bg-violet-500/20 text-violet-200"
                 : "hover:bg-white/[0.08] hover:text-zinc-100"
             }`}
-            title={wrapped ? "Отключить перенос строк" : "Переносить длинные строки"}
+            title={
+              wrapped
+                ? L("Отключить перенос строк", "Disable line wrap")
+                : L("Переносить длинные строки", "Wrap long lines")
+            }
           >
             <WrapText className="w-3.5 h-3.5" />
           </button>
@@ -302,7 +320,7 @@ function CodeBlock({
             type="button"
             onClick={handleCopy}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-white/[0.08] hover:text-zinc-100 transition cursor-pointer"
-            title="Копировать код"
+            title={L("Копировать код", "Copy code")}
           >
             {copied ? (
               <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -335,18 +353,18 @@ function openImageMenu(
     event,
     [
       {
-        label: "Копировать изображение",
+        label: tr("Копировать изображение", "Copy image"),
         hint: "⌘C",
         icon: <Copy className="w-3.5 h-3.5" />,
         onSelect: () => copyImageFromSrc(src),
       },
       {
-        label: "Сохранить изображение…",
+        label: tr("Сохранить изображение…", "Save image…"),
         icon: <Download className="w-3.5 h-3.5" />,
         onSelect: () => downloadFromSrc(src, guessFileName(src, alt || "image")),
       },
       {
-        label: "Открыть в браузере",
+        label: tr("Открыть в браузере", "Open in browser"),
         separatorBefore: true,
         icon: <ExternalLink className="w-3.5 h-3.5" />,
         onSelect: () => {
@@ -358,19 +376,19 @@ function openImageMenu(
         },
       },
       {
-        label: "Копировать ссылку",
+        label: tr("Копировать ссылку", "Copy link"),
         icon: <Code2 className="w-3.5 h-3.5" />,
         disabled: src.startsWith("data:"),
-        onSelect: () => copyText(src, "Ссылка скопирована"),
+        onSelect: () => copyText(src, tr("Ссылка скопирована", "Link copied")),
       },
       {
-        label: "Открыть крупно",
+        label: tr("Открыть крупно", "View full size"),
         separatorBefore: true,
         icon: <Maximize2 className="w-3.5 h-3.5" />,
         onSelect: onZoom,
       },
     ],
-    { title: alt || "Изображение" }
+    { title: alt || tr("Изображение", "Image") }
   )
 }
 
@@ -378,38 +396,43 @@ type AlertKind = "NOTE" | "TIP" | "IMPORTANT" | "WARNING" | "CAUTION"
 
 const ALERT_STYLES: Record<
   AlertKind,
-  { label: string; border: string; bg: string; title: string; Icon: typeof Info }
+  { labelRu: string; labelEn: string; border: string; bg: string; title: string; Icon: typeof Info }
 > = {
   NOTE: {
-    label: "Заметка",
+    labelRu: "Заметка",
+    labelEn: "Note",
     border: "border-sky-500/50",
     bg: "bg-sky-500/[0.07]",
     title: "text-sky-300",
     Icon: Info,
   },
   TIP: {
-    label: "Совет",
+    labelRu: "Совет",
+    labelEn: "Tip",
     border: "border-emerald-500/50",
     bg: "bg-emerald-500/[0.07]",
     title: "text-emerald-300",
     Icon: Lightbulb,
   },
   IMPORTANT: {
-    label: "Важно",
+    labelRu: "Важно",
+    labelEn: "Important",
     border: "border-violet-500/55",
     bg: "bg-violet-500/[0.08]",
     title: "text-violet-300",
     Icon: AlertCircle,
   },
   WARNING: {
-    label: "Предупреждение",
+    labelRu: "Предупреждение",
+    labelEn: "Warning",
     border: "border-amber-500/55",
     bg: "bg-amber-500/[0.08]",
     title: "text-amber-300",
     Icon: AlertTriangle,
   },
   CAUTION: {
-    label: "Осторожно",
+    labelRu: "Осторожно",
+    labelEn: "Caution",
     border: "border-rose-500/55",
     bg: "bg-rose-500/[0.08]",
     title: "text-rose-300",
@@ -458,6 +481,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   content: string
   compact?: boolean
 }) {
+  const { L } = useI18n()
   const [lightboxSrc, setLightboxSrc] = useState<{ src: string; alt?: string } | null>(null)
   const normalized = useMemo(() => normalizeMathDelimiters(content), [content])
 
@@ -564,7 +588,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                 >
                   <div className={`flex items-center gap-1.5 text-xs font-semibold mb-1 ${st.title}`}>
                     <Icon className="w-3.5 h-3.5 shrink-0" />
-                    {st.label}
+                    {L(st.labelRu, st.labelEn)}
                   </div>
                   <div className="text-zinc-200 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
                     {alert.body}

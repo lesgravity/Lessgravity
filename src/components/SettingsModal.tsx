@@ -38,7 +38,7 @@ import {
   type DisplayCurrency,
   type EngineApiClient,
 } from "../api"
-import { detectSystemLanguage, useI18n, type AppLanguageSetting } from "../i18n"
+import { detectSystemLanguage, tr, useI18n, type AppLanguageSetting } from "../i18n"
 import { readLocalUiPreferences, saveLocalUiPreferences, type UiPreferences } from "../theme"
 import { toast } from "../toast"
 import type {
@@ -70,11 +70,16 @@ import { BootSplash } from "./BootSplash"
 import { IsolatedBoundary } from "./ErrorBoundary"
 import { confirmRequiredPluginRisk } from "../utils/plugin-risk"
 
-const RUNTIME_BADGE_META: Record<PluginRuntimeTarget, { label: string; cls: string }> = {
-  sandbox: { label: "Песочница 24/7", cls: "bg-zinc-500/15 text-zinc-300 border-zinc-500/25" },
-  server: { label: "Сервер 24/7", cls: "bg-emerald-500/15 text-emerald-200 border-emerald-500/30" },
-  desktop: { label: "Desktop", cls: "bg-cyan-500/15 text-cyan-200 border-cyan-500/30" },
-  "cross-platform": { label: "Сервер + Desktop", cls: "bg-violet-500/15 text-violet-200 border-violet-500/30" },
+function getRuntimeBadgeMeta(): Record<PluginRuntimeTarget, { label: string; cls: string }> {
+  return {
+    sandbox: { label: tr("Песочница 24/7", "Sandbox 24/7"), cls: "bg-zinc-500/15 text-zinc-300 border-zinc-500/25" },
+    server: { label: tr("Сервер 24/7", "Server 24/7"), cls: "bg-emerald-500/15 text-emerald-200 border-emerald-500/30" },
+    desktop: { label: "Desktop", cls: "bg-cyan-500/15 text-cyan-200 border-cyan-500/30" },
+    "cross-platform": {
+      label: tr("Сервер + Desktop", "Server + Desktop"),
+      cls: "bg-violet-500/15 text-violet-200 border-violet-500/30",
+    },
+  }
 }
 
 export type SettingsSectionId =
@@ -109,7 +114,7 @@ interface SettingsModalProps {
   onClose: () => void
 }
 
-const CORE_SECTIONS: Array<{
+function getCoreSections(): Array<{
   id: Exclude<SettingsSectionId, `plugin:${string}` | "general" | "updates">
   labelKey:
     | "settings.section.app"
@@ -119,38 +124,55 @@ const CORE_SECTIONS: Array<{
     | "settings.section.import"
   keywords: string
   icon: typeof Settings
-}> = [
-  {
-    id: "app",
-    labelKey: "settings.section.app",
-    keywords: "приложение app язык language валюта обновления плагины автообновление bridge пк",
-    icon: Sliders,
-  },
-  {
-    id: "interface",
-    labelKey: "settings.section.interface",
-    keywords: "интерфейс чат свечение курсор spotlight компактность анимации ширина enter скролл размышления",
-    icon: Sparkles,
-  },
-  {
-    id: "agent",
-    labelKey: "settings.section.agent",
-    keywords: "контекст сжатие ротация модели системный промпт effort разрешения",
-    icon: Bot,
-  },
-  {
-    id: "git",
-    labelKey: "settings.section.git",
-    keywords: "git github gitlab bitbucket gitea репозитории токен pat push pull clone синхронизация",
-    icon: GitBranch,
-  },
-  {
-    id: "import",
-    labelKey: "settings.section.import",
-    keywords: "импорт claude codex antigravity gemini copilot zcode сессии проекты",
-    icon: Download,
-  },
-]
+}> {
+  return [
+    {
+      id: "app",
+      labelKey: "settings.section.app",
+      keywords: tr(
+        "приложение app язык language валюта обновления плагины автообновление bridge пк",
+        "app language currency updates plugins auto-update bridge pc notifications effort"
+      ),
+      icon: Sliders,
+    },
+    {
+      id: "interface",
+      labelKey: "settings.section.interface",
+      keywords: tr(
+        "интерфейс чат свечение курсор spotlight компактность анимации ширина enter скролл размышления",
+        "interface chat glow cursor spotlight compact animations width enter scroll thinking subagents sound"
+      ),
+      icon: Sparkles,
+    },
+    {
+      id: "agent",
+      labelKey: "settings.section.agent",
+      keywords: tr(
+        "контекст сжатие ротация модели системный промпт effort разрешения",
+        "context compaction rotation models system prompt effort permissions"
+      ),
+      icon: Bot,
+    },
+    {
+      id: "git",
+      labelKey: "settings.section.git",
+      keywords: tr(
+        "git github gitlab bitbucket gitea репозитории токен pat push pull clone синхронизация",
+        "git github gitlab bitbucket gitea repositories token pat push pull clone sync"
+      ),
+      icon: GitBranch,
+    },
+    {
+      id: "import",
+      labelKey: "settings.section.import",
+      keywords: tr(
+        "импорт claude codex antigravity gemini copilot zcode сессии проекты",
+        "import claude codex antigravity gemini copilot zcode sessions projects"
+      ),
+      icon: Download,
+    },
+  ]
+}
 
 export function SettingsModal({
   open,
@@ -173,7 +195,7 @@ export function SettingsModal({
   onRefreshUpdateStatus,
   onClose,
 }: SettingsModalProps) {
-  const { t, lang, langSetting, setLangSetting } = useI18n()
+  const { L, locale, t, lang, langSetting, setLangSetting } = useI18n()
   const [section, setSection] = useState<SettingsSectionId>(
     initialSection === "general" || initialSection === "updates" ? "app" : initialSection
   )
@@ -255,7 +277,7 @@ export function SettingsModal({
   const [gitIsShared, setGitIsShared] = useState(false)
 
   const isElectron = Boolean(window.lessgravityDesktop)
-  const visibleCoreSections = CORE_SECTIONS
+  const visibleCoreSections = useMemo(() => getCoreSections(), [lang])
 
   async function refreshGitCredentials() {
     setGitLoading(true)
@@ -280,11 +302,11 @@ export function SettingsModal({
 
   async function handleAddGitCredential() {
     if (!gitToken.trim()) {
-      toast.info("Введите токен доступа (PAT)")
+      toast.info(L("Введите токен доступа (PAT)", "Enter an access token (PAT)"))
       return
     }
     if (!gitHost.trim()) {
-      toast.info("Укажите хост Git (например github.com)")
+      toast.info(L("Укажите хост Git (например github.com)", "Specify a Git host (e.g., github.com)"))
       return
     }
     setGitSaving(true)
@@ -304,9 +326,9 @@ export function SettingsModal({
       }
       setGitToken("")
       setGitLabel("")
-      toast.success("Git-токен зашифрован и сохранён")
+      toast.success(L("Git-токен зашифрован и сохранён", "Git token encrypted and saved"))
     } catch (err) {
-      toast.error(err, "Не удалось сохранить Git-токен")
+      toast.error(err, L("Не удалось сохранить Git-токен", "Failed to save Git token"))
     } finally {
       setGitSaving(false)
     }
@@ -322,7 +344,7 @@ export function SettingsModal({
         setGitCreds((prev) => prev.map((c) => (c.id === cred.id ? res.credential : c)))
       }
     } catch (err) {
-      toast.error(err, "Не удалось обновить статус токена")
+      toast.error(err, L("Не удалось обновить статус токена", "Failed to update token status"))
     }
   }
 
@@ -330,9 +352,9 @@ export function SettingsModal({
     try {
       await client.del(`/api/git/credentials/${encodeURIComponent(cred.id)}`)
       setGitCreds((prev) => prev.filter((c) => c.id !== cred.id))
-      toast.success("Git-токен удалён")
+      toast.success(L("Git-токен удалён", "Git token deleted"))
     } catch (err) {
-      toast.error(err, "Не удалось удалить Git-токен")
+      toast.error(err, L("Не удалось удалить Git-токен", "Failed to delete Git token"))
     }
   }
 
@@ -344,12 +366,17 @@ export function SettingsModal({
         {}
       )
       if (res.ok) {
-        toast.success(`Токен активен: ${res.login || cred.username} @ ${res.host} (${res.latencyMs} мс)`)
+        toast.success(
+          L(
+            `Токен активен: ${res.login || cred.username} @ ${res.host} (${res.latencyMs} мс)`,
+            `Token active: ${res.login || cred.username} @ ${res.host} (${res.latencyMs} ms)`
+          )
+        )
       } else {
-        toast.error(res.error || "Проверка токена не прошла")
+        toast.error(res.error || L("Проверка токена не прошла", "Token verification failed"))
       }
     } catch (err) {
-      toast.error(err, "Ошибка проверки Git-токена")
+      toast.error(err, L("Ошибка проверки Git-токена", "Git token verification error"))
     } finally {
       setGitTestingId(null)
     }
@@ -543,9 +570,9 @@ export function SettingsModal({
         userAgentPrefs
       )
       if (res.effective) setUserAgentPrefs(res.effective)
-      toast.success("Ваши настройки сохранены на сервере")
+      toast.success(L("Ваши настройки сохранены на сервере", "Your settings were saved on the server"))
     } catch (err) {
-      toast.error(err, "Не удалось сохранить настройки")
+      toast.error(err, L("Не удалось сохранить настройки", "Failed to save settings"))
     } finally {
       setSavingUserPrefs(false)
     }
@@ -574,16 +601,13 @@ export function SettingsModal({
     client.patch("/api/user/preferences", { clientAutoUpdatePolicy: nextPolicy }).catch(() => {})
     toast.success(
       nextPolicy === "always"
-        ? lang === "en"
-          ? "App auto-update: Always (every new release)"
-          : "Автообновление приложения: Всегда (все новые версии)"
+        ? L("Автообновление приложения: Всегда (все новые версии)", "App auto-update: Always (every new release)")
         : nextPolicy === "incompatible_only"
-          ? lang === "en"
-            ? "App auto-update: Only on incompatibility"
-            : "Автообновление приложения: Только при несовместимости"
-          : lang === "en"
-            ? "App auto-update: Manual only"
-            : "Автообновление приложения: Только вручную"
+          ? L(
+              "Автообновление приложения: Только при несовместимости",
+              "App auto-update: Only on incompatibility"
+            )
+          : L("Автообновление приложения: Только вручную", "App auto-update: Manual only")
     )
   }
 
@@ -597,17 +621,17 @@ export function SettingsModal({
       }
       toast.success(
         next
-          ? "Автообновление ваших плагинов включено"
-          : "Автообновление ваших плагинов отключено"
+          ? L("Автообновление ваших плагинов включено", "Auto-update for your plugins enabled")
+          : L("Автообновление ваших плагинов отключено", "Auto-update for your plugins disabled")
       )
     } catch (err) {
-      toast.error(err, "Не удалось сохранить настройку автообновления плагинов")
+      toast.error(err, L("Не удалось сохранить настройку автообновления плагинов", "Failed to save plugin auto-update setting"))
     }
   }
 
   async function handleCheckAllPluginUpdates() {
     setCheckingPlugins(true)
-    const tid = toast.loading("Проверка обновлений плагинов...")
+    const tid = toast.loading(L("Проверка обновлений плагинов...", "Checking for plugin updates..."))
     try {
       const res = await client.post<{ checked: number; updatesAvailable: number }>("/api/plugins/check-updates")
       const refreshed = await client.get<{ plugins: InstalledPlugin[] }>("/api/plugins").catch(() => null)
@@ -616,8 +640,14 @@ export function SettingsModal({
       }
       toast.success(
         res.updatesAvailable > 0
-          ? `Найдено обновлений плагинов: ${res.updatesAvailable} (проверено: ${res.checked})`
-          : `Все плагины актуальны (проверено: ${res.checked})`,
+          ? L(
+              `Найдено обновлений плагинов: ${res.updatesAvailable} (проверено: ${res.checked})`,
+              `Plugin updates available: ${res.updatesAvailable} (checked: ${res.checked})`
+            )
+          : L(
+              `Все плагины актуальны (проверено: ${res.checked})`,
+              `All plugins are up to date (checked: ${res.checked})`
+            ),
         { id: tid }
       )
     } catch (err) {
@@ -651,11 +681,11 @@ export function SettingsModal({
       )
       toast.success(
         next
-          ? `Автообновление для «${plugin.name}» включено`
-          : `Автообновление для «${plugin.name}» выключено`
+          ? L(`Автообновление для «${plugin.name}» включено`, `Auto-update for "${plugin.name}" enabled`)
+          : L(`Автообновление для «${plugin.name}» выключено`, `Auto-update for "${plugin.name}" disabled`)
       )
     } catch (err) {
-      toast.error(err, "Не удалось изменить автообновление плагина")
+      toast.error(err, L("Не удалось изменить автообновление плагина", "Failed to update plugin auto-update setting"))
     }
   }
 
@@ -672,14 +702,26 @@ export function SettingsModal({
         prev.map((p) => (p.id === plugin.id ? { ...p, updateMeta: res.meta } : p))
       )
       if (!res.supported) {
-        toast.info("Этот плагин установлен локально (без привязки к GitHub)")
+        toast.info(
+          L("Этот плагин установлен локально (без привязки к GitHub)", "This plugin was installed locally (not linked to GitHub)")
+        )
       } else if (res.updateAvailable) {
-        toast.success(`Доступно обновление для «${plugin.name}»: v${res.latestVersion || "new"}`)
+        toast.success(
+          L(
+            `Доступно обновление для «${plugin.name}»: v${res.latestVersion || "new"}`,
+            `Update available for "${plugin.name}": v${res.latestVersion || "new"}`
+          )
+        )
       } else {
-        toast.success(`Плагин «${plugin.name}» актуален (v${plugin.version})`)
+        toast.success(
+          L(
+            `Плагин «${plugin.name}» актуален (v${plugin.version})`,
+            `Plugin "${plugin.name}" is up to date (v${plugin.version})`
+          )
+        )
       }
     } catch (err) {
-      toast.error(err, "Ошибка проверки обновления плагина")
+      toast.error(err, L("Ошибка проверки обновления плагина", "Failed to check plugin update"))
     } finally {
       setUpdatingPluginId(null)
     }
@@ -687,7 +729,7 @@ export function SettingsModal({
 
   async function handleManualUpdatePlugin(plugin: InstalledPlugin) {
     setUpdatingPluginId(plugin.id)
-    const tid = toast.loading(`Обновление плагина «${plugin.name}»...`)
+    const tid = toast.loading(L(`Обновление плагина «${plugin.name}»...`, `Updating plugin "${plugin.name}"...`))
     try {
       const res = await client.post<{
         ok: boolean
@@ -707,7 +749,10 @@ export function SettingsModal({
         )
       )
       toast.success(
-        `Плагин «${plugin.name}» обновлён: v${res.previousVersion} → v${res.newVersion}`,
+        L(
+          `Плагин «${plugin.name}» обновлён: v${res.previousVersion} → v${res.newVersion}`,
+          `Plugin "${plugin.name}" updated: v${res.previousVersion} → v${res.newVersion}`
+        ),
         { id: tid }
       )
     } catch (err) {
@@ -727,14 +772,18 @@ export function SettingsModal({
 
   async function handleDownloadClientVersion(ver?: string) {
     if (clientBusy) {
-      toast.info("Загрузка обновления клиента уже выполняется", { id: "lg:client-update" })
+      toast.info(L("Загрузка обновления клиента уже выполняется", "Client update download is already in progress"), {
+        id: "lg:client-update",
+      })
       return
     }
     const rawTarget = ver || selectedClientVer || updateStatus?.latestDesktop?.version || ""
     const target = rawTarget ? formatTwoDigitVersion(rawTarget) : ""
     setUpdatingClient(true)
     const tid = toast.loading(
-      target ? `Загрузка клиента v${target}...` : "Загрузка новой версии клиента...",
+      target
+        ? L(`Загрузка клиента v${target}...`, `Downloading client v${target}...`)
+        : L("Загрузка новой версии клиента...", "Downloading new client version..."),
       { id: "lg:client-update" }
     )
     try {
@@ -744,18 +793,21 @@ export function SettingsModal({
           const cleanVer = formatTwoDigitVersion(res.version)
           toast.success(
             res.readyToRelaunch
-              ? `Клиент v${cleanVer} установлен! Нажмите «Перезапустить».`
+              ? L(
+                  `Клиент v${cleanVer} установлен! Нажмите «Перезапустить».`,
+                  `Client v${cleanVer} installed! Click "Restart".`
+                )
               : res.downloadedPath
-                ? `Установщик v${cleanVer} скачан и открыт`
-                : `Открыта страница релиза v${cleanVer}`,
+                ? L(`Установщик v${cleanVer} скачан и открыт`, `Installer v${cleanVer} downloaded and opened`)
+                : L(`Открыта страница релиза v${cleanVer}`, `Opened release page v${cleanVer}`),
             { id: tid }
           )
         } else {
-          toast.error(res.error || "Не удалось скачать релиз", { id: tid })
+          toast.error(res.error || L("Не удалось скачать релиз", "Failed to download release"), { id: tid })
         }
       } else {
         window.open("https://github.com/lesgravity/Lessgravity/releases", "_blank")
-        toast.info("Открыты релизы Lessgravity на GitHub", { id: tid })
+        toast.info(L("Открыты релизы Lessgravity на GitHub", "Opened Lessgravity releases on GitHub"), { id: tid })
       }
     } catch (err) {
       toast.error(err, { id: tid })
@@ -809,9 +861,9 @@ export function SettingsModal({
           )
         )
       }
-      toast.success(`Настройки плагина «${plugin.name}» сохранены`)
+      toast.success(L(`Настройки плагина «${plugin.name}» сохранены`, `Settings for "${plugin.name}" saved`))
     } catch (err) {
-      toast.error(err, "Не удалось сохранить настройки плагина")
+      toast.error(err, L("Не удалось сохранить настройки плагина", "Failed to save plugin settings"))
     } finally {
       setSavingPluginId(null)
     }
@@ -851,10 +903,14 @@ export function SettingsModal({
             p.id === plugin.id ? { ...p, userEnabledOverride: saved.enabledOverride } : p
           )
         )
-        toast.success(!curActive ? `Плагин «${plugin.name}» включён для вас` : `Плагин «${plugin.name}» отключён для вас`)
+        toast.success(
+          !curActive
+            ? L(`Плагин «${plugin.name}» включён для вас`, `Plugin "${plugin.name}" enabled for you`)
+            : L(`Плагин «${plugin.name}» отключён для вас`, `Plugin "${plugin.name}" disabled for you`)
+        )
       }
     } catch (err) {
-      toast.error(err, "Ошибка переключения плагина")
+      toast.error(err, L("Ошибка переключения плагина", "Failed to toggle plugin"))
     }
   }
 
@@ -872,11 +928,14 @@ export function SettingsModal({
       }
       toast.success(
         action === "stop"
-          ? `Сервис «${plugin.name}» остановлен`
-          : `Сервис «${plugin.name}» ${res.status.state === "running" ? "запущен" : res.status.state}`
+          ? L(`Сервис «${plugin.name}» остановлен`, `Service "${plugin.name}" stopped`)
+          : L(
+              `Сервис «${plugin.name}» ${res.status.state === "running" ? "запущен" : res.status.state}`,
+              `Service "${plugin.name}" ${res.status.state === "running" ? "started" : res.status.state}`
+            )
       )
     } catch (err) {
-      toast.error(err, "Ошибка управления сервисом плагина")
+      toast.error(err, L("Ошибка управления сервисом плагина", "Failed to control plugin service"))
     } finally {
       setRuntimeBusyId(null)
     }
@@ -905,7 +964,7 @@ export function SettingsModal({
         if (assets.length > 0) {
           await handleInstallDesktopAssets(plugin)
         } else {
-          toast.info("Действие выполнено в Desktop-приложении")
+          toast.info(L("Действие выполнено в Desktop-приложении", "Action executed in the Desktop app"))
         }
         return
       }
@@ -914,13 +973,16 @@ export function SettingsModal({
         { actionId }
       )
       const rObj = res.result && typeof res.result === "object" ? res.result : null
-      let msg = "Действие выполнено"
+      let msg = L("Действие выполнено", "Action completed")
       if (rObj && typeof rObj.message === "string" && rObj.message.trim()) {
         msg = rObj.message.trim()
       } else if (rObj && typeof rObj.error === "string" && rObj.error.trim()) {
         msg = rObj.error.trim()
       } else if (rObj && typeof rObj.botState === "string") {
-        msg = `Статус бота: ${rObj.botState}${typeof rObj.linkedChats === "number" ? ` · чатов: ${rObj.linkedChats}` : ""}`
+        msg = L(
+          `Статус бота: ${rObj.botState}${typeof rObj.linkedChats === "number" ? ` · чатов: ${rObj.linkedChats}` : ""}`,
+          `Bot status: ${rObj.botState}${typeof rObj.linkedChats === "number" ? ` · chats: ${rObj.linkedChats}` : ""}`
+        )
       }
       if (rObj && rObj.ok === false) {
         toast.warning(msg)
@@ -929,7 +991,7 @@ export function SettingsModal({
       }
       await handleRefreshPluginLogs(plugin.id)
     } catch (err) {
-      toast.error(err, "Ошибка выполнения действия плагина")
+      toast.error(err, L("Ошибка выполнения действия плагина", "Failed to execute plugin action"))
     } finally {
       setActionBusyKey(null)
     }
@@ -939,14 +1001,19 @@ export function SettingsModal({
     const assets = plugin.manifest?.desktop?.assets || []
     if (!window.lessgravityDesktop?.pluginsDesktopInstallAssets || assets.length === 0) return
     setInstallingAssetsId(plugin.id)
-    const tid = toast.loading(`Загрузка Desktop-ассетов для «${plugin.name}»...`)
+    const tid = toast.loading(
+      L(`Загрузка Desktop-ассетов для «${plugin.name}»...`, `Downloading Desktop assets for "${plugin.name}"...`)
+    )
     try {
       const res = await window.lessgravityDesktop.pluginsDesktopInstallAssets(plugin.id, assets)
       setDesktopAssetsMap((prev) => ({ ...prev, [plugin.id]: res.status }))
       if (res.ok) {
-        toast.success(`Установлено ассетов: ${res.status.installed.length}`, { id: tid })
+        toast.success(
+          L(`Установлено ассетов: ${res.status.installed.length}`, `Assets installed: ${res.status.installed.length}`),
+          { id: tid }
+        )
       } else {
-        toast.error(res.error || "Ошибка установки ассетов", { id: tid })
+        toast.error(res.error || L("Ошибка установки ассетов", "Failed to install assets"), { id: tid })
       }
     } catch (err) {
       toast.error(err, { id: tid })
@@ -1072,7 +1139,7 @@ export function SettingsModal({
             <textarea
               rows={3}
               value={arrText}
-              placeholder={fieldPlaceholder || "Одно значение на строку"}
+              placeholder={fieldPlaceholder || L("Одно значение на строку", "One value per line")}
               onChange={(e) =>
                 updateVal(
                   e.target.value
@@ -1138,7 +1205,10 @@ export function SettingsModal({
           key={`err-field:${idx}`}
           className="my-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 font-mono"
         >
-          Повреждённое поле схемы ({String((field as { key?: unknown })?.key || `#${idx}`)}):{" "}
+          {L(
+            `Повреждённое поле схемы (${String((field as { key?: unknown })?.key || `#${idx}`)}):`,
+            `Malformed schema field (${String((field as { key?: unknown })?.key || `#${idx}`)}):`
+          )}{" "}
           {err instanceof Error ? err.message : String(err)}
         </div>
       )
@@ -1314,7 +1384,7 @@ export function SettingsModal({
                               : "bg-emerald-500/15 text-emerald-300"
                           }`}
                         >
-                          {p.scope === "user" || !p.isShared ? "Личный" : "Общий"}
+                          {p.scope === "user" || !p.isShared ? L("Личный", "Personal") : L("Общий", "Shared")}
                         </span>
                         {Array.isArray(p.settingsSchema) && p.settingsSchema.length > 0 && (
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9px] font-mono text-zinc-400">
@@ -1333,7 +1403,9 @@ export function SettingsModal({
           <div className="p-3 border-t border-white/[0.06] space-y-1 text-[10px] text-zinc-500">
             <div className="flex items-center justify-between gap-2">
               <span className="truncate font-medium text-zinc-400">@{auth.user.username}</span>
-              <span className="text-[9.5px] text-emerald-400/80 whitespace-nowrap">Синхр. с сервером</span>
+              <span className="text-[9.5px] text-emerald-400/80 whitespace-nowrap">
+                {L("Синхр. с сервером", "Synced with server")}
+              </span>
             </div>
             <div className="flex items-center justify-between gap-2 font-mono">
               <span className="whitespace-nowrap">{t("settings.footer.client")} v{clientVersionDisplay}</span>
@@ -1350,7 +1422,7 @@ export function SettingsModal({
               <Settings className="w-4 h-4 text-violet-400 md:hidden shrink-0" />
               <h2 className="text-sm font-semibold text-white truncate">
                 {activePlugin
-                  ? `Плагин: ${activePlugin.name}`
+                  ? L(`Плагин: ${activePlugin.name}`, `Plugin: ${activePlugin.name}`)
                   : (() => {
                       const found = visibleCoreSections.find(
                         (c) => c.id === (section === "general" || section === "updates" ? "app" : section)
@@ -1368,7 +1440,7 @@ export function SettingsModal({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
                 >
                   {savingUserPrefs ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                  <span>Сохранить</span>
+                  <span>{L("Сохранить", "Save")}</span>
                 </button>
               )}
               <button
@@ -1457,8 +1529,8 @@ export function SettingsModal({
             {loading && !userAgentPrefs ? (
               <BootSplash
                 variant="panel"
-                title="Настройки"
-                subtitle="Загрузка ваших настроек с сервера..."
+                title={L("Настройки", "Settings")}
+                subtitle={L("Загрузка ваших настроек с сервера...", "Loading your settings from server...")}
               />
             ) : (
               <>
@@ -1470,9 +1542,11 @@ export function SettingsModal({
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <div className="flex items-center gap-2 text-xs font-semibold text-white">
                           <Languages className="w-4 h-4 text-cyan-400" />
-                          <span>Персональные предпочтения</span>
+                          <span>{L("Персональные предпочтения", "Personal Preferences")}</span>
                         </div>
-                        <span className="text-[10px] text-zinc-500">Сохраняются в аккаунте</span>
+                        <span className="text-[10px] text-zinc-500">
+                          {L("Сохраняются в аккаунте", "Synced to your account")}
+                        </span>
                       </div>
 
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
@@ -1492,7 +1566,9 @@ export function SettingsModal({
                             client.patch("/api/user/preferences", { appLanguage: next }).catch(() => {})
                             toast.success(
                               next === "auto"
-                                ? `Language: Auto (${detectSystemLanguage().toUpperCase()})`
+                                ? detectSystemLanguage() === "ru"
+                                  ? "Язык приложения: Авто (RU)"
+                                  : "Application language: Auto (EN)"
                                 : next === "ru"
                                   ? "Язык приложения: Русский"
                                   : "Application language: English"
@@ -1514,7 +1590,7 @@ export function SettingsModal({
                             const next = e.target.value as DisplayCurrency
                             setCurrency(next)
                             client.patch("/api/user/preferences", { displayCurrency: next }).catch(() => {})
-                            toast.success(`Валюта отображения: ${next}`)
+                            toast.success(L(`Валюта отображения: ${next}`, `Display currency: ${next}`))
                           }}
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
                         >
@@ -1567,7 +1643,9 @@ export function SettingsModal({
                             <span>{t("app.bridge.title")}</span>
                           </div>
                           <span className="text-[10px] px-2 py-0.5 rounded-full border border-white/[0.1] bg-white/[0.04] text-zinc-400">
-                            {onlinePcs.length > 0 ? `Онлайн: ${onlinePcs.length}` : "Нет подключённых ПК"}
+                            {onlinePcs.length > 0
+                              ? L(`Онлайн: ${onlinePcs.length}`, `Online: ${onlinePcs.length}`)
+                              : L("Нет подключённых ПК", "No connected PCs")}
                           </span>
                         </div>
 
@@ -1586,7 +1664,7 @@ export function SettingsModal({
                                   </span>
                                   {pc.clientId === thisPcId && (
                                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-                                      Этот ПК
+                                      {L("Этот ПК", "This PC")}
                                     </span>
                                   )}
                                 </div>
@@ -1609,7 +1687,7 @@ export function SettingsModal({
                                     ) : (
                                       <Unlink className="w-3 h-3" />
                                     )}
-                                    <span>Отключить</span>
+                                    <span>{L("Отключить", "Disconnect")}</span>
                                   </button>
                                 )}
                               </div>
@@ -1617,7 +1695,10 @@ export function SettingsModal({
                           </div>
                         ) : (
                           <div className="rounded-xl border border-dashed border-white/[0.09] bg-[#090a10]/60 px-3 py-2.5 text-[11px] text-zinc-400">
-                            Ни один ПК сейчас не подключён. Включите PC Bridge в Desktop-приложении — можно подключить несколько компьютеров, агент увидит их все и выберет нужный.
+                            {L(
+                              "Ни один ПК сейчас не подключён. Включите PC Bridge в Desktop-приложении — можно подключить несколько компьютеров, агент увидит их все и выберет нужный.",
+                              "No PC is currently connected. Enable PC Bridge in the Desktop app — you can connect multiple machines, and the agent will see all of them and pick the right one."
+                            )}
                           </div>
                         )}
 
@@ -1627,7 +1708,7 @@ export function SettingsModal({
                             desc={
                               pcBridgeState?.connected
                                 ? `${pcBridgeState.hostname} (${pcBridgeState.platform}/${pcBridgeState.arch})`
-                                : pcBridgeState?.lastError || "Не подключён"
+                                : pcBridgeState?.lastError || L("Не подключён", "Disconnected")
                             }
                             checked={Boolean(pcBridgeState?.enabled)}
                             onChange={(next) => onTogglePcBridge(next)}
@@ -1708,7 +1789,7 @@ export function SettingsModal({
                           className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-1.5 text-xs text-zinc-100 font-mono disabled:opacity-50"
                         >
                           <option value="">
-                            Последняя (v{latestDesktopVer})
+                            {L(`Последняя (v${latestDesktopVer})`, `Latest (v${latestDesktopVer})`)}
                           </option>
                           {uniqueDesktopVersions.map((r) => (
                             <option key={r.version} value={r.version}>
@@ -1802,29 +1883,41 @@ export function SettingsModal({
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                       <div className="flex items-center gap-2 text-xs font-semibold text-white mb-1">
                         <Sparkles className="w-4 h-4 text-zinc-300" />
-                        <span>Визуальные эффекты и плотность</span>
+                        <span>{L("Визуальные эффекты и плотность", "Visual Effects & Density")}</span>
                       </div>
                       <ToggleRow
-                        label="Подсветка элементов за курсором"
-                        desc="Мягкий монохромный блик на кнопках, карточках, пузырях чата и сайдбаре"
+                        label={L("Подсветка элементов за курсором", "Cursor spotlight glow")}
+                        desc={L(
+                          "Мягкий монохромный блик на кнопках, карточках, пузырях чата и сайдбаре",
+                          "Subtle monochrome highlight following the cursor on buttons, cards, chat bubbles, and sidebar"
+                        )}
                         checked={uiPrefs.cursorSpotlight}
                         onChange={(v) => updateUiPref("cursorSpotlight", v)}
                       />
                       <ToggleRow
-                        label="Компактный режим чата"
-                        desc="Уменьшенные отступы между сообщениями и карточками"
+                        label={L("Компактный режим чата", "Compact chat mode")}
+                        desc={L(
+                          "Уменьшенные отступы между сообщениями и карточками",
+                          "Tighter spacing between messages and cards"
+                        )}
                         checked={uiPrefs.compactUi}
                         onChange={(v) => updateUiPref("compactUi", v)}
                       />
                       <ToggleRow
-                        label="Уменьшить анимации интерфейса"
-                        desc="Отключает плавные переходы и импульс кликов для мгновенного отклика"
+                        label={L("Уменьшить анимации интерфейса", "Reduce UI motion")}
+                        desc={L(
+                          "Отключает плавные переходы и импульс кликов для мгновенного отклика",
+                          "Disables smooth transitions and click ripples for instant response"
+                        )}
                         checked={uiPrefs.reduceMotion}
                         onChange={(v) => updateUiPref("reduceMotion", v)}
                       />
                       <ToggleRow
-                        label="Звуковые эффекты"
-                        desc="Тихий звуковой сигнал при завершении длинных задач"
+                        label={L("Звуковые эффекты", "Sound effects")}
+                        desc={L(
+                          "Тихий звуковой сигнал при завершении длинных задач",
+                          "Subtle chime when long tasks finish"
+                        )}
                         checked={uiPrefs.soundEffects}
                         onChange={(v) => updateUiPref("soundEffects", v)}
                       />
@@ -1833,13 +1926,18 @@ export function SettingsModal({
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                       <div className="flex items-center gap-2 text-xs font-semibold text-white mb-1">
                         <Bot className="w-4 h-4 text-zinc-300" />
-                        <span>Лента чата и сабагенты</span>
+                        <span>{L("Лента чата и сабагенты", "Chat Feed & Subagents")}</span>
                       </div>
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
                         <div>
-                          <div className="text-xs font-medium text-zinc-100">Ширина ленты чата</div>
+                          <div className="text-xs font-medium text-zinc-100">
+                            {L("Ширина ленты чата", "Chat feed width")}
+                          </div>
                           <div className="text-[11px] text-zinc-500 mt-0.5">
-                            Максимальная ширина сообщений в рабочей области
+                            {L(
+                              "Максимальная ширина сообщений в рабочей области",
+                              "Maximum width of messages in the workspace"
+                            )}
                           </div>
                         </div>
                         <select
@@ -1847,37 +1945,46 @@ export function SettingsModal({
                           onChange={(e) => updateUiPref("chatWidth", e.target.value as ChatWidthMode)}
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
                         >
-                          <option value="compact">Узкая</option>
-                          <option value="standard">Стандартная</option>
-                          <option value="wide">Широкая</option>
-                          <option value="full">На весь экран</option>
+                          <option value="compact">{L("Узкая", "Narrow")}</option>
+                          <option value="standard">{L("Стандартная", "Standard")}</option>
+                          <option value="wide">{L("Широкая", "Wide")}</option>
+                          <option value="full">{L("На весь экран", "Full width")}</option>
                         </select>
                       </div>
                       <ToggleRow
-                        label="Отправка сообщений по Enter"
-                        desc="Когда выключено, Enter переносит строку, а отправка — по ⌘/Ctrl + Enter"
+                        label={L("Отправка сообщений по Enter", "Send messages with Enter")}
+                        desc={L(
+                          "Когда выключено, Enter переносит строку, а отправка — по ⌘/Ctrl + Enter",
+                          "When off, Enter inserts a newline and ⌘/Ctrl + Enter sends"
+                        )}
                         checked={uiPrefs.sendOnEnter}
                         onChange={(v) => updateUiPref("sendOnEnter", v)}
                       />
                       <ToggleRow
-                        label="Автопрокрутка во время ответа"
+                        label={L("Автопрокрутка во время ответа", "Auto-scroll during responses")}
                         checked={uiPrefs.autoScroll}
                         onChange={(v) => updateUiPref("autoScroll", v)}
                       />
                       <ToggleRow
-                        label="Автоматически раскрывать размышления"
+                        label={L("Автоматически раскрывать размышления", "Auto-expand thinking blocks")}
                         checked={uiPrefs.autoExpandThinking}
                         onChange={(v) => updateUiPref("autoExpandThinking", v)}
                       />
                       <ToggleRow
-                        label="Показывать метрики и действия под сообщениями"
-                        desc="Время, токены, стоимость, модель и кнопки копирования/отката"
+                        label={L("Показывать метрики и действия под сообщениями", "Show message footers & actions")}
+                        desc={L(
+                          "Время, токены, стоимость, модель и кнопки копирования/отката",
+                          "Timestamp, tokens, cost, model, and copy/revert buttons"
+                        )}
                         checked={uiPrefs.showMessageFooters}
                         onChange={(v) => updateUiPref("showMessageFooters", v)}
                       />
                       <ToggleRow
-                        label="Стримить чат сабагентов в реальном времени"
-                        desc="Показывать живой поток текста и мыслей во вкладке «Сабагенты»"
+                        label={L("Стримить чат сабагентов в реальном времени", "Stream subagent chat live")}
+                        desc={L(
+                          "Показывать живой поток текста и мыслей во вкладке «Сабагенты»",
+                          'Show live text and reasoning stream in the "Subagents" tab'
+                        )}
                         checked={uiPrefs.subagentLiveStream}
                         onChange={(v) => updateUiPref("subagentLiveStream", v)}
                       />
@@ -1890,16 +1997,22 @@ export function SettingsModal({
                   <div className="space-y-4">
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                       <div className="flex items-center justify-between gap-2 mb-1">
-                        <div className="text-xs font-semibold text-white">Контекстное окно и системный промпт</div>
-                        <span className="text-[10px] text-zinc-500">Личные настройки</span>
+                        <div className="text-xs font-semibold text-white">
+                          {L("Контекстное окно и системный промпт", "Context Window & System Prompt")}
+                        </div>
+                        <span className="text-[10px] text-zinc-500">
+                          {L("Личные настройки", "Personal settings")}
+                        </span>
                       </div>
                       <ToggleRow
-                        label="Автоматическое сжатие контекста"
+                        label={L("Автоматическое сжатие контекста", "Automatic context compaction")}
                         checked={userAgentPrefs.autoCompactEnabled !== false}
                         onChange={(v) => patchUserAgentPref("autoCompactEnabled", v)}
                       />
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div className="text-xs font-medium text-zinc-100">Порог автосжатия (50–95%)</div>
+                        <div className="text-xs font-medium text-zinc-100">
+                          {L("Порог автосжатия (50–95%)", "Auto-compact threshold (50–95%)")}
+                        </div>
                         <input
                           type="number"
                           min={50}
@@ -1916,13 +2029,16 @@ export function SettingsModal({
                       </div>
                       <div className="space-y-1.5 pt-2">
                         <label className="text-xs font-medium text-zinc-200">
-                          Личный системный префикс (для ваших сессий)
+                          {L("Личный системный префикс (для ваших сессий)", "Personal system prompt prefix (for your sessions)")}
                         </label>
                         <textarea
                           rows={3}
                           value={userAgentPrefs.customSystemPromptPrefix || ""}
                           onChange={(e) => patchUserAgentPref("customSystemPromptPrefix", e.target.value)}
-                          placeholder="Дополнительные инструкции, которые будут добавляться ко всем вашим сессиям..."
+                          placeholder={L(
+                            "Дополнительные инструкции, которые будут добавляться ко всем вашим сессиям...",
+                            "Additional instructions prepended to all of your sessions..."
+                          )}
                           className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
                         />
                       </div>
@@ -1930,10 +2046,12 @@ export function SettingsModal({
 
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
                       <div className="text-xs font-semibold text-white mb-1">
-                        Параметры новых сессий по умолчанию
+                        {L("Параметры новых сессий по умолчанию", "New Session Defaults")}
                       </div>
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div className="text-xs font-medium text-zinc-100">Глубина размышлений по умолчанию</div>
+                        <div className="text-xs font-medium text-zinc-100">
+                          {L("Глубина размышлений по умолчанию", "Default reasoning effort")}
+                        </div>
                         <select
                           value={uiPrefs.defaultReasoningEffort || defaultEffort}
                           onChange={(e) => {
@@ -1946,7 +2064,7 @@ export function SettingsModal({
                           }}
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
                         >
-                          <option value="">По настройке модели</option>
+                          <option value="">{L("По настройке модели", "Model default")}</option>
                           <option value="minimal">Minimal</option>
                           <option value="low">Low</option>
                           <option value="medium">Medium</option>
@@ -1956,7 +2074,9 @@ export function SettingsModal({
                         </select>
                       </div>
                       <div className="flex items-center justify-between gap-4 py-2">
-                        <div className="text-xs font-medium text-zinc-100">Режим разрешений по умолчанию</div>
+                        <div className="text-xs font-medium text-zinc-100">
+                          {L("Режим разрешений по умолчанию", "Default permission mode")}
+                        </div>
                         <select
                           value={uiPrefs.defaultPermissionMode}
                           onChange={(e) => {
@@ -1967,18 +2087,22 @@ export function SettingsModal({
                           }}
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
                         >
-                          <option value="">Стандартный (спрашивать)</option>
-                          <option value="ask_always">Спрашивать всегда</option>
-                          <option value="ask_smart">Умный контроль</option>
-                          <option value="full_access">Полный доступ</option>
+                          <option value="">{L("Стандартный (спрашивать)", "Standard (ask)")}</option>
+                          <option value="ask_always">{L("Спрашивать всегда", "Always ask")}</option>
+                          <option value="ask_smart">{L("Умный контроль", "Smart control")}</option>
+                          <option value="full_access">{L("Полный доступ", "Full access")}</option>
                         </select>
                       </div>
                     </div>
 
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
-                      <div className="text-xs font-semibold text-white mb-1">Личные предпочтения ротации API</div>
+                      <div className="text-xs font-semibold text-white mb-1">
+                        {L("Личные предпочтения ротации API", "Personal API Rotation Preferences")}
+                      </div>
                       <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.05]">
-                        <div className="text-xs font-medium text-zinc-100">Стратегия ротации аккаунтов</div>
+                        <div className="text-xs font-medium text-zinc-100">
+                          {L("Стратегия ротации аккаунтов", "Account rotation strategy")}
+                        </div>
                         <select
                           value={userAgentPrefs.rotationStrategy}
                           onChange={(e) =>
@@ -1989,24 +2113,24 @@ export function SettingsModal({
                           }
                           className="rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
                         >
-                          <option value="highest_quota">Максимальная квота</option>
-                          <option value="tiered_priority">Приоритет тарифа</option>
+                          <option value="highest_quota">{L("Максимальная квота", "Highest quota")}</option>
+                          <option value="tiered_priority">{L("Приоритет тарифа", "Tier priority")}</option>
                           <option value="round_robin">Round Robin</option>
-                          <option value="lowest_latency">Минимальная задержка</option>
+                          <option value="lowest_latency">{L("Минимальная задержка", "Lowest latency")}</option>
                         </select>
                       </div>
                       <ToggleRow
-                        label="Авторотация при 429 (Rate Limit)"
+                        label={L("Авторотация при 429 (Rate Limit)", "Auto-rotate on 429 (Rate Limit)")}
                         checked={userAgentPrefs.autoRotateOn429}
                         onChange={(v) => patchUserAgentPref("autoRotateOn429", v)}
                       />
                       <ToggleRow
-                        label="Автообновление OAuth токена при 401"
+                        label={L("Автообновление OAuth токена при 401", "Auto-refresh OAuth token on 401")}
                         checked={userAgentPrefs.autoRefreshOn401}
                         onChange={(v) => patchUserAgentPref("autoRefreshOn401", v)}
                       />
                       <ToggleRow
-                        label="Пропускать аккаунт при 403 Forbidden"
+                        label={L("Пропускать аккаунт при 403 Forbidden", "Skip account on 403 Forbidden")}
                         checked={userAgentPrefs.autoSkipOn403}
                         onChange={(v) => patchUserAgentPref("autoSkipOn403", v)}
                       />
@@ -2020,7 +2144,12 @@ export function SettingsModal({
                     {!gitAuthAllowed && (
                       <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-center gap-2.5">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>Администратор отключил Git-авторизацию в песочнице на уровне сервера.</span>
+                        <span>
+                          {L(
+                            "Администратор отключил Git-авторизацию в песочнице на уровне сервера.",
+                            "The administrator disabled sandbox Git authentication at the server level."
+                          )}
+                        </span>
                       </div>
                     )}
 
@@ -2028,14 +2157,20 @@ export function SettingsModal({
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <GitBranch className="w-4 h-4 text-zinc-200" />
-                          <span className="text-xs font-semibold text-white">Добавить Git-токен (PAT)</span>
+                          <span className="text-xs font-semibold text-white">
+                            {L("Добавить Git-токен (PAT)", "Add Git Token (PAT)")}
+                          </span>
                         </div>
-                        <span className="text-[10.5px] text-zinc-500">AES-256-GCM · доступ без ПК</span>
+                        <span className="text-[10.5px] text-zinc-500">
+                          {L("AES-256-GCM · доступ без ПК", "AES-256-GCM · works without PC")}
+                        </span>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
-                          <label className="block text-[10.5px] text-zinc-400 mb-1">Провайдер</label>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">
+                            {L("Провайдер", "Provider")}
+                          </label>
                           <select
                             value={gitProvider}
                             onChange={(e) => {
@@ -2060,11 +2195,13 @@ export function SettingsModal({
                             <option value="gitlab">GitLab</option>
                             <option value="bitbucket">Bitbucket</option>
                             <option value="gitea">Gitea / Forgejo</option>
-                            <option value="custom">Другой HTTPS Git</option>
+                            <option value="custom">{L("Другой HTTPS Git", "Other HTTPS Git")}</option>
                           </select>
                         </div>
                         <div>
-                          <label className="block text-[10.5px] text-zinc-400 mb-1">Хост</label>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">
+                            {L("Хост", "Host")}
+                          </label>
                           <input
                             value={gitHost}
                             onChange={(e) => setGitHost(e.target.value)}
@@ -2073,11 +2210,13 @@ export function SettingsModal({
                           />
                         </div>
                         <div>
-                          <label className="block text-[10.5px] text-zinc-400 mb-1">Название</label>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">
+                            {L("Название", "Label")}
+                          </label>
                           <input
                             value={gitLabel}
                             onChange={(e) => setGitLabel(e.target.value)}
-                            placeholder="Мой GitHub"
+                            placeholder={L("Мой GitHub", "My GitHub")}
                             className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs text-zinc-100"
                           />
                         </div>
@@ -2114,7 +2253,9 @@ export function SettingsModal({
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
-                          <label className="block text-[10.5px] text-zinc-400 mb-1">Git Author Name (опц.)</label>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">
+                            {L("Git Author Name (опц.)", "Git Author Name (opt.)")}
+                          </label>
                           <input
                             value={gitAuthorName}
                             onChange={(e) => setGitAuthorName(e.target.value)}
@@ -2123,7 +2264,9 @@ export function SettingsModal({
                           />
                         </div>
                         <div>
-                          <label className="block text-[10.5px] text-zinc-400 mb-1">Git Author Email (опц.)</label>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">
+                            {L("Git Author Email (опц.)", "Git Author Email (opt.)")}
+                          </label>
                           <input
                             value={gitAuthorEmail}
                             onChange={(e) => setGitAuthorEmail(e.target.value)}
@@ -2142,10 +2285,12 @@ export function SettingsModal({
                               onChange={(e) => setGitIsShared(e.target.checked)}
                               className="rounded border-white/20 bg-[#090a10]"
                             />
-                            <span>Общий для всех пользователей сервера</span>
+                            <span>{L("Общий для всех пользователей сервера", "Shared across all server users")}</span>
                           </label>
                         ) : (
-                          <span className="text-[11px] text-zinc-500">Токен доступен только в ваших сессиях</span>
+                          <span className="text-[11px] text-zinc-500">
+                            {L("Токен доступен только в ваших сессиях", "Token is available only in your sessions")}
+                          </span>
                         )}
                         <button
                           type="button"
@@ -2154,7 +2299,7 @@ export function SettingsModal({
                           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/[0.1] hover:bg-white/[0.16] border border-white/[0.14] text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
                         >
                           {gitSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                          <span>Сохранить токен</span>
+                          <span>{L("Сохранить токен", "Save Token")}</span>
                         </button>
                       </div>
                     </div>
@@ -2163,7 +2308,7 @@ export function SettingsModal({
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2 text-xs font-semibold text-white">
                           <KeyRound className="w-3.5 h-3.5 text-zinc-300" />
-                          <span>Сохранённые токены ({gitCreds.length})</span>
+                          <span>{L(`Сохранённые токены (${gitCreds.length})`, `Saved Tokens (${gitCreds.length})`)}</span>
                         </div>
                         <button
                           type="button"
@@ -2172,13 +2317,13 @@ export function SettingsModal({
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300 cursor-pointer"
                         >
                           <RefreshCw className={`w-3 h-3 ${gitLoading ? "animate-spin" : ""}`} />
-                          <span>Обновить</span>
+                          <span>{L("Обновить", "Refresh")}</span>
                         </button>
                       </div>
 
                       {gitCreds.length === 0 ? (
                         <div className="rounded-xl border border-dashed border-white/[0.08] py-6 text-center text-xs text-zinc-500">
-                          Нет подключённых Git-токенов
+                          {L("Нет подключённых Git-токенов", "No connected Git tokens")}
                         </div>
                       ) : (
                         <div className="space-y-2">
@@ -2200,7 +2345,7 @@ export function SettingsModal({
                                         : "bg-white/[0.05] text-zinc-300 border-white/[0.1]"
                                     }`}
                                   >
-                                    {c.isShared ? "Общий" : "Личный"}
+                                    {c.isShared ? L("Общий", "Shared") : L("Личный", "Personal")}
                                   </span>
                                 </div>
                                 <div className="text-[10.5px] font-mono text-zinc-500 mt-0.5">
@@ -2220,7 +2365,7 @@ export function SettingsModal({
                                   ) : (
                                     <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                                   )}
-                                  <span>Проверить</span>
+                                  <span>{L("Проверить", "Verify")}</span>
                                 </button>
                                 {c.canEdit && (
                                   <>
@@ -2239,7 +2384,7 @@ export function SettingsModal({
                                       type="button"
                                       onClick={() => handleDeleteGitCredential(c)}
                                       className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
-                                      title="Удалить"
+                                      title={L("Удалить", "Delete")}
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>
@@ -2258,13 +2403,19 @@ export function SettingsModal({
                 {activePlugin && (
                   <IsolatedBoundary
                     key={activePlugin.id}
-                    sectionName={`Плагин «${String(activePlugin.name || activePlugin.id)}»`}
-                    description="Этот плагин вызвал ошибку при отображении настроек. Остальной интерфейс и другие плагины продолжают работать."
+                    sectionName={L(
+                      `Плагин «${String(activePlugin.name || activePlugin.id)}»`,
+                      `Plugin "${String(activePlugin.name || activePlugin.id)}"`
+                    )}
+                    description={L(
+                      "Этот плагин вызвал ошибку при отображении настроек. Остальной интерфейс и другие плагины продолжают работать.",
+                      "This plugin threw an error while rendering its settings. The rest of the UI and other plugins continue working."
+                    )}
                     compact
                     extraAction={
                       activePlugin.enabled
                         ? {
-                            label: "Отключить плагин",
+                            label: L("Отключить плагин", "Disable plugin"),
                             danger: true,
                             onClick: () => {
                               void togglePluginFromSettings(activePlugin)
@@ -2274,7 +2425,8 @@ export function SettingsModal({
                     }
                     render={() => {
                       const runtimeKey: PluginRuntimeTarget = activePlugin.runtime || "sandbox"
-                      const rtBadge = RUNTIME_BADGE_META[runtimeKey] || RUNTIME_BADGE_META.sandbox
+                      const runtimeBadgeMeta = getRuntimeBadgeMeta()
+                      const rtBadge = runtimeBadgeMeta[runtimeKey] || runtimeBadgeMeta.sandbox
                       const isPersonal = activePlugin.scope === "user" || !activePlugin.isShared
                       const canEditPlugin = activePlugin.canEdit !== false
                       const effectiveActive = activePlugin.enabled && activePlugin.userEnabledOverride !== false
@@ -2343,14 +2495,14 @@ export function SettingsModal({
                             }`}
                           >
                             {isPersonal ? <User className="w-2.5 h-2.5" /> : <Server className="w-2.5 h-2.5" />}
-                            <span>{isPersonal ? "Для себя" : "Общий"}</span>
+                            <span>{isPersonal ? L("Для себя", "Personal") : L("Общий", "Shared")}</span>
                           </span>
                           <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${rtBadge.cls}`}>
                             {rtBadge.label}
                           </span>
                         </div>
                         <p className="text-xs text-zinc-400 mt-1">
-                          {activePlugin.description?.trim() || "Без описания"}
+                          {activePlugin.description?.trim() || L("Без описания", "No description")}
                         </p>
                       </div>
                       <button
@@ -2364,18 +2516,23 @@ export function SettingsModal({
                       >
                         {canEditPlugin
                           ? activePlugin.enabled
-                            ? "Плагин включён"
-                            : "Плагин выключен"
+                            ? L("Плагин включён", "Plugin enabled")
+                            : L("Плагин выключен", "Plugin disabled")
                           : effectiveActive
-                            ? "Активен для меня"
-                            : "Отключён для меня"}
+                            ? L("Активен для меня", "Enabled for me")
+                            : L("Отключён для меня", "Disabled for me")}
                       </button>
                     </div>
 
                     {!isElectron && runtimeKey === "desktop" && (
                       <div className="rounded-2xl border border-cyan-500/25 bg-cyan-500/[0.06] px-4 py-3 text-xs text-cyan-200 flex items-center gap-2.5">
                         <Laptop className="w-4 h-4 text-cyan-400 shrink-0" />
-                        <span>Этот плагин выполняется в Desktop-приложении и автоматически активируется при запуске на компьютере.</span>
+                        <span>
+                          {L(
+                            "Этот плагин выполняется в Desktop-приложении и автоматически активируется при запуске на компьютере.",
+                            "This plugin runs inside the Desktop app and activates automatically when launched on your computer."
+                          )}
+                        </span>
                       </div>
                     )}
 
@@ -2385,7 +2542,9 @@ export function SettingsModal({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <ArrowUpCircle className="w-4 h-4 text-sky-400" />
-                            <span className="text-xs font-semibold text-white">Обновления плагина</span>
+                            <span className="text-xs font-semibold text-white">
+                              {L("Обновления плагина", "Plugin Updates")}
+                            </span>
                             {activePlugin.updateMeta?.updateAvailable && (
                               <span className="px-2 py-0.5 rounded-lg bg-sky-500/20 border border-sky-500/35 font-mono text-[10.5px] text-sky-200">
                                 {t("plugins.updateAvailable", {
@@ -2405,7 +2564,7 @@ export function SettingsModal({
                                 <RefreshCw
                                   className={`w-3 h-3 ${updatingPluginId === activePlugin.id ? "animate-spin" : ""}`}
                                 />
-                                <span>Проверить</span>
+                                <span>{L("Проверить", "Check")}</span>
                               </button>
                               {(activePlugin.source === "github" ||
                                 activePlugin.sourceUrl?.includes("github.com")) && (
@@ -2423,7 +2582,7 @@ export function SettingsModal({
                                   <span>
                                     {activePlugin.updateMeta?.updateAvailable
                                       ? `${t("plugins.updateBtn")} (v${activePlugin.updateMeta.latestVersion || "latest"})`
-                                      : "Переустановить с GitHub"}
+                                      : L("Переустановить с GitHub", "Reinstall from GitHub")}
                                   </span>
                                 </button>
                               )}
@@ -2443,7 +2602,7 @@ export function SettingsModal({
                                 desc={
                                   scopeGlobalEnabled
                                     ? t("plugins.autoUpdateDesc")
-                                    : `${t("plugins.autoUpdateDisabledGlobal")} (${isPersonal ? "Для себя" : "Сервер"})`
+                                    : `${t("plugins.autoUpdateDisabledGlobal")} (${isPersonal ? L("Для себя", "Personal") : L("Сервер", "Server")})`
                                 }
                                 checked={activePlugin.autoUpdate !== false}
                                 onChange={(next) => handleToggleSinglePluginAutoUpdate(activePlugin, next)}
@@ -2454,9 +2613,7 @@ export function SettingsModal({
                         {activePlugin.updateMeta?.lastCheckedAt && (
                           <div className="text-[10.5px] text-zinc-500 font-mono">
                             {t("plugins.lastChecked")}:{" "}
-                            {new Date(activePlugin.updateMeta.lastCheckedAt).toLocaleString(
-                              lang === "en" ? "en-US" : "ru-RU"
-                            )}
+                            {new Date(activePlugin.updateMeta.lastCheckedAt).toLocaleString(locale)}
                             {activePlugin.updateMeta.lastUpdateError
                               ? ` · ${activePlugin.updateMeta.lastUpdateError}`
                               : ""}
@@ -2471,7 +2628,9 @@ export function SettingsModal({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <Cpu className="w-4 h-4 text-emerald-400" />
-                            <span className="text-xs font-semibold text-white">Серверный рантайм 24/7</span>
+                            <span className="text-xs font-semibold text-white">
+                              {L("Серверный рантайм 24/7", "24/7 Server Runtime")}
+                            </span>
                             <span
                               className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
                                 rtStatus?.state === "running"
@@ -2491,12 +2650,15 @@ export function SettingsModal({
                                 }`}
                               />
                               {rtStatus?.state === "running"
-                                ? `Работает${rtStatus.pid ? ` · PID ${rtStatus.pid}` : ""}`
+                                ? L(
+                                    `Работает${rtStatus.pid ? ` · PID ${rtStatus.pid}` : ""}`,
+                                    `Running${rtStatus.pid ? ` · PID ${rtStatus.pid}` : ""}`
+                                  )
                                 : rtStatus?.state === "error"
-                                  ? "Ошибка"
+                                  ? L("Ошибка", "Error")
                                   : rtStatus?.state === "starting"
-                                    ? "Запуск..."
-                                    : "Остановлен"}
+                                    ? L("Запуск...", "Starting...")
+                                    : L("Остановлен", "Stopped")}
                             </span>
                           </div>
                           {canEditPlugin && (
@@ -2509,7 +2671,7 @@ export function SettingsModal({
                                     onClick={() => handlePluginRuntimeAction(activePlugin, "restart")}
                                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-zinc-200 cursor-pointer disabled:opacity-40"
                                   >
-                                    <RotateCw className="w-3 h-3" /> Перезапустить
+                                    <RotateCw className="w-3 h-3" /> {L("Перезапустить", "Restart")}
                                   </button>
                                   <button
                                     type="button"
@@ -2517,7 +2679,7 @@ export function SettingsModal({
                                     onClick={() => handlePluginRuntimeAction(activePlugin, "stop")}
                                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[11px] text-rose-200 cursor-pointer disabled:opacity-40"
                                   >
-                                    <Square className="w-3 h-3" /> Стоп
+                                    <Square className="w-3 h-3" /> {L("Стоп", "Stop")}
                                   </button>
                                 </>
                               ) : (
@@ -2527,7 +2689,7 @@ export function SettingsModal({
                                   onClick={() => handlePluginRuntimeAction(activePlugin, "start")}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-40"
                                 >
-                                  <Play className="w-3 h-3" /> Запустить
+                                  <Play className="w-3 h-3" /> {L("Запустить", "Start")}
                                 </button>
                               )}
                               <button
@@ -2539,7 +2701,7 @@ export function SettingsModal({
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300 cursor-pointer"
                               >
-                                <Terminal className="w-3 h-3" /> Логи ({logs.length})
+                                <Terminal className="w-3 h-3" /> {L(`Логи (${logs.length})`, `Logs (${logs.length})`)}
                               </button>
                             </div>
                           )}
@@ -2552,7 +2714,7 @@ export function SettingsModal({
                         {showLogsPluginId === activePlugin.id && (
                           <div className="rounded-xl bg-[#07080d] border border-white/[0.07] p-3 max-h-44 overflow-y-auto font-mono text-[10.5px] space-y-1">
                             {logs.length === 0 ? (
-                              <div className="text-zinc-500">Логи пусты</div>
+                              <div className="text-zinc-500">{L("Логи пусты", "No logs yet")}</div>
                             ) : (
                               logs.map((entry, idx) => (
                                 <div
@@ -2566,7 +2728,7 @@ export function SettingsModal({
                                   }
                                 >
                                   <span className="text-zinc-600 mr-2">
-                                    {new Date(entry.ts).toLocaleTimeString("ru-RU")}
+                                    {new Date(entry.ts).toLocaleTimeString(locale)}
                                   </span>
                                   {entry.message}
                                 </div>
@@ -2580,7 +2742,9 @@ export function SettingsModal({
                     {/* Declarative UI Actions */}
                     {uiActions.length > 0 && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2.5">
-                        <div className="text-xs font-semibold text-white">Действия плагина</div>
+                        <div className="text-xs font-semibold text-white">
+                          {L("Действия плагина", "Plugin Actions")}
+                        </div>
                         <div className="flex flex-wrap gap-2">
                           {uiActions.map((act) => {
                             const busy = actionBusyKey === `${activePlugin.id}:${act.id}`
@@ -2615,7 +2779,10 @@ export function SettingsModal({
                           <div className="flex items-center gap-2">
                             <Laptop className="w-4 h-4 text-cyan-400" />
                             <span className="text-xs font-semibold text-white">
-                              Desktop-компоненты ({desktopAssetStatus?.installed.length || 0}/{desktopAssets.length})
+                              {L(
+                                `Desktop-компоненты (${desktopAssetStatus?.installed.length || 0}/${desktopAssets.length})`,
+                                `Desktop Assets (${desktopAssetStatus?.installed.length || 0}/${desktopAssets.length})`
+                              )}
                             </span>
                           </div>
                           <div className="flex items-center gap-1.5">
@@ -2630,13 +2797,13 @@ export function SettingsModal({
                               ) : (
                                 <Download className="w-3.5 h-3.5" />
                               )}
-                              <span>Скачать / обновить</span>
+                              <span>{L("Скачать / обновить", "Download / Update")}</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => window.lessgravityDesktop?.pluginsDesktopOpenAssetsDir?.(activePlugin.id)}
                               className="p-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 cursor-pointer"
-                              title="Открыть папку ассетов"
+                              title={L("Открыть папку ассетов", "Open assets folder")}
                             >
                               <FolderOpen className="w-3.5 h-3.5" />
                             </button>
@@ -2650,10 +2817,12 @@ export function SettingsModal({
                                     delete next[activePlugin.id]
                                     return next
                                   })
-                                  toast.success("Локальные Desktop-ассеты удалены")
+                                  toast.success(
+                                    L("Локальные Desktop-ассеты удалены", "Local Desktop assets removed")
+                                  )
                                 }}
                                 className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
-                                title="Удалить скачанные ассеты"
+                                title={L("Удалить скачанные ассеты", "Delete downloaded assets")}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -2681,7 +2850,9 @@ export function SettingsModal({
                                       : "bg-zinc-800 text-zinc-400"
                                   }`}
                                 >
-                                  {inst ? `${(inst.sizeBytes / 1024).toFixed(0)} КБ` : "Не скачан"}
+                                  {inst
+                                    ? L(`${(inst.sizeBytes / 1024).toFixed(0)} КБ`, `${(inst.sizeBytes / 1024).toFixed(0)} KB`)
+                                    : L("Не скачан", "Not downloaded")}
                                 </span>
                               </div>
                             )
@@ -2694,7 +2865,9 @@ export function SettingsModal({
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                         <div className="flex items-center justify-between">
                           <div className="text-xs font-semibold text-white">
-                            {canEditPlugin ? "Параметры плагина" : "Ваши личные параметры плагина"}
+                            {canEditPlugin
+                              ? L("Параметры плагина", "Plugin Settings")
+                              : L("Ваши личные параметры плагина", "Your Personal Plugin Settings")}
                           </div>
                           <button
                             type="button"
@@ -2707,14 +2880,14 @@ export function SettingsModal({
                             ) : (
                               <Check className="w-3.5 h-3.5" />
                             )}
-                            <span>Сохранить настройки</span>
+                            <span>{L("Сохранить настройки", "Save Settings")}</span>
                           </button>
                         </div>
 
                         {(() => {
                           const groups = new Map<string, PluginSettingField[]>()
                           for (const field of editableFields) {
-                            const g = field.section || "Основные параметры"
+                            const g = field.section || L("Основные параметры", "General Settings")
                             const list = groups.get(g) || []
                             list.push(field)
                             groups.set(g, list)
@@ -2731,9 +2904,18 @@ export function SettingsModal({
                       </div>
                     ) : (
                       <div className="rounded-2xl border border-dashed border-white/[0.09] bg-white/[0.01] p-6 text-center text-xs text-zinc-500">
-                        {canEditPlugin
-                          ? <>У этого плагина нет дополнительных пользовательских полей (<code>settingsSchema</code>).</>
-                          : "Параметры этого общего плагина уже настроены и применяются автоматически."}
+                        {canEditPlugin ? (
+                          <>
+                            {L("У этого плагина нет дополнительных пользовательских полей (", "This plugin has no additional user settings (")}
+                            <code>settingsSchema</code>
+                            {L(").", ").")}
+                          </>
+                        ) : (
+                          L(
+                            "Параметры этого общего плагина уже настроены и применяются автоматически.",
+                            "This shared plugin's settings are already configured and applied automatically."
+                          )
+                        )}
                       </div>
                     )}
 
@@ -2742,10 +2924,12 @@ export function SettingsModal({
                       middlewareProviders.length > 0 ||
                       engineRoutes.length > 0) && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2.5">
-                        <div className="text-xs font-semibold text-white">Интеграция и права доступа</div>
+                        <div className="text-xs font-semibold text-white">
+                          {L("Интеграция и права доступа", "Integration & Permissions")}
+                        </div>
                         {middlewareProviders.length > 0 && (
                           <div className="text-[11px] text-zinc-300">
-                            <span className="text-zinc-500">Провайдеры: </span>
+                            <span className="text-zinc-500">{L("Провайдеры: ", "Providers: ")}</span>
                             <span className="font-mono text-amber-300">
                               {middlewareProviders.join(", ")}
                             </span>
@@ -2753,7 +2937,7 @@ export function SettingsModal({
                         )}
                         {engineRoutes.length > 0 && (
                           <div className="text-[11px] text-zinc-300 space-y-0.5">
-                            <div className="text-zinc-500">API-эндпоинты:</div>
+                            <div className="text-zinc-500">{L("API-эндпоинты:", "API endpoints:")}</div>
                             {engineRoutes.map((r, idx) => (
                               <div key={idx} className="font-mono text-[10.5px] text-cyan-300">
                                 {String(r?.method || "GET")} /api/plugins/ext/{activePlugin.id}
@@ -2781,13 +2965,16 @@ export function SettingsModal({
                     {(pluginSkills.length > 0 || pluginRules.length > 0) && (
                       <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
                         <div className="text-xs font-semibold text-white">
-                          Компоненты плагина ({pluginSkills.length} скиллов · {pluginRules.length} правил)
+                          {L(
+                            `Компоненты плагина (${pluginSkills.length} скиллов · ${pluginRules.length} правил)`,
+                            `Plugin Components (${pluginSkills.length} skills · ${pluginRules.length} rules)`
+                          )}
                         </div>
 
                         {pluginSkills.length > 0 && (
                           <div className="space-y-1.5">
                             <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                              Скиллы ({pluginSkills.length})
+                              {L(`Скиллы (${pluginSkills.length})`, `Skills (${pluginSkills.length})`)}
                             </div>
                             {pluginSkills.map((s, idx) => (
                               <div
@@ -2806,7 +2993,7 @@ export function SettingsModal({
                                     s?.enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-zinc-800 text-zinc-500"
                                   }`}
                                 >
-                                  {s?.enabled ? "Активен" : "Выкл"}
+                                  {s?.enabled ? L("Активен", "Active") : L("Выкл", "Off")}
                                 </span>
                               </div>
                             ))}
@@ -2816,7 +3003,7 @@ export function SettingsModal({
                         {pluginRules.length > 0 && (
                           <div className="space-y-1.5">
                             <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                              Правила ({pluginRules.length})
+                              {L(`Правила (${pluginRules.length})`, `Rules (${pluginRules.length})`)}
                             </div>
                             {pluginRules.map((r, idx) => (
                               <div
@@ -2832,7 +3019,9 @@ export function SettingsModal({
                                         : "bg-zinc-800 text-zinc-400"
                                     }`}
                                   >
-                                    {r?.alwaysApply !== false ? "Всегда активно" : "По условию"}
+                                    {r?.alwaysApply !== false
+                                      ? L("Всегда активно", "Always active")
+                                      : L("По условию", "Conditional")}
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-zinc-400 line-clamp-3 whitespace-pre-wrap">

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { toast } from "../toast"
+import { tr } from "../i18n"
 
 export interface ContextMenuItem {
   id?: string
@@ -176,16 +177,16 @@ export function ContextMenuHost() {
 }
 
 /** Copies text and shows a toast; never throws. */
-export async function copyText(text: string, label = "Скопировано"): Promise<void> {
+export async function copyText(text: string, label = tr("Скопировано", "Copied")): Promise<void> {
   if (!text) {
-    toast.warning("Нечего копировать")
+    toast.warning(tr("Нечего копировать", "Nothing to copy"))
     return
   }
   try {
     await navigator.clipboard.writeText(text)
     toast.success(label)
   } catch {
-    toast.error("Не удалось скопировать в буфер обмена")
+    toast.error(tr("Не удалось скопировать в буфер обмена", "Failed to copy to clipboard"))
   }
 }
 
@@ -199,17 +200,17 @@ async function toPngBlob(src: string): Promise<Blob> {
     const image = await new Promise<HTMLImageElement>((resolve, reject) => {
       const img = new Image()
       img.onload = () => resolve(img)
-      img.onerror = () => reject(new Error("Не удалось прочитать изображение"))
+      img.onerror = () => reject(new Error(tr("Не удалось прочитать изображение", "Failed to read image")))
       img.src = url
     })
     const canvas = document.createElement("canvas")
     canvas.width = image.naturalWidth || image.width
     canvas.height = image.naturalHeight || image.height
     const ctx = canvas.getContext("2d")
-    if (!ctx) throw new Error("Canvas недоступен")
+    if (!ctx) throw new Error(tr("Canvas недоступен", "Canvas unavailable"))
     ctx.drawImage(image, 0, 0)
     const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"))
-    if (!pngBlob) throw new Error("Не удалось конвертировать изображение")
+    if (!pngBlob) throw new Error(tr("Не удалось конвертировать изображение", "Failed to convert image"))
     return pngBlob
   } finally {
     URL.revokeObjectURL(url)
@@ -220,21 +221,24 @@ async function toPngBlob(src: string): Promise<Blob> {
 export async function copyImageFromSrc(src: string): Promise<void> {
   try {
     if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
-      throw new Error("Буфер обмена недоступен")
+      throw new Error(tr("Буфер обмена недоступен", "Clipboard unavailable"))
     }
     const blob = await toPngBlob(src)
     await navigator.clipboard.write([new ClipboardItem({ [blob.type || "image/png"]: blob })])
-    toast.success("Изображение скопировано")
+    toast.success(tr("Изображение скопировано", "Image copied"))
   } catch (err) {
-    const message = err instanceof Error ? err.message : "неизвестная ошибка"
+    const message = err instanceof Error ? err.message : tr("неизвестная ошибка", "unknown error")
     // Copying the URL is better than nothing and always works.
     try {
       await navigator.clipboard.writeText(src)
-      toast.warning("Скопирована ссылка", {
-        description: `Копирование как изображения недоступно: ${message}`,
+      toast.warning(tr("Скопирована ссылка", "Link copied"), {
+        description: tr(
+          `Копирование как изображения недоступно: ${message}`,
+          `Image copy unavailable: ${message}`
+        ),
       })
     } catch {
-      toast.error("Не удалось скопировать изображение", { description: message })
+      toast.error(tr("Не удалось скопировать изображение", "Failed to copy image"), { description: message })
     }
   }
 }
@@ -264,9 +268,9 @@ export function downloadFromSrc(src: string, fileName?: string): void {
     document.body.appendChild(anchor)
     anchor.click()
     anchor.remove()
-    toast.success("Сохранение началось", { description: anchor.download })
+    toast.success(tr("Сохранение началось", "Download started"), { description: anchor.download })
   } catch {
-    toast.error("Не удалось сохранить файл")
+    toast.error(tr("Не удалось сохранить файл", "Failed to save file"))
   }
 }
 
@@ -289,20 +293,20 @@ export function installContextMenuFallback(): void {
         event,
         [
           {
-            label: "Копировать",
+            label: tr("Копировать", "Copy"),
             hint: "⌘C",
             icon: <span className="text-[11px] text-zinc-500">⧉</span>,
             onSelect: () => void copyText(text),
           },
           {
-            label: "Копировать без переносов",
+            label: tr("Копировать без переносов", "Copy as single line"),
             separatorBefore: true,
             onSelect: () => void copyText(text.replace(/\s*\n\s*/g, " ").trim()),
           },
         ],
         {
           title: text.length > 48 ? `${text.slice(0, 48)}…` : text,
-          subtitle: `${text.length} симв.`,
+          subtitle: tr(`${text.length} симв.`, `${text.length} chars`),
         }
       )
     }, 0)
@@ -347,7 +351,7 @@ export function openTextEditingMenu(
 
   openContextMenu(event, [
     {
-      label: "Вырезать",
+      label: tr("Вырезать", "Cut"),
       hint: "⌘X",
       disabled: readOnly || !hasSelection,
       onSelect: () => {
@@ -358,13 +362,13 @@ export function openTextEditingMenu(
       },
     },
     {
-      label: "Копировать",
+      label: tr("Копировать", "Copy"),
       hint: "⌘C",
       disabled: !hasSelection,
       onSelect: () => void copyText(selected),
     },
     {
-      label: "Вставить",
+      label: tr("Вставить", "Paste"),
       hint: "⌘V",
       disabled: readOnly,
       onSelect: async () => {
@@ -372,12 +376,12 @@ export function openTextEditingMenu(
           const text = await navigator.clipboard.readText()
           replaceSelection(text)
         } catch {
-          toast.error("Нет доступа к буферу обмена")
+          toast.error(tr("Нет доступа к буферу обмена", "Clipboard access denied"))
         }
       },
     },
     {
-      label: "Выделить всё",
+      label: tr("Выделить всё", "Select all"),
       hint: "⌘A",
       separatorBefore: true,
       onSelect: () => {

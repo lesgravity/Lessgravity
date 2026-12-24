@@ -23,6 +23,7 @@ import type {
 } from "../../types"
 import { MarkdownContent } from "../MarkdownContent"
 import { BootSplash } from "../BootSplash"
+import { tr, useI18n } from "../../i18n"
 
 export interface SubagentLiveBuffer {
   text: string
@@ -45,10 +46,10 @@ function formatDurationCompact(startedAt: string, finishedAt?: string): string {
   if (!Number.isFinite(start)) return ""
   const end = finishedAt ? Date.parse(finishedAt) : Date.now()
   const sec = Math.max(0, Math.round((end - start) / 1000))
-  if (sec < 60) return `${sec}с`
+  if (sec < 60) return `${sec}${tr("с", "s")}`
   const min = Math.floor(sec / 60)
   const rem = sec % 60
-  return rem > 0 ? `${min}м ${rem}с` : `${min}м`
+  return rem > 0 ? `${min}${tr("м", "m")} ${rem}${tr("с", "s")}` : `${min}${tr("м", "m")}`
 }
 
 function StatusIcon({ status }: { status: SubagentRunSummary["status"] }) {
@@ -71,6 +72,7 @@ export function SubagentsPanel({
   onSelectSubagent,
   onStopSubagent,
 }: SubagentsPanelProps) {
+  const { L } = useI18n()
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({})
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({})
   const [showPeerFeed, setShowPeerFeed] = useState(false)
@@ -131,9 +133,12 @@ export function SubagentsPanel({
         <div className="w-10 h-10 rounded-xl border border-white/[0.08] bg-white/[0.03] flex items-center justify-center">
           <Bot className="w-5 h-5 text-zinc-400" />
         </div>
-        <div className="text-xs font-medium text-zinc-200">Нет сабагентов в сессии</div>
+        <div className="text-xs font-medium text-zinc-200">{L("Нет сабагентов в сессии", "No subagents in this session")}</div>
         <p className="text-[11px] text-zinc-500 max-w-[230px] leading-relaxed">
-          Когда основной агент делегирует подзадачу, здесь появятся живые временные чаты сабагентов.
+          {L(
+            "Когда основной агент делегирует подзадачу, здесь появятся живые временные чаты сабагентов.",
+            "When the main agent delegates a subtask, live temporary subagent chats will appear here."
+          )}
         </p>
       </div>
     )
@@ -175,7 +180,7 @@ export function SubagentsPanel({
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="font-mono text-[10px] text-zinc-500">
-                    {run.maxSteps > 0 ? `${run.step}/${run.maxSteps}` : `шаг ${run.step}`}
+                    {run.maxSteps > 0 ? `${run.step}/${run.maxSteps}` : `${L("шаг", "step")} ${run.step}`}
                   </span>
                   {run.status === "running" && onStopSubagent && (
                     <button
@@ -185,7 +190,7 @@ export function SubagentsPanel({
                         onStopSubagent(run.subagentId)
                       }}
                       className="p-1 rounded-md border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/30 text-rose-200 cursor-pointer"
-                      title="Остановить сабагента"
+                      title={L("Остановить сабагента", "Stop subagent")}
                     >
                       <Square className="w-2.5 h-2.5 fill-current" />
                     </button>
@@ -224,8 +229,8 @@ export function SubagentsPanel({
                 <div className="text-[10px] font-mono text-zinc-500 truncate">
                   @{selectedSummary.name} · {selectedSummary.model} ·{" "}
                   {selectedSummary.maxSteps > 0
-                    ? `шаг ${selectedSummary.step}/${selectedSummary.maxSteps}`
-                    : `шаг ${selectedSummary.step}`}
+                    ? `${L("шаг", "step")} ${selectedSummary.step}/${selectedSummary.maxSteps}`
+                    : `${L("шаг", "step")} ${selectedSummary.step}`}
                 </div>
               </div>
             </div>
@@ -236,7 +241,7 @@ export function SubagentsPanel({
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/35 bg-rose-500/15 hover:bg-rose-500/25 text-[10px] font-medium text-rose-200 cursor-pointer shrink-0"
               >
                 <Square className="w-2.5 h-2.5 fill-current" />
-                Стоп
+                {L("Стоп", "Stop")}
               </button>
             )}
           </div>
@@ -245,15 +250,15 @@ export function SubagentsPanel({
             {loadingDetail && !activeDetail ? (
               <BootSplash
                 variant="compact"
-                title="Сабагент"
-                subtitle="Загрузка чата сабагента..."
+                title={L("Сабагент", "Subagent")}
+                subtitle={L("Загрузка чата сабагента...", "Loading subagent chat...")}
               />
             ) : (
               <>
                 {/* Assigned Subtask */}
                 <div className="rounded-xl rounded-br-sm border border-white/[0.1] bg-[#191a22] px-3 py-2 text-xs text-zinc-100">
                   <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 mb-1">
-                    Поставленная задача
+                    {L("Поставленная задача", "Assigned task")}
                   </div>
                   <div className="whitespace-pre-wrap break-words leading-relaxed">
                     {activeDetail?.task || selectedSummary.taskPreview}
@@ -306,7 +311,7 @@ export function SubagentsPanel({
                       >
                         <div className="flex items-center gap-1.5 text-[10px] font-mono text-zinc-400 mb-0.5">
                           <MessageSquareText className="w-3 h-3 text-zinc-300 shrink-0" />
-                          <span className="text-zinc-200">{entry.fromName || "Агент"}</span>
+                          <span className="text-zinc-200">{entry.fromName || L("Агент", "Agent")}</span>
                           {entry.fromRole && <span>({entry.fromRole})</span>}
                         </div>
                         <div className="text-zinc-300 whitespace-pre-wrap break-words">
@@ -340,7 +345,7 @@ export function SubagentsPanel({
                           >
                             <span className="inline-flex items-center gap-1.5">
                               <Brain className="w-3 h-3" />
-                              Размышления ({entry.thinking.length} симв.)
+                              {L("Размышления", "Reasoning")} ({entry.thinking.length} {L("симв.", "chars")})
                             </span>
                             <ChevronDown
                               className={`w-3 h-3 transition-transform ${
@@ -373,7 +378,7 @@ export function SubagentsPanel({
                         <div className="rounded-lg border border-white/[0.07] bg-[#0c0d14] px-2.5 py-1.5 text-[11px] text-zinc-400 whitespace-pre-wrap break-words max-h-36 overflow-y-auto">
                           <div className="text-[10px] font-mono text-zinc-500 mb-0.5 flex items-center gap-1">
                             <Brain className="w-3 h-3 animate-pulse" />
-                            Размышляет...
+                            {L("Размышляет...", "Thinking...")}
                           </div>
                           {activeLive.thinking}
                         </div>
@@ -413,7 +418,7 @@ export function SubagentsPanel({
               >
                 <span className="inline-flex items-center gap-1.5">
                   <MessagesSquare className="w-3.5 h-3.5" />
-                  Переписка между агентами ({runPeerMessages.length})
+                  {L("Переписка между агентами", "Inter-agent messages")} ({runPeerMessages.length})
                 </span>
                 <ChevronDown
                   className={`w-3.5 h-3.5 transition-transform ${showPeerFeed ? "rotate-180" : ""}`}

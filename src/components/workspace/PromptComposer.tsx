@@ -43,14 +43,15 @@ import { ProviderBadge, QuotaBar } from "../Logo"
 import { openTextEditingMenu } from "../ContextMenu"
 import { readLocalUiPreferences } from "../../theme"
 import {
-  EFFORT_META,
+  getEffortMeta,
   contextTone,
   formatAttachmentSize,
   formatTokenCount,
-  SLASH_COMMANDS,
+  getSlashCommands,
   type ComposerPicker,
   type SessionContextStatus,
 } from "./workspace-utils"
+import { useI18n } from "../../i18n"
 
 interface PromptComposerProps {
   prompt: string
@@ -152,6 +153,9 @@ export function PromptComposer({
   compacting,
   onCompactContext,
 }: PromptComposerProps) {
+  const { L, lang, locale } = useI18n()
+  const effortMeta = useMemo(() => getEffortMeta(), [lang])
+  const slashCommands = useMemo(() => getSlashCommands(), [lang])
   const [slashIdx, setSlashIdx] = useState(0)
   const [modelSearch, setModelSearch] = useState("")
   const [textareaHeight, setTextareaHeight] = useState<number>(() => {
@@ -199,8 +203,8 @@ export function PromptComposer({
   const slashMatches = useMemo(() => {
     if (!prompt.startsWith("/") || prompt.includes("\n") || prompt.includes(" ")) return []
     const q = prompt.toLowerCase()
-    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q))
-  }, [prompt])
+    return slashCommands.filter((c) => c.cmd.startsWith(q))
+  }, [prompt, slashCommands])
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase()
@@ -288,7 +292,10 @@ export function PromptComposer({
             setTextareaHeight(84)
             localStorage.setItem("lg:composerHeight", "84")
           }}
-          title="Потяните вверх/вниз для изменения высоты поля ввода (двойной клик — сброс)"
+          title={L(
+            "Потяните вверх/вниз для изменения высоты поля ввода (двойной клик — сброс)",
+            "Drag up/down to resize input height (double-click to reset)"
+          )}
           className="group/resize absolute -top-2 left-3 right-3 h-4 cursor-ns-resize flex items-center justify-center z-20"
         >
           <span
@@ -331,7 +338,7 @@ export function PromptComposer({
                     type="button"
                     onClick={() => onRemoveAttachment(att.id)}
                     className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/80 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer transition"
-                    title="Убрать"
+                    title={L("Убрать", "Remove")}
                   >
                     <X className="w-2.5 h-2.5" />
                   </button>
@@ -357,7 +364,7 @@ export function PromptComposer({
                     type="button"
                     onClick={() => onRemoveAttachment(att.id)}
                     className="p-0.5 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] cursor-pointer shrink-0"
-                    title="Убрать"
+                    title={L("Убрать", "Remove")}
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -455,10 +462,16 @@ export function PromptComposer({
           }}
           placeholder={
             willQueue
-              ? "Добавить в очередь..."
+              ? L("Добавить в очередь...", "Add to queue...")
               : sendOnEnter
-                ? "Задача агенту... (/ команды, Enter — отправить)"
-                : "Задача агенту... (/ команды, ⌘/Ctrl+Enter — отправить)"
+                ? L(
+                    "Задача агенту... (/ команды, Enter — отправить)",
+                    "Message the agent... (/ commands, Enter to send)"
+                  )
+                : L(
+                    "Задача агенту... (/ команды, ⌘/Ctrl+Enter — отправить)",
+                    "Message the agent... (/ commands, ⌘/Ctrl+Enter to send)"
+                  )
           }
           className={`w-full resize-none overflow-y-auto bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none leading-relaxed ${
             !prompt.trim() ? "max-sm:!h-[38px]" : "max-sm:max-h-[140px]"
@@ -475,8 +488,12 @@ export function PromptComposer({
                 className="inline-flex items-center gap-1 sm:gap-1.5 max-w-full px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-xl bg-[#1a1c2c] hover:bg-[#22253a] border border-white/[0.1] text-xs font-medium text-zinc-100 cursor-pointer"
                 title={
                   models.length === 0
-                    ? "Нет подключённых моделей"
-                    : `${activeModelObj?.isOrchestrator || activeModelObj?.isProfile ? "Оркестратор" : "Модель"}: ${activeModelObj?.displayName || selectedModel}`
+                    ? L("Нет подключённых моделей", "No connected models")
+                    : `${
+                        activeModelObj?.isOrchestrator || activeModelObj?.isProfile
+                          ? L("Оркестратор", "Orchestrator")
+                          : L("Модель", "Model")
+                      }: ${activeModelObj?.displayName || selectedModel}`
                 }
               >
                 {activeModelObj?.isOrchestrator || activeModelObj?.isProfile ? (
@@ -486,7 +503,7 @@ export function PromptComposer({
                 )}
                 <span className="max-w-[130px] sm:max-w-[165px] truncate">
                   {models.length === 0
-                    ? "Нет моделей"
+                    ? L("Нет моделей", "No models")
                     : activeModelObj?.isOrchestrator || activeModelObj?.isProfile
                       ? activeModelObj.displayName
                       : selectedModel === "auto"
@@ -505,7 +522,7 @@ export function PromptComposer({
                         autoFocus
                         value={modelSearch}
                         onChange={(e) => setModelSearch(e.target.value)}
-                        placeholder="Поиск модели..."
+                        placeholder={L("Поиск модели...", "Search models...")}
                         className="flex-1 min-w-0 bg-transparent border-0 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                       />
                       <button
@@ -525,15 +542,18 @@ export function PromptComposer({
                           m.providers.every((p) => p === "antigravity")
                       ) && (
                         <div className="mx-1 mb-1 px-2.5 py-1.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] text-[10px] text-amber-200/90 leading-snug">
-                          Для <strong>Claude Code</strong> используйте <strong>Авто</strong> или модели не из Antigravity (Copilot, OpenAI, Anthropic, Local). Серверы Google Antigravity блокируют CLI Claude Code.
+                          {L(
+                            "Для Claude Code используйте Авто или модели не из Antigravity (Copilot, OpenAI, Anthropic, Local). Серверы Google Antigravity блокируют CLI Claude Code.",
+                            "For Claude Code, use Auto or non-Antigravity models (Copilot, OpenAI, Anthropic, Local). Google Antigravity servers block the Claude Code CLI."
+                          )}
                         </div>
                       )}
                     {filteredModels.length === 0 ? (
                       <div className="p-4 text-center space-y-2.5">
                         <div className="text-xs text-zinc-400">
                           {models.length === 0
-                            ? "Нет доступных моделей"
-                            : "Ничего не найдено"}
+                            ? L("Нет доступных моделей", "No models available")
+                            : L("Ничего не найдено", "Nothing found")}
                         </div>
                         {models.length === 0 && onGoToAccounts && (
                           <button
@@ -544,7 +564,7 @@ export function PromptComposer({
                             }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
                           >
-                            Подключить аккаунт →
+                            {L("Подключить аккаунт →", "Connect account →")}
                           </button>
                         )}
                       </div>
@@ -565,7 +585,10 @@ export function PromptComposer({
                             }}
                             title={
                               isAntigravityOnlyForClaude
-                                ? "Серверы Google Antigravity отклоняют запросы от Claude Code CLI — используйте оболочку Vanilla"
+                                ? L(
+                                    "Серверы Google Antigravity отклоняют запросы от Claude Code CLI — используйте оболочку Vanilla",
+                                    "Google Antigravity servers reject requests from Claude Code CLI — use the Vanilla harness"
+                                  )
                                 : undefined
                             }
                             className={`w-full text-left px-3 py-2 rounded-xl transition cursor-pointer ${
@@ -586,17 +609,17 @@ export function PromptComposer({
                                 </span>
                                 {isAntigravityOnlyForClaude && (
                                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
-                                    Только Vanilla
+                                    {L("Только Vanilla", "Vanilla only")}
                                   </span>
                                 )}
                                 {isOrch && (
                                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/35 shrink-0">
-                                    Оркестратор
+                                    {L("Оркестратор", "Orchestrator")}
                                   </span>
                                 )}
                               </div>
                               <span className="text-[10px] font-mono text-zinc-400 shrink-0">
-                                {m.accountsReady}/{m.accountsTotal} акк
+                                {m.accountsReady}/{m.accountsTotal} {L("акк", "acc")}
                               </span>
                             </div>
                             {m.orchestratorRoles && m.orchestratorRoles.length > 0 ? (
@@ -625,7 +648,7 @@ export function PromptComposer({
                                 ))}
                                 {m.availableEfforts && m.availableEfforts.length > 0 ? (
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 font-mono">
-                                    ⚡ {m.availableEfforts.map((e) => EFFORT_META[e]?.short || e).join("/")}
+                                    ⚡ {m.availableEfforts.map((e) => effortMeta[e]?.short || e).join("/")}
                                   </span>
                                 ) : (
                                   m.supportsThinking && (
@@ -637,7 +660,7 @@ export function PromptComposer({
                                 {m.contextWindow > 0 && (
                                   <span
                                     className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 font-mono"
-                                    title={`Максимальный контекст: ${m.contextWindow.toLocaleString("ru-RU")} токенов`}
+                                    title={`${L("Максимальный контекст:", "Max context:")} ${m.contextWindow.toLocaleString(locale)} ${L("токенов", "tokens")}`}
                                   >
                                     {formatTokenCount(m.contextWindow)} ctx
                                   </span>
@@ -663,17 +686,17 @@ export function PromptComposer({
                   type="button"
                   onClick={() => togglePicker("effort")}
                   className="inline-flex items-center gap-1 px-2 py-1 sm:py-1.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-xs font-medium text-violet-200 cursor-pointer whitespace-nowrap"
-                  title={`Уровень размышлений (Effort): ${EFFORT_META[currentEffort].label}`}
+                  title={`${L("Уровень размышлений (Effort):", "Reasoning effort:")} ${effortMeta[currentEffort].label}`}
                 >
                   <Zap className="w-3 h-3 text-violet-300 shrink-0" />
-                  <span>{EFFORT_META[currentEffort].short}</span>
+                  <span>{effortMeta[currentEffort].short}</span>
                   {activeEfforts.length > 1 && <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />}
                 </button>
 
                 {openPicker === "effort" && (
                   <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-11 z-50 w-auto sm:w-60 sm:max-w-[calc(100vw-2rem)] max-h-[60dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                     <div className="px-2.5 py-1 text-[10px] font-medium text-zinc-400 border-b border-white/[0.07]">
-                      Уровень размышлений (Effort)
+                      {L("Уровень размышлений (Effort)", "Reasoning effort")}
                     </div>
                     {activeEfforts.map((eff) => (
                       <button
@@ -690,11 +713,11 @@ export function PromptComposer({
                         }`}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold">{EFFORT_META[eff].label}</span>
+                          <span className="text-xs font-semibold">{effortMeta[eff].label}</span>
                           {currentEffort === eff && <Check className="w-3.5 h-3.5 text-violet-300" />}
                         </div>
                         <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug">
-                          {EFFORT_META[eff].desc}
+                          {effortMeta[eff].desc}
                         </div>
                       </button>
                     ))}
@@ -716,7 +739,7 @@ export function PromptComposer({
                   id: "vanilla",
                   name: "Vanilla (Lessgravity)",
                   shortName: "Vanilla",
-                  description: "Встроенный движок Lessgravity по умолчанию",
+                  description: L("Встроенный движок Lessgravity по умолчанию", "Default built-in Lessgravity engine"),
                   iconUrl: null,
                   builtin: true,
                   installed: true,
@@ -733,7 +756,7 @@ export function PromptComposer({
                         ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-200"
                         : "bg-white/[0.05] hover:bg-white/[0.09] border-white/[0.1] text-zinc-200"
                     }`}
-                    title={`Агентная оболочка (Harness): ${activeHarnessObj.name}`}
+                    title={`${L("Агентная оболочка (Harness):", "Agent harness:")} ${activeHarnessObj.name}`}
                   >
                     {activeHarnessObj.iconUrl ? (
                       <img
@@ -752,7 +775,7 @@ export function PromptComposer({
                     <span>{activeHarnessObj.shortName || "Vanilla"}</span>
                     {isExternal && selectedHarnessTarget === "pc" && (
                       <span className="px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-200 text-[9px] font-semibold">
-                        ПК
+                        {L("ПК", "PC")}
                       </span>
                     )}
                     <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
@@ -761,9 +784,9 @@ export function PromptComposer({
                   {openPicker === "harness" && (
                     <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-11 z-50 w-auto sm:w-72 sm:max-w-[calc(100vw-2rem)] max-h-[62dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                       <div className="px-2.5 py-1 text-[10px] font-medium text-zinc-400 border-b border-white/[0.07] flex items-center justify-between">
-                        <span>Агентная оболочка (Harness)</span>
+                        <span>{L("Агентная оболочка (Harness)", "Agent harness")}</span>
                         <span className="text-[9px] text-zinc-500">
-                          {selectableHarnesses.length || 1} доступно
+                          {selectableHarnesses.length || 1} {L("доступно", "available")}
                         </span>
                       </div>
 
@@ -814,7 +837,7 @@ export function PromptComposer({
                                   <span className="text-xs font-semibold truncate">{h.shortName || h.name}</span>
                                   {h.builtin && (
                                     <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 text-[9px] font-medium">
-                                      Базовый
+                                      {L("Базовый", "Built-in")}
                                     </span>
                                   )}
                                   {!h.builtin && h.installedVersion && (
@@ -827,7 +850,10 @@ export function PromptComposer({
                               </div>
                               <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug line-clamp-2">
                                 {h.builtin
-                                  ? "Нативный движок Lessgravity: инструменты, контекст, сабагенты и плагины"
+                                  ? L(
+                                      "Нативный движок Lessgravity: инструменты, контекст, сабагенты и плагины",
+                                      "Native Lessgravity engine: tools, context, subagents, and plugins"
+                                    )
                                   : h.description}
                               </div>
                               {!h.builtin && (
@@ -839,12 +865,12 @@ export function PromptComposer({
                                   )}
                                   {h.pcAvailable && (
                                     <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[9px]">
-                                      ПК Bridge
+                                      {L("ПК Bridge", "PC Bridge")}
                                     </span>
                                   )}
                                   {h.plugins && h.plugins.length > 0 && (
                                     <span className="text-[9px] text-zinc-500">
-                                      {h.plugins.filter((p) => p.enabled).length} плаг.
+                                      {h.plugins.filter((p) => p.enabled).length} {L("плаг.", "plugins")}
                                     </span>
                                   )}
                                 </div>
@@ -856,7 +882,9 @@ export function PromptComposer({
 
                       {isExternal && (
                         <div className="pt-1.5 mt-1 border-t border-white/[0.08] px-1">
-                          <div className="text-[10px] text-zinc-400 mb-1 px-1">Где запускать {activeHarnessObj.shortName}:</div>
+                          <div className="text-[10px] text-zinc-400 mb-1 px-1">
+                            {L("Где запускать", "Where to run")} {activeHarnessObj.shortName}:
+                          </div>
                               <div className="grid grid-cols-2 gap-1">
                                 <button
                                   type="button"
@@ -868,9 +896,12 @@ export function PromptComposer({
                                   title={
                                     activeHarnessObj.installed
                                       ? effectivePcOnline && canUsePcBridge
-                                        ? "Запуск в песочнице Engine (доступ к ПК работает через PC Bridge MCP — установка на ПК не нужна)"
-                                        : "Запуск в изолированной песочнице Engine"
-                                      : "Сначала установите харнесс на сервере Engine"
+                                        ? L(
+                                            "Запуск в песочнице Engine (доступ к ПК работает через PC Bridge MCP — установка на ПК не нужна)",
+                                            "Run in Engine sandbox (PC access works via PC Bridge MCP — no local install required)"
+                                          )
+                                        : L("Запуск в изолированной песочнице Engine", "Run in isolated Engine sandbox")
+                                      : L("Сначала установите харнесс на сервере Engine", "Install the harness on the Engine server first")
                                   }
                                   className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                     selectedHarnessTarget === "sandbox"
@@ -879,7 +910,7 @@ export function PromptComposer({
                                   }`}
                                 >
                                   <Box className="w-3 h-3" />
-                                  Песочница
+                                  {L("Песочница", "Sandbox")}
                                 </button>
                                 {canUsePcBridge && (
                                   <button
@@ -891,10 +922,16 @@ export function PromptComposer({
                                     }}
                                     title={
                                       !effectivePcOnline
-                                        ? "Подключите PC Bridge (Desktop)"
+                                        ? L("Подключите PC Bridge (Desktop)", "Connect PC Bridge (Desktop)")
                                         : !activeHarnessObj.pcAvailable
-                                          ? `${activeHarnessObj.shortName} не установлен на ПК — выберите «Песочница», доступ к ПК будет через PC Bridge MCP`
-                                          : "Запустить напрямую на вашем ПК через PC Bridge"
+                                          ? L(
+                                              `${activeHarnessObj.shortName} не установлен на ПК — выберите «Песочница», доступ к ПК будет через PC Bridge MCP`,
+                                              `${activeHarnessObj.shortName} is not installed on your PC — select "Sandbox"; PC access works via PC Bridge MCP`
+                                            )
+                                          : L(
+                                              "Запустить напрямую на вашем ПК через PC Bridge",
+                                              "Run directly on your PC via PC Bridge"
+                                            )
                                     }
                                     className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                       selectedHarnessTarget === "pc"
@@ -903,13 +940,16 @@ export function PromptComposer({
                                     }`}
                                   >
                                     <Monitor className="w-3 h-3" />
-                                    На ПК
+                                    {L("На ПК", "On PC")}
                                   </button>
                                 )}
                               </div>
                               {selectedHarnessTarget === "sandbox" && effectivePcOnline && canUsePcBridge && (
                                 <div className="text-[10px] text-zinc-500 mt-1 px-1 leading-snug">
-                                  Доступ к файлам и командам ПК активен через PC Bridge MCP
+                                  {L(
+                                    "Доступ к файлам и командам ПК активен через PC Bridge MCP",
+                                    "PC file and command access active via PC Bridge MCP"
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -925,7 +965,7 @@ export function PromptComposer({
                           className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 mt-1 rounded-xl border-t border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.07] text-[11px] font-medium text-indigo-300 transition cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
-                          Установить / настроить харнессы →
+                          {L("Установить / настроить харнессы →", "Install / configure harnesses →")}
                         </button>
                       )}
                     </div>
@@ -946,7 +986,9 @@ export function PromptComposer({
                       ? "bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25"
                       : "bg-cyan-500/12 border-cyan-500/30 text-cyan-200 hover:bg-cyan-500/20"
                 }`}
-                title={`Уровень разрешений агента · ПК Bridge: ${effectivePcOnline ? "подключён" : "офлайн"}`}
+                title={`${L("Уровень разрешений агента · ПК Bridge:", "Agent permissions · PC Bridge:")} ${
+                  effectivePcOnline ? L("подключён", "online") : L("офлайн", "offline")
+                }`}
               >
                 {permissionMode === "full_access" ? (
                   <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-rose-300" />
@@ -957,10 +999,10 @@ export function PromptComposer({
                 )}
                 <span className="truncate">
                   {permissionMode === "ask_always"
-                    ? "Спрашивать всегда"
+                    ? L("Спрашивать всегда", "Always ask")
                     : permissionMode === "ask_smart"
-                      ? "Спрашивать"
-                      : "Полный доступ"}
+                      ? L("Спрашивать", "Ask smart")
+                      : L("Полный доступ", "Full access")}
                 </span>
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -973,7 +1015,7 @@ export function PromptComposer({
               {openPicker === "perm" && (
                 <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-11 z-50 w-auto sm:w-72 sm:max-w-[calc(100vw-2rem)] max-h-[60dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                   <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] text-zinc-400 border-b border-white/[0.07]">
-                    <span>Уровень разрешений</span>
+                    <span>{L("Уровень разрешений", "Permission level")}</span>
                     {canUsePcBridge && window.lessgravityDesktop ? (
                       <button
                         type="button"
@@ -984,11 +1026,11 @@ export function PromptComposer({
                             : "bg-zinc-700/50 text-zinc-400"
                         }`}
                       >
-                        ПК: {effectivePcOnline ? "ON" : "OFF"}
+                        {L("ПК:", "PC:")} {effectivePcOnline ? "ON" : "OFF"}
                       </button>
                     ) : canUsePcBridge && effectivePcOnline ? (
                       <span className="px-1.5 py-0.5 rounded font-mono bg-emerald-500/15 text-emerald-300">
-                        ПК: ON
+                        {L("ПК:", "PC:")} ON
                       </span>
                     ) : null}
                   </div>
@@ -997,20 +1039,20 @@ export function PromptComposer({
                     [
                       [
                         "ask_always",
-                        "Спрашивать всегда",
-                        "Подтверждать все действия на ПК",
+                        L("Спрашивать всегда", "Always ask"),
+                        L("Подтверждать все действия на ПК", "Confirm every action on PC"),
                         "text-cyan-300",
                       ],
                       [
                         "ask_smart",
-                        "Спрашивать",
-                        "Чтение авто, команды с подтверждением",
+                        L("Спрашивать", "Ask smart"),
+                        L("Чтение авто, команды с подтверждением", "Auto-read, confirm writes & commands"),
                         "text-amber-300",
                       ],
                       [
                         "full_access",
-                        "Полный доступ",
-                        "Без подтверждений",
+                        L("Полный доступ", "Full access"),
+                        L("Без подтверждений", "No confirmations"),
                         "text-rose-300",
                       ],
                     ] as const
@@ -1055,7 +1097,9 @@ export function PromptComposer({
                       ? "bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25"
                       : "bg-emerald-500/10 border-emerald-500/25 text-emerald-200 hover:bg-emerald-500/20"
                 }`}
-                title={`Контекст: ${formatTokenCount(context.usedTokens)} / ${formatTokenCount(context.limitTokens)} токенов · ${context.percent}%`}
+                title={`${L("Контекст:", "Context:")} ${formatTokenCount(context.usedTokens)} / ${formatTokenCount(
+                  context.limitTokens
+                )} ${L("токенов", "tokens")} · ${context.percent}%`}
               >
                 {compacting ? (
                   <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
@@ -1068,7 +1112,7 @@ export function PromptComposer({
               {openPicker === "context" && (
                 <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-11 z-50 w-auto sm:w-80 sm:max-w-[calc(100vw-2rem)] max-h-[62dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-zinc-100">Контекст модели</span>
+                    <span className="text-xs font-semibold text-zinc-100">{L("Контекст модели", "Model context")}</span>
                     <span className="text-[10px] text-zinc-400 tabular-nums">
                       {formatTokenCount(context.usedTokens)} / {formatTokenCount(context.limitTokens)} ·{" "}
                       {context.percent}%
@@ -1077,24 +1121,37 @@ export function PromptComposer({
 
                   <div className="space-y-1 text-[10px] text-zinc-400">
                     <div className="flex items-center justify-between">
-                      <span>Системный промпт</span>
+                      <span>{L("Системный промпт", "System prompt")}</span>
                       <span className="tabular-nums text-zinc-300">{formatTokenCount(context.systemTokens)}</span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span>История сообщений ({context.messagesInPrompt} из {context.messagesTotal})</span>
+                      <span>
+                        {L(
+                          `История сообщений (${context.messagesInPrompt} из ${context.messagesTotal})`,
+                          `Message history (${context.messagesInPrompt} of ${context.messagesTotal})`
+                        )}
+                      </span>
                       <span className="tabular-nums text-zinc-300">{formatTokenCount(context.historyTokens)}</span>
                     </div>
                     {context.compactedMessages > 0 && (
                       <>
                         <div className="flex items-center justify-between">
-                          <span>Сводка сжатой части ({context.compactedMessages} сообщ.)</span>
+                          <span>
+                            {L(
+                              `Сводка сжатой части (${context.compactedMessages} сообщ.)`,
+                              `Compacted summary (${context.compactedMessages} ${context.compactedMessages === 1 ? "msg" : "msgs"})`
+                            )}
+                          </span>
                           <span className="tabular-nums text-zinc-300">{formatTokenCount(context.summaryTokens)}</span>
                         </div>
                         {context.compaction && (
                           <div className="pt-1 text-[10px] text-zinc-500 break-all">
-                            Сжато {context.compaction.mode === "auto" ? "автоматически" : "вручную"} ·{" "}
-                            {formatTokenCount(context.compaction.tokensBefore)} →{" "}
-                            {formatTokenCount(context.compaction.tokensAfter)} токенов
+                            {L("Сжато", "Compacted")}{" "}
+                            {context.compaction.mode === "auto"
+                              ? L("автоматически", "automatically")
+                              : L("вручную", "manually")}{" "}
+                            · {formatTokenCount(context.compaction.tokensBefore)} →{" "}
+                            {formatTokenCount(context.compaction.tokensAfter)} {L("токенов", "tokens")}
                             <br />
                             temp/{context.compaction.summaryPath}
                           </div>
@@ -1103,7 +1160,7 @@ export function PromptComposer({
                     )}
                     {context.lastRequestInputTokens ? (
                       <div className="flex items-center justify-between">
-                        <span>Последний запрос к модели</span>
+                        <span>{L("Последний запрос к модели", "Last model request")}</span>
                         <span className="tabular-nums text-zinc-300">
                           {formatTokenCount(context.lastRequestInputTokens)}
                         </span>
@@ -1121,20 +1178,20 @@ export function PromptComposer({
                     className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 disabled:opacity-40 border border-violet-500/35 text-xs font-semibold text-violet-100 cursor-pointer transition"
                     title={
                       activeSessionStatus === "running"
-                        ? "Доступно после завершения"
+                        ? L("Доступно после завершения", "Available once finished")
                         : context.canCompact
-                          ? "Сжать историю в сводку"
-                          : "Недостаточно сообщений"
+                          ? L("Сжать историю в сводку", "Compact history into a summary")
+                          : L("Недостаточно сообщений", "Not enough messages")
                     }
                   >
                     {compacting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                    {compacting ? "Сжимаю..." : "Сжать контекст"}
+                    {compacting ? L("Сжимаю...", "Compacting...") : L("Сжать контекст", "Compact context")}
                   </button>
 
                   <div className="text-[10px] leading-snug text-zinc-500">
                     {context.autoCompactEnabled
-                      ? `Авто-сжатие: ${Math.round(context.autoCompactAtPct * 100)}% · temp/context`
-                      : "Авто-сжатие: выкл"}
+                      ? `${L("Авто-сжатие:", "Auto-compact:")} ${Math.round(context.autoCompactAtPct * 100)}% · temp/context`
+                      : L("Авто-сжатие: выкл", "Auto-compact: off")}
                   </div>
                 </div>
               )}
@@ -1147,7 +1204,10 @@ export function PromptComposer({
                 type="button"
                 onClick={onUndoEnhance}
                 className="inline-flex items-center justify-center p-1 sm:p-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 hover:text-amber-100 cursor-pointer transition"
-                title="Отменить улучшение промпта (вернуть исходный текст)"
+                title={L(
+                  "Отменить улучшение промпта (вернуть исходный текст)",
+                  "Undo prompt enhancement (restore original text)"
+                )}
               >
                 <Undo2 className="w-3.5 h-3.5" />
               </button>
@@ -1158,8 +1218,11 @@ export function PromptComposer({
                 disabled={Boolean(enhancing) || sending || !prompt.trim()}
                 onClick={onEnhancePrompt}
                 className="inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-35 border border-violet-500/35 text-violet-200 hover:text-white cursor-pointer transition shrink-0"
-                title={`Улучшить промпт моделью «${activeModelObj?.displayName || selectedModel}»`}
-                aria-label="Улучшить промпт"
+                title={L(
+                  `Улучшить промпт моделью «${activeModelObj?.displayName || selectedModel}»`,
+                  `Enhance prompt with "${activeModelObj?.displayName || selectedModel}"`
+                )}
+                aria-label={L("Улучшить промпт", "Enhance prompt")}
               >
                 {enhancing ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-300" />
@@ -1172,8 +1235,8 @@ export function PromptComposer({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-[#1a1c2c] hover:bg-[#242740] border border-white/[0.1] text-zinc-300 hover:text-white cursor-pointer transition shrink-0"
-              title="Прикрепить файлы"
-              aria-label="Прикрепить файлы"
+              title={L("Прикрепить файлы", "Attach files")}
+              aria-label={L("Прикрепить файлы", "Attach files")}
             >
               <Paperclip className="w-3.5 h-3.5" />
             </button>
@@ -1182,8 +1245,8 @@ export function PromptComposer({
                 type="button"
                 onClick={onStop}
                 className="inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-200 cursor-pointer transition shrink-0"
-                title="Остановить"
-                aria-label="Остановить"
+                title={L("Остановить", "Stop")}
+                aria-label={L("Остановить", "Stop")}
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
               </button>
@@ -1191,7 +1254,7 @@ export function PromptComposer({
             {activeSessionStatus === "awaiting_pc_approval" && (
               <span
                 className="inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-amber-500/15 text-amber-300 shrink-0"
-                title="Ожидает вашего подтверждения доступа к ПК"
+                title={L("Ожидает вашего подтверждения доступа к ПК", "Awaiting your PC access approval")}
               >
                 <AlertTriangle className="w-3.5 h-3.5" />
               </span>
@@ -1202,8 +1265,8 @@ export function PromptComposer({
                 disabled={sending}
                 onClick={onContinue}
                 className="inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 disabled:opacity-40 border border-emerald-500/40 text-emerald-200 cursor-pointer transition shrink-0"
-                title="Продолжить"
-                aria-label="Продолжить"
+                title={L("Продолжить", "Continue")}
+                aria-label={L("Продолжить", "Continue")}
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
               </button>
@@ -1217,8 +1280,8 @@ export function PromptComposer({
                   ? "bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500"
                   : "bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500"
               }`}
-              title={willQueue ? "Добавить в очередь" : "Отправить"}
-              aria-label={willQueue ? "Добавить в очередь" : "Отправить"}
+              title={willQueue ? L("Добавить в очередь", "Add to queue") : L("Отправить", "Send")}
+              aria-label={willQueue ? L("Добавить в очередь", "Add to queue") : L("Отправить", "Send")}
             >
               {willQueue ? (
                 <>

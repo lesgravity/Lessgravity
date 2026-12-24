@@ -22,6 +22,7 @@ import os from "node:os"
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import WebSocket from "ws"
+import { etr } from "./i18n"
 import {
   applyFlexiblePcTextEdit,
   compilePcSearchRegex,
@@ -1226,13 +1227,23 @@ export class PcBridgeClient {
           this.enabled = false
           this.rejectedCode = "PC_BRIDGE_UNBOUND"
           if (!this.lastError) {
-            this.lastError = reasonText || "Подключение PC Bridge на этом ПК было отключено."
+            this.lastError =
+              reasonText ||
+              etr(
+                "Подключение PC Bridge на этом ПК было отключено.",
+                "PC Bridge connection on this computer was disconnected."
+              )
           }
         } else if (code === 4403) {
           this.enabled = false
           this.rejectedCode = "PC_BRIDGE_DISABLED"
           if (!this.lastError) {
-            this.lastError = reasonText || "PC Bridge отключён для этого аккаунта или сервера."
+            this.lastError =
+              reasonText ||
+              etr(
+                "PC Bridge отключён для этого аккаунта или сервера.",
+                "PC Bridge is disabled for this account or server."
+              )
           }
         }
         this.emit()
@@ -1282,7 +1293,9 @@ export class PcBridgeClient {
       this.enabled = false
       this.clearRegisterTimers()
       this.rejectedCode = msg.code === "PC_BRIDGE_DISABLED" ? "PC_BRIDGE_DISABLED" : null
-      this.lastError = msg.message || "Подключение PC Bridge отклонено сервером."
+      this.lastError =
+        msg.message ||
+        etr("Подключение PC Bridge отклонено сервером.", "PC Bridge connection was rejected by the server.")
       this.emit()
       return
     }
@@ -1293,7 +1306,12 @@ export class PcBridgeClient {
       this.enabled = false
       this.clearRegisterTimers()
       this.rejectedCode = "PC_BRIDGE_UNBOUND"
-      this.lastError = msg.message || "Подключение PC Bridge на этом ПК было отключено."
+      this.lastError =
+        msg.message ||
+        etr(
+          "Подключение PC Bridge на этом ПК было отключено.",
+          "PC Bridge connection on this computer was disconnected."
+        )
       this.emit()
       return
     }

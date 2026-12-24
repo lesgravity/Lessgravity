@@ -7,7 +7,25 @@ import {
   PROVIDER_COLORS,
   useDisplayCurrency,
 } from "../api"
+import { getLang, tr, useI18n } from "../i18n"
 import type { AccountBillingState, QuotaGroup } from "../types"
+
+function localizeQuotaLabel(label: string): string {
+  if (getLang() !== "en") return label
+  const exact: Record<string, string> = {
+    "Лимит 5ч": "5h Limit",
+    "5-часовой лимит": "5h Limit",
+    "Недельный лимит": "Weekly Limit",
+    "Месячный лимит": "Monthly Limit",
+    "Месячная квота": "Monthly Quota",
+    "Дневной лимит": "Daily Limit",
+    "Общая квота": "Overall Quota",
+    "Сессионный лимит": "Session Limit",
+    "Кредиты AI": "AI Credits",
+    "Запросы": "Requests",
+  }
+  return exact[label] || label
+}
 
 export function LessgravityLogo({ size = 28 }: { size?: number }) {
   return (
@@ -146,15 +164,16 @@ export function formatResetCountdown(resetAt?: string | null): string | null {
   if (!resetAt) return null
   const target = Date.parse(resetAt)
   if (!Number.isFinite(target)) return null
+  const en = getLang() === "en"
   const diffMs = target - Date.now()
-  if (diffMs <= 60_000) return "Сброс скоро"
+  if (diffMs <= 60_000) return en ? "Resets soon" : "Сброс скоро"
   const totalMin = Math.floor(diffMs / 60_000)
   const days = Math.floor(totalMin / (60 * 24))
   const hours = Math.floor((totalMin % (60 * 24)) / 60)
   const mins = totalMin % 60
-  if (days > 0) return `Сброс через ${days}д ${hours}ч`
-  if (hours > 0) return `Сброс через ${hours}ч ${mins}м`
-  return `Сброс через ${mins}м`
+  if (days > 0) return en ? `Resets in ${days}d ${hours}h` : `Сброс через ${days}д ${hours}ч`
+  if (hours > 0) return en ? `Resets in ${hours}h ${mins}m` : `Сброс через ${hours}ч ${mins}м`
+  return en ? `Resets in ${mins}m` : `Сброс через ${mins}м`
 }
 
 export function QuotaRing({
@@ -209,7 +228,7 @@ export function QuotaRing({
 
   return (
     <div
-      title={title ?? `Общая квота аккаунта: ${clamped}%`}
+      title={title ?? tr(`Общая квота аккаунта: ${clamped}%`, `Overall account quota: ${clamped}%`)}
       style={{ width: size, height: size }}
       className="relative inline-flex items-center justify-center shrink-0 select-none"
     >
@@ -255,15 +274,16 @@ export function AccountQuotaGroupsView({
   fallbackFiveHour?: number
   fallbackWeekly?: number
 }) {
+  const { L } = useI18n()
   if (!groups || groups.length === 0) {
     return (
       <div className="space-y-2">
-        <QuotaBar label="Общая квота" pct={fallbackOverall ?? 100} />
+        <QuotaBar label={L("Общая квота", "Overall Quota")} pct={fallbackOverall ?? 100} />
         {typeof fallbackFiveHour === "number" && (
-          <QuotaBar label="Лимит 5ч" pct={fallbackFiveHour} />
+          <QuotaBar label={L("Лимит 5ч", "5h Limit")} pct={fallbackFiveHour} />
         )}
         {typeof fallbackWeekly === "number" && fallbackWeekly < 100 && (
-          <QuotaBar label="Недельный лимит" pct={fallbackWeekly} />
+          <QuotaBar label={L("Недельный лимит", "Weekly Limit")} pct={fallbackWeekly} />
         )}
       </div>
     )
@@ -278,7 +298,7 @@ export function AccountQuotaGroupsView({
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-zinc-100 truncate">
-              {group.displayName}
+              {localizeQuotaLabel(group.displayName)}
             </span>
             {group.models && group.models.length > 0 && (
               <span
@@ -295,7 +315,9 @@ export function AccountQuotaGroupsView({
               return (
                 <div key={win.id} className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-zinc-300 leading-tight">{win.label}</div>
+                    <div className="text-[11px] text-zinc-300 leading-tight">
+                      {localizeQuotaLabel(win.label)}
+                    </div>
                     {countdown && (
                       <div className="text-[10px] text-zinc-500 leading-tight mt-0.5">{countdown}</div>
                     )}
@@ -309,16 +331,24 @@ export function AccountQuotaGroupsView({
                           className={`text-[11px] font-mono font-medium leading-tight ${
                             (win.remaining ?? 0) <= 0 ? "text-rose-300" : "text-zinc-100"
                           }`}
-                          title={`Израсходовано ${Math.round(win.used ?? 0)} из ${Math.round(win.limit)}`}
+                          title={L(
+                            `Израсходовано ${Math.round(win.used ?? 0)} из ${Math.round(win.limit)}`,
+                            `Used ${Math.round(win.used ?? 0)} of ${Math.round(win.limit)}`
+                          )}
                         >
                           {(win.remaining ?? 0) <= 0 ? "0" : Math.round(win.remaining ?? 0)} / {Math.round(win.limit)}
-                          {win.unit ? ` ${win.unit === "AI credits" ? "кред." : win.unit}` : ""}
-                          <span className="text-zinc-500"> ост.</span>
+                          {win.unit
+                            ? ` ${win.unit === "AI credits" ? L("кред.", "cr.") : win.unit}`
+                            : ""}
+                          <span className="text-zinc-500">{L(" ост.", " left")}</span>
                         </div>
                         <div className="text-[9px] font-mono text-zinc-500 leading-tight">
                           {(win.remaining ?? 0) <= 0
-                            ? "кредиты исчерпаны"
-                            : `использовано ${Math.round(win.used ?? 0)} · ${Math.round(win.remainingPct)}%`}
+                            ? L("кредиты исчерпаны", "credits exhausted")
+                            : L(
+                                `использовано ${Math.round(win.used ?? 0)} · ${Math.round(win.remainingPct)}%`,
+                                `used ${Math.round(win.used ?? 0)} · ${Math.round(win.remainingPct)}%`
+                              )}
                         </div>
                       </div>
                     ) : (
@@ -417,6 +447,7 @@ export function AccountLocalServerView({
     stats?: { totalRequests?: number; totalTokens?: number }
   }
 }) {
+  const { L } = useI18n()
   const rawBaseUrl = account.credentialSummary?.baseUrl || ""
   const endpoint = formatLocalEndpointUrl(rawBaseUrl)
   const totalRequests = account.totalRequests ?? account.stats?.totalRequests ?? 0
@@ -427,10 +458,10 @@ export function AccountLocalServerView({
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-200 min-w-0">
           <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span className="truncate">Локальный сервер</span>
+          <span className="truncate">{L("Локальный сервер", "Local Server")}</span>
         </span>
         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-          Бесплатно · без лимитов
+          {L("Бесплатно · без лимитов", "Free · unlimited")}
         </span>
       </div>
 
@@ -440,20 +471,20 @@ export function AccountLocalServerView({
             {endpoint}
           </span>
           <span className="text-[10px] font-medium text-teal-300/90 bg-teal-500/12 border border-teal-500/25 px-1.5 py-0.5 rounded shrink-0">
-            Напрямую
+            {L("Напрямую", "Direct")}
           </span>
         </div>
       )}
 
       <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.05]">
         <div>
-          <div className="text-[10px] text-zinc-500">Запросов</div>
+          <div className="text-[10px] text-zinc-500">{L("Запросов", "Requests")}</div>
           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 tabular-nums">
             {totalRequests}
           </div>
         </div>
         <div className="text-right">
-          <div className="text-[10px] text-zinc-500">Токенов</div>
+          <div className="text-[10px] text-zinc-500">{L("Токенов", "Tokens")}</div>
           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5 tabular-nums">
             {formatTokens(totalTokens)}
           </div>
@@ -480,6 +511,7 @@ export function AccountApiBillingView({
 }: {
   billing?: AccountBillingState | null
 }) {
+  const { L } = useI18n()
   const { currency: displayCurrency } = useDisplayCurrency()
   const spentUsd = billing?.spentUsd ?? 0
   const spent24hUsd = billing?.spent24hUsd ?? 0
@@ -525,24 +557,39 @@ export function AccountApiBillingView({
       {/* Live API Balance */}
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-zinc-400">Баланс</span>
+          <span className="text-[11px] text-zinc-400">{L("Баланс", "Balance")}</span>
           {hasBalance && balanceVal !== null ? (
             <span
               className={`text-sm font-mono font-semibold ${balanceColor}`}
-              title={differsFromDisplay ? `Оригинал API: ${formatCurrencyBalance(balanceVal, nativeCurrency)}` : undefined}
+              title={
+                differsFromDisplay
+                  ? L(
+                      `Оригинал API: ${formatCurrencyBalance(balanceVal, nativeCurrency)}`,
+                      `Original API: ${formatCurrencyBalance(balanceVal, nativeCurrency)}`
+                    )
+                  : undefined
+              }
             >
               {formatAmountInDisplayCurrency(balanceVal, nativeCurrency)}
             </span>
           ) : billing?.balanceAvailable === false ? (
-            <span className="text-[11px] font-medium text-rose-300">Нет средств</span>
+            <span className="text-[11px] font-medium text-rose-300">
+              {L("Нет средств", "No balance")}
+            </span>
           ) : (
-            <span className="text-[11px] font-medium text-zinc-300">Оплата по токенам</span>
+            <span className="text-[11px] font-medium text-zinc-300">
+              {L("Оплата по токенам", "Pay-as-you-go")}
+            </span>
           )}
         </div>
         {showBreakdown && (
           <div className="flex items-center justify-between text-[10px] text-zinc-500 font-mono">
-            <span>Пополнено: {formatAmountInDisplayCurrency(billing!.toppedUpBalance!, nativeCurrency)}</span>
-            <span>Бонус: {formatAmountInDisplayCurrency(billing!.grantedBalance!, nativeCurrency)}</span>
+            <span>
+              {L("Пополнено:", "Topped up:")} {formatAmountInDisplayCurrency(billing!.toppedUpBalance!, nativeCurrency)}
+            </span>
+            <span>
+              {L("Бонус:", "Bonus:")} {formatAmountInDisplayCurrency(billing!.grantedBalance!, nativeCurrency)}
+            </span>
           </div>
         )}
       </div>
@@ -550,7 +597,7 @@ export function AccountApiBillingView({
       {/* Real Spend Metrics (converted to globally selected DisplayCurrency) */}
       <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.05]">
         <div>
-          <div className="text-[10px] text-zinc-500">За 24ч</div>
+          <div className="text-[10px] text-zinc-500">{L("За 24ч", "Last 24h")}</div>
           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5">
             {nativeCurrency !== "USD"
               ? formatAmountInDisplayCurrency(spentNative24h, nativeCurrency)
@@ -560,7 +607,9 @@ export function AccountApiBillingView({
         </div>
         <div className="text-right">
           <div className="text-[10px] text-zinc-500">
-            {observedNative !== null ? "Списано (API)" : "Всего потрачено"}
+            {observedNative !== null
+              ? L("Списано (API)", "Charged (API)")
+              : L("Всего потрачено", "Total spent")}
           </div>
           <div className="text-xs font-mono font-medium text-zinc-200 mt-0.5">
             {nativeCurrency !== "USD"
@@ -574,7 +623,7 @@ export function AccountApiBillingView({
       {budget && budget > 0 && budgetUsedPct !== null && (
         <div className="pt-2 border-t border-white/[0.05] space-y-1">
           <div className="flex items-center justify-between text-[10px]">
-            <span className="text-zinc-400">Бюджет / мес</span>
+            <span className="text-zinc-400">{L("Бюджет / мес", "Monthly budget")}</span>
             <span className="font-mono text-zinc-200">
               {formatUsd(spentUsd)} / {formatUsd(budget)}
             </span>

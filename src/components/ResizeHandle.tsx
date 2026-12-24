@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { useI18n } from "../i18n"
 
 export function useResizableWidth(storageKey: string, defaultWidth: number, min: number, max: number) {
   const [width, setWidth] = useState<number>(() => {
@@ -33,6 +34,7 @@ export function ResizeHandle({
   onDelta: (deltaPx: number) => void
   onReset?: () => void
 }) {
+  const { L } = useI18n()
   const [dragging, setDragging] = useState(false)
   const lastXRef = useRef(0)
   const onDeltaRef = useRef(onDelta)
@@ -70,7 +72,7 @@ export function ResizeHandle({
     <div
       role="separator"
       aria-orientation="vertical"
-      title="Потяните для изменения ширины (двойной клик — сброс)"
+      title={L("Потяните для изменения ширины (двойной клик — сброс)", "Drag to resize (double-click to reset)")}
       onMouseDown={(e) => {
         e.preventDefault()
         lastXRef.current = e.clientX

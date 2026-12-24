@@ -5,6 +5,7 @@ import {
   PROVIDER_COLORS,
   type DisplayCurrency,
 } from "../../api"
+import { useI18n } from "../../i18n"
 import { formatTokenCount } from "../accounts/QuotaStats"
 import { ProviderBadge } from "../Logo"
 
@@ -60,7 +61,7 @@ export interface ModelBreakdownItem {
 /** Smooth circular radial gauge for overall subscription quota pool. */
 export function QuotaRadialGauge({
   pct,
-  label = "Пул квот",
+  label,
   sublabel,
   size = 112,
 }: {
@@ -69,6 +70,8 @@ export function QuotaRadialGauge({
   sublabel?: string
   size?: number
 }) {
+  const { L } = useI18n()
+  const resolvedLabel = label ?? L("Пул квот", "Quota pool")
   const clamped = Math.max(0, Math.min(100, Math.round(pct)))
   const stroke = 9
   const radius = (size - stroke) / 2
@@ -115,7 +118,7 @@ export function QuotaRadialGauge({
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
         <span className="text-2xl font-bold text-white tabular-nums leading-none">{clamped}%</span>
-        <span className="text-[9.5px] uppercase tracking-wider text-zinc-400 mt-1">{label}</span>
+        <span className="text-[9.5px] uppercase tracking-wider text-zinc-400 mt-1">{resolvedLabel}</span>
         {sublabel && <span className="text-[9px] text-zinc-500 mt-0.5 truncate max-w-[82px]">{sublabel}</span>}
       </div>
     </div>
@@ -130,7 +133,7 @@ export function UsageTimelineChart({
   metric,
   currency,
   fxRates,
-  emptyHint = "Пока нет запросов за выбранный период",
+  emptyHint,
 }: {
   buckets: TimeSeriesBucket[]
   metric: ChartMetric
@@ -138,6 +141,8 @@ export function UsageTimelineChart({
   fxRates?: Record<string, number> | null
   emptyHint?: string
 }) {
+  const { L } = useI18n()
+  const resolvedEmptyHint = emptyHint ?? L("Пока нет запросов за выбранный период", "No requests for this period yet")
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
 
   const getValue = (b: TimeSeriesBucket) => {
@@ -202,9 +207,9 @@ export function UsageTimelineChart({
   const labelEvery = buckets.length > 16 ? 4 : buckets.length > 9 ? 2 : 1
 
   const formatMetric = (b: TimeSeriesBucket) => {
-    if (metric === "requests") return `${b.requests} запр.`
+    if (metric === "requests") return `${b.requests} ${L("запр.", "req")}`
     if (metric === "cost") return formatConvertedUsd(b.costUsd, currency, fxRates)
-    if (metric === "latency") return b.avgLatencyMs ? `${b.avgLatencyMs} мс` : "—"
+    if (metric === "latency") return b.avgLatencyMs ? `${b.avgLatencyMs} ${L("мс", "ms")}` : "—"
     return `${formatTokenCount(b.tokens)} tok`
   }
 
@@ -213,7 +218,7 @@ export function UsageTimelineChart({
       {!hasAny && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
           <span className="text-xs text-zinc-500 bg-[#0d0e18]/80 px-3 py-1 rounded-full border border-white/[0.06]">
-            {emptyHint}
+            {resolvedEmptyHint}
           </span>
         </div>
       )}
@@ -232,29 +237,29 @@ export function UsageTimelineChart({
             <span className="font-mono font-semibold text-violet-300">{formatMetric(activePoint.b)}</span>
           </div>
           <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-zinc-400 tabular-nums">
-            <span>Запросов:</span>
+            <span>{L("Запросов:", "Requests:")}</span>
             <span className="text-right text-zinc-200">{activePoint.b.requests}</span>
-            <span>Токенов:</span>
+            <span>{L("Токенов:", "Tokens:")}</span>
             <span className="text-right text-zinc-200">{formatTokenCount(activePoint.b.tokens)}</span>
             {activePoint.b.cachedTokens > 0 && (
               <>
-                <span>Из кэша:</span>
+                <span>{L("Из кэша:", "Cached:")}</span>
                 <span className="text-right text-cyan-300">{formatTokenCount(activePoint.b.cachedTokens)}</span>
               </>
             )}
-            <span>Расход:</span>
+            <span>{L("Расход:", "Spend:")}</span>
             <span className="text-right text-zinc-100">
               {formatConvertedUsd(activePoint.b.costUsd, currency, fxRates)}
             </span>
             {activePoint.b.avgLatencyMs > 0 && (
               <>
-                <span>Задержка:</span>
-                <span className="text-right text-zinc-200">{activePoint.b.avgLatencyMs} мс</span>
+                <span>{L("Задержка:", "Latency:")}</span>
+                <span className="text-right text-zinc-200">{activePoint.b.avgLatencyMs} {L("мс", "ms")}</span>
               </>
             )}
             {activePoint.b.errors > 0 && (
               <>
-                <span>Ошибок:</span>
+                <span>{L("Ошибок:", "Errors:")}</span>
                 <span className="text-right text-rose-300">{activePoint.b.errors}</span>
               </>
             )}
@@ -393,6 +398,7 @@ export function ProviderDonutChart({
   currency: DisplayCurrency
   fxRates?: Record<string, number> | null
 }) {
+  const { L } = useI18n()
   const [activeProvider, setActiveProvider] = useState<string | null>(null)
 
   const items = useMemo(() => {
@@ -476,17 +482,17 @@ export function ProviderDonutChart({
             {focused
               ? PROVIDER_COLORS[focused.provider]?.label || focused.provider
               : metric === "cost"
-                ? "за 7 дней"
+                ? L("за 7 дней", "last 7d")
                 : metric === "requests"
-                  ? "запросов 7д"
-                  : "токенов 7д"}
+                  ? L("запросов 7д", "7d reqs")
+                  : L("токенов 7д", "7d tokens")}
           </div>
         </div>
       </div>
 
       <div className="flex-1 w-full min-w-0 space-y-1.5 max-h-[164px] overflow-y-auto pr-1">
         {items.list.length === 0 ? (
-          <div className="text-xs text-zinc-500">Нет активных провайдеров</div>
+          <div className="text-xs text-zinc-500">{L("Нет активных провайдеров", "No active providers")}</div>
         ) : (
           items.list.map((p) => {
             const label = PROVIDER_COLORS[p.provider]?.label || p.provider
@@ -535,10 +541,11 @@ export function RankedModelBars({
   currency: DisplayCurrency
   fxRates?: Record<string, number> | null
 }) {
+  const { L } = useI18n()
   if (models.length === 0) {
     return (
       <div className="py-8 text-center text-xs text-zinc-500">
-        Нет вызовов моделей за последние 14 дней
+        {L("Нет вызовов моделей за последние 14 дней", "No model calls in the last 14 days")}
       </div>
     )
   }
@@ -576,10 +583,10 @@ export function RankedModelBars({
             </div>
             <div className="flex items-center justify-between text-[10px] text-zinc-500 tabular-nums">
               <span>
-                {m.requests} запр. (24ч: {m.requests24h})
-                {cachePct > 0 ? ` · кэш ${cachePct}%` : ""}
+                {m.requests} {L("запр.", "req")} ({L("24ч", "24h")}: {m.requests24h})
+                {cachePct > 0 ? ` · ${L("кэш", "cache")} ${cachePct}%` : ""}
               </span>
-              <span>{m.avgLatencyMs > 0 ? `ср. ${m.avgLatencyMs} мс` : ""}</span>
+              <span>{m.avgLatencyMs > 0 ? `${L("ср.", "avg")} ${m.avgLatencyMs} ${L("мс", "ms")}` : ""}</span>
             </div>
           </div>
         )

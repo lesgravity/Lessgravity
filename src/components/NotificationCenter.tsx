@@ -14,6 +14,7 @@ import {
   setNotificationPanelOpen,
   type NotificationHistoryItem,
 } from "../toast"
+import { useI18n } from "../i18n"
 
 function formatTime(ts: number): string {
   try {
@@ -54,6 +55,7 @@ export function NotificationCenter({
   anchorLeftPx,
   onClose,
 }: NotificationCenterProps) {
+  const { L } = useI18n()
   useEffect(() => {
     setNotificationPanelOpen(open)
     return () => {
@@ -91,7 +93,7 @@ export function NotificationCenter({
             </div>
             <div className="min-w-0">
               <div className="text-xs font-semibold text-white flex items-center gap-1.5">
-                <span>Уведомления</span>
+                <span>{L("Уведомления", "Notifications")}</span>
                 {items.length > 0 && (
                   <span className="px-1.5 py-0.5 rounded-md bg-white/[0.07] font-mono text-[10px] text-zinc-300">
                     {items.length}
@@ -107,16 +109,16 @@ export function NotificationCenter({
               disabled={items.length === 0}
               onClick={() => clearNotificationHistory()}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-rose-500/15 disabled:opacity-35 border border-white/[0.08] hover:border-rose-500/30 text-[11px] text-zinc-300 hover:text-rose-200 transition cursor-pointer"
-              title="Очистить список уведомлений"
+              title={L("Очистить список уведомлений", "Clear notifications")}
             >
               <Trash2 className="w-3 h-3" />
-              Очистить
+              {L("Очистить", "Clear")}
             </button>
             <button
               type="button"
               onClick={onClose}
               className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
-              title="Закрыть"
+              title={L("Закрыть", "Close")}
             >
               <X className="w-4 h-4" />
             </button>
@@ -130,7 +132,9 @@ export function NotificationCenter({
               <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.07] flex items-center justify-center">
                 <Bell className="w-5 h-5 text-zinc-600" />
               </div>
-              <div className="text-xs font-medium text-zinc-400">Нет уведомлений</div>
+              <div className="text-xs font-medium text-zinc-400">
+                {L("Нет уведомлений", "No notifications")}
+              </div>
             </div>
           ) : (
             items.map((item) => (
@@ -160,7 +164,7 @@ export function NotificationCenter({
                   type="button"
                   onClick={() => removeNotificationHistoryItem(item.id)}
                   className="p-1 rounded-md text-zinc-600 opacity-0 group-hover:opacity-100 hover:text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
-                  title="Удалить из списка"
+                  title={L("Удалить из списка", "Remove from list")}
                 >
                   <X className="w-3 h-3" />
                 </button>

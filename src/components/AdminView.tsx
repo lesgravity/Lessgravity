@@ -30,6 +30,7 @@ import {
   Users,
 } from "lucide-react"
 import type { EngineApiClient } from "../api"
+import { useI18n } from "../i18n"
 import { toast } from "../toast"
 import type {
   AuthMeResponse,
@@ -127,6 +128,7 @@ function UnlimitedNumberRow({
   defaultNonZero: number
   onChange: (next: number) => void
 }) {
+  const { L } = useI18n()
   const isUnlimited = value === 0
   return (
     <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-4 py-2.5 border-b border-white/[0.05] last:border-b-0">
@@ -136,7 +138,7 @@ function UnlimitedNumberRow({
           {isUnlimited && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-medium text-emerald-300">
               <InfinityIcon className="w-3 h-3" />
-              Без лимита
+              {L("Без лимита", "Unlimited")}
             </span>
           )}
         </div>
@@ -146,7 +148,11 @@ function UnlimitedNumberRow({
         <button
           type="button"
           onClick={() => onChange(isUnlimited ? defaultNonZero : 0)}
-          title={isUnlimited ? `Поставить числовой лимит (${defaultNonZero})` : "Поставить 0 (бесконечный лимит)"}
+          title={
+            isUnlimited
+              ? L(`Поставить числовой лимит (${defaultNonZero})`, `Set numeric limit (${defaultNonZero})`)
+              : L("Поставить 0 (бесконечный лимит)", "Set 0 (unlimited)")
+          }
           className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium cursor-pointer transition ${
             isUnlimited
               ? "bg-violet-600/30 border-white/25 text-white"
@@ -230,6 +236,7 @@ export function AdminView({
   onRefreshUpdateStatus?: (force?: boolean) => Promise<void>
   onNavigate?: (tab: "accounts" | "proxies" | "workspace" | "gateway") => void
 }) {
+  const { L, locale } = useI18n()
   const [subTab, setSubTab] = useState<AdminSubTab>("gateway")
   const [loading, setLoading] = useState(true)
   const [settings, setSettings] = useState<ServerSettings | null>(null)
@@ -320,9 +327,9 @@ export function AdminView({
         dohServers,
       })
       setSettings(res.settings)
-      toast.success("Настройки сервера применены")
+      toast.success(L("Настройки сервера применены", "Server settings saved"))
     } catch (err) {
-      toast.error(err, "Не удалось сохранить настройки сервера")
+      toast.error(err, L("Не удалось сохранить настройки сервера", "Failed to save server settings"))
     } finally {
       setSaving(false)
     }
@@ -331,9 +338,9 @@ export function AdminView({
   async function handleClearCooldowns() {
     try {
       await client.post("/api/admin/clear-cooldowns")
-      toast.success("Все cooldown-блокировки и кэш DoH сброшены")
+      toast.success(L("Все cooldown-блокировки и кэш DoH сброшены", "All cooldowns and DoH cache cleared"))
     } catch (err) {
-      toast.error(err, "Ошибка сброса cooldown")
+      toast.error(err, L("Ошибка сброса cooldown", "Failed to clear cooldowns"))
     }
   }
 
@@ -349,13 +356,13 @@ export function AdminView({
       await onRefreshUpdateStatus?.(false)
       toast.success(
         nextPolicy === "always"
-          ? "Автообновление сервера: Всегда"
+          ? L("Автообновление сервера: Всегда", "Server auto-update: Always")
           : nextPolicy === "incompatible_only"
-            ? "Автообновление сервера: При несовместимости"
-            : "Автообновление сервера отключено"
+            ? L("Автообновление сервера: При несовместимости", "Server auto-update: On incompatibility")
+            : L("Автообновление сервера отключено", "Server auto-update disabled")
       )
     } catch (err) {
-      toast.error(err, "Не удалось обновить политику автообновления сервера")
+      toast.error(err, L("Не удалось обновить политику автообновления сервера", "Failed to update server auto-update policy"))
     }
   }
 
@@ -400,7 +407,7 @@ export function AdminView({
 
   async function handleUpdateServerVersion(ver?: string) {
     if (serverBusy) {
-      toast.info("Обновление сервера уже выполняется", { id: "lg:docker-update" })
+      toast.info(L("Обновление сервера уже выполняется", "Server update is already in progress"), { id: "lg:docker-update" })
       return
     }
     const raw = (ver || selectedServerVer || updateStatus?.recommendedServerVersion || "latest").trim()
@@ -413,24 +420,29 @@ export function AdminView({
       }
       if (isLocalDeploy && window.lessgravityDesktop?.dockerUpdateVersion) {
         const tid = toast.loading(
-          `Обновление сервера до ${target === "latest" ? "последней версии" : `v${target}`}...`,
+          target === "latest"
+            ? L("Обновление сервера до последней версии...", "Updating server to latest version...")
+            : L(`Обновление сервера до v${target}...`, `Updating server to v${target}...`),
           { id: "lg:docker-update" }
         )
         const res = await window.lessgravityDesktop.dockerUpdateVersion(target)
         if (res.ok) {
-          toast.success(`Сервер обновлён (${res.image})`, { id: tid })
+          toast.success(L(`Сервер обновлён (${res.image})`, `Server updated (${res.image})`), { id: tid })
           await onRefreshUpdateStatus?.(true)
         } else {
-          toast.error(res.error || "Ошибка обновления сервера", { id: tid })
+          toast.error(res.error || L("Ошибка обновления сервера", "Server update failed"), { id: tid })
         }
       } else {
-        const tid = toast.loading("Подготовка команд обновления...", { id: "lg:docker-update" })
+        const tid = toast.loading(L("Подготовка команд обновления...", "Preparing update commands..."), { id: "lg:docker-update" })
         const plan = await client.post<{ dockerCommands: string[]; image: string }>(
           "/api/updates/plan-server",
           { targetVersion: target }
         )
         setServerUpdateCommands(plan.dockerCommands || [])
-        toast.success(`Команда обновления до ${plan.image} готова ниже`, { id: tid })
+        toast.success(
+          L(`Команда обновления до ${plan.image} готова ниже`, `Update command for ${plan.image} is ready below`),
+          { id: tid }
+        )
       }
     } catch (err) {
       toast.error(err, { id: "lg:docker-update" })
@@ -463,10 +475,10 @@ export function AdminView({
       })
       if (res.initialApiKey?.key) setFreshKey(res.initialApiKey.key)
       setNewUsername("")
-      toast.success(`Пользователь @${username} создан и ключ выдан`)
+      toast.success(L(`Пользователь @${username} создан и ключ выдан`, `User @${username} created and API key issued`))
       await loadAll()
     } catch (err) {
-      toast.error(err, "Не удалось создать пользователя")
+      toast.error(err, L("Не удалось создать пользователя", "Failed to create user"))
     }
   }
 
@@ -488,7 +500,7 @@ export function AdminView({
       await client.patch(`/api/users/${u.id}`, { quotas: nextQuotas })
       setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, quotas: nextQuotas } : x)))
     } catch (err) {
-      toast.error(err, "Не удалось обновить права доступа")
+      toast.error(err, L("Не удалось обновить права доступа", "Failed to update permissions"))
     } finally {
       setUpdatingPermUserId(null)
     }
@@ -510,9 +522,9 @@ export function AdminView({
             : x
         )
       )
-      toast.success(`PC Bridge отключён у @${u.username}`)
+      toast.success(L(`PC Bridge отключён у @${u.username}`, `Disconnected PC Bridge for @${u.username}`))
     } catch (err) {
-      toast.error(err, "Не удалось отключить ПК")
+      toast.error(err, L("Не удалось отключить ПК", "Failed to disconnect PC"))
     } finally {
       setUnbindingUserId(null)
     }
@@ -521,27 +533,30 @@ export function AdminView({
   async function handleIssueKey(userId: string) {
     try {
       const res = await client.post<{ key: string }>(`/api/users/${userId}/api-keys`, {
-        name: `Key ${new Date().toLocaleDateString()}`,
+        name: `Key ${new Date().toLocaleDateString(locale)}`,
       })
       setFreshKey(res.key)
-      toast.success("Новый API-ключ выдан")
+      toast.success(L("Новый API-ключ выдан", "New API key issued"))
       await loadAll()
     } catch (err) {
-      toast.error(err, "Не удалось выдать ключ")
+      toast.error(err, L("Не удалось выдать ключ", "Failed to issue API key"))
     }
   }
 
   async function handleDockerAction(action: "start" | "stop" | "restart") {
     if (!window.lessgravityDesktop) return
-    const tid = toast.loading(`Docker: выполняется ${action}...`)
+    const tid = toast.loading(L(`Docker: выполняется ${action}...`, `Docker: running ${action}...`))
     try {
       const res = await window.lessgravityDesktop.dockerControl(action)
       const st = await window.lessgravityDesktop.dockerStatus()
       setDockerStatus(st)
       if (res.ok) {
-        toast.success(`Docker контейнер: ${action} выполнено`, { id: tid })
+        toast.success(L(`Docker контейнер: ${action} выполнено`, `Docker container: ${action} completed`), { id: tid })
       } else {
-        toast.error(res.output || `Команда ${action} завершилась с ошибкой`, { id: tid })
+        toast.error(
+          res.output || L(`Команда ${action} завершилась с ошибкой`, `Command ${action} failed`),
+          { id: tid }
+        )
       }
     } catch (err) {
       toast.error(err, { id: tid })
@@ -553,7 +568,9 @@ export function AdminView({
     const targetExpose = typeof nextExpose === "boolean" ? nextExpose : !dockerStatus.lanExposed
     setTogglingDockerLan(true)
     const tid = toast.loading(
-      targetExpose ? "Открытие порта API в локальную сеть..." : "Закрытие внешнего порта (127.0.0.1)..."
+      targetExpose
+        ? L("Открытие порта API в локальную сеть...", "Exposing API port to LAN...")
+        : L("Закрытие внешнего порта (127.0.0.1)...", "Restricting API port to localhost (127.0.0.1)...")
     )
     try {
       const res = await window.lessgravityDesktop.dockerSetNetworkExposure({ exposeLan: targetExpose })
@@ -561,12 +578,15 @@ export function AdminView({
       if (res.ok) {
         toast.success(
           targetExpose
-            ? `Порт открыт в LAN (${res.status.lanUrls?.[0] || `0.0.0.0:${res.status.port || 8787}`})`
-            : "Порт закрыт для сети (только 127.0.0.1)",
+            ? L(
+                `Порт открыт в LAN (${res.status.lanUrls?.[0] || `0.0.0.0:${res.status.port || 8787}`})`,
+                `Port exposed on LAN (${res.status.lanUrls?.[0] || `0.0.0.0:${res.status.port || 8787}`})`
+              )
+            : L("Порт закрыт для сети (только 127.0.0.1)", "Port restricted to localhost (127.0.0.1 only)"),
           { id: tid }
         )
       } else {
-        toast.error(res.error || "Не удалось изменить проброс порта", { id: tid })
+        toast.error(res.error || L("Не удалось изменить проброс порта", "Failed to change port binding"), { id: tid })
       }
     } catch (err) {
       toast.error(err, { id: tid })
@@ -580,7 +600,7 @@ export function AdminView({
     try {
       setDockerLogs(await window.lessgravityDesktop.dockerLogs(120))
     } catch (err) {
-      toast.error(err, "Не удалось загрузить логи контейнера")
+      toast.error(err, L("Не удалось загрузить логи контейнера", "Failed to load container logs"))
     }
   }
 
@@ -588,8 +608,8 @@ export function AdminView({
     return (
       <BootSplash
         variant="panel"
-        title="Админка сервера"
-        subtitle="Загрузка конфигурации и пользователей..."
+        title={L("Админка сервера", "Server Admin")}
+        subtitle={L("Загрузка конфигурации и пользователей...", "Loading configuration and users...")}
         className="h-full"
       />
     )
@@ -607,7 +627,9 @@ export function AdminView({
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-base sm:text-xl font-bold text-white tracking-tight">Админка сервера</h1>
+              <h1 className="text-base sm:text-xl font-bold text-white tracking-tight">
+                {L("Админка сервера", "Server Admin")}
+              </h1>
               <span className="text-[10.5px] font-mono px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.1] text-zinc-300">
                 v{serverVersionDisplay}
               </span>
@@ -618,7 +640,10 @@ export function AdminView({
               )}
             </div>
             <div className="text-[11px] text-zinc-500 truncate mt-0.5">
-              Глобальная конфигурация движка, лимиты, пользователи, ПК и обновления сервера
+              {L(
+                "Глобальная конфигурация движка, лимиты, пользователи, ПК и обновления сервера",
+                "Global engine configuration, limits, users, connected PCs, and server updates"
+              )}
             </div>
           </div>
         </div>
@@ -632,7 +657,7 @@ export function AdminView({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer transition"
             >
               {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-              <span>Сохранить</span>
+              <span>{L("Сохранить", "Save")}</span>
             </button>
           )}
           <button
@@ -642,7 +667,7 @@ export function AdminView({
               onRefreshUpdateStatus?.(true).catch(() => {})
             }}
             className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-zinc-300 cursor-pointer transition"
-            title="Обновить данные"
+            title={L("Обновить данные", "Refresh data")}
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
@@ -653,11 +678,11 @@ export function AdminView({
       <div className="flex rounded-2xl border border-white/[0.08] bg-[#0c0d14] p-1 gap-1 max-w-full overflow-x-auto no-scrollbar">
         {(
           [
-            ["gateway", "Шлюз и сеть", Globe],
-            ["agents", "Агенты и песочница", Bot],
-            ["users", "Пользователи и ПК", Users],
-            ["server", "Сервер и Docker", Server],
-            ["audit", "Аудит", Shield],
+            ["gateway", L("Шлюз и сеть", "Gateway & Network"), Globe],
+            ["agents", L("Агенты и песочница", "Agents & Sandbox"), Bot],
+            ["users", L("Пользователи и ПК", "Users & PCs"), Users],
+            ["server", L("Сервер и Docker", "Server & Docker"), Server],
+            ["audit", L("Аудит", "Audit"), Shield],
           ] as const
         ).map(([id, label, Icon]) => {
           const active = subTab === id
@@ -690,14 +715,17 @@ export function AdminView({
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-semibold text-amber-200">
-              Новый пользовательский API-ключ (сохраните сейчас — повторно он не показывается):
+              {L(
+                "Новый пользовательский API-ключ (сохраните сейчас — повторно он не показывается):",
+                "New user API key (save it now — it will not be shown again):"
+              )}
             </div>
             <button
               type="button"
               onClick={() => setFreshKey(null)}
               className="text-[11px] text-amber-300/70 hover:text-amber-100 cursor-pointer"
             >
-              Скрыть
+              {L("Скрыть", "Hide")}
             </button>
           </div>
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
@@ -714,7 +742,7 @@ export function AdminView({
               className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
               {copiedKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              Копировать
+              {L("Копировать", "Copy")}
             </button>
           </div>
         </div>
@@ -731,7 +759,7 @@ export function AdminView({
               <Database className="w-5 h-5 text-cyan-400 shrink-0" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-white flex items-center gap-2 flex-wrap">
-                  <span>База данных: PostgreSQL</span>
+                  <span>{L("База данных: PostgreSQL", "Database: PostgreSQL")}</span>
                   <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-mono text-[10px]">
                     {dbInfo?.backend === "postgres" || dbInfo?.mode === "external"
                       ? "PostgreSQL Server"
@@ -753,7 +781,7 @@ export function AdminView({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Сбросить cooldown и DNS-кэш</span>
+              <span>{L("Сбросить cooldown и DNS-кэш", "Clear cooldowns & DNS cache")}</span>
             </button>
           </div>
 
@@ -761,13 +789,13 @@ export function AdminView({
             {/* Routing & Self-Healing */}
             <AdminCard
               icon={<Server className="w-4 h-4 text-zinc-300 shrink-0" />}
-              title="Шлюз, ротация и самоисцеление"
-              subtitle="Глобальные параметры маршрутизации запросов к моделям"
+              title={L("Шлюз, ротация и самоисцеление", "Gateway, Rotation & Self-Healing")}
+              subtitle={L("Глобальные параметры маршрутизации запросов к моделям", "Global routing settings for model requests")}
             >
               <div className="space-y-3 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">Имя сервера</label>
+                    <label className="block text-[11px] text-zinc-400 mb-1">{L("Имя сервера", "Server name")}</label>
                     <input
                       value={settings.serverName}
                       onChange={(e) => patchField("serverName", e.target.value)}
@@ -775,7 +803,9 @@ export function AdminView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">Стратегия ротации по умолчанию</label>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      {L("Стратегия ротации по умолчанию", "Default rotation strategy")}
+                    </label>
                     <select
                       value={settings.rotationStrategy}
                       onChange={(e) =>
@@ -786,32 +816,32 @@ export function AdminView({
                       }
                       className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-zinc-100"
                     >
-                      <option value="highest_quota">Максимальный остаток квоты</option>
-                      <option value="tiered_priority">Приоритет тарифов (Ultra/Max/Pro)</option>
+                      <option value="highest_quota">{L("Максимальный остаток квоты", "Highest remaining quota")}</option>
+                      <option value="tiered_priority">{L("Приоритет тарифов (Ultra/Max/Pro)", "Tier priority (Ultra/Max/Pro)")}</option>
                       <option value="round_robin">Round Robin</option>
-                      <option value="lowest_latency">Минимальная задержка</option>
+                      <option value="lowest_latency">{L("Минимальная задержка", "Lowest latency")}</option>
                     </select>
                   </div>
                 </div>
 
                 <div>
                   <AdminToggleRow
-                    label="Авто-ротация аккаунтов при 429 (Rate Limit)"
+                    label={L("Авто-ротация аккаунтов при 429 (Rate Limit)", "Auto-rotate accounts on 429 (Rate Limit)")}
                     checked={settings.autoRotateOn429}
                     onChange={(v) => patchField("autoRotateOn429", v)}
                   />
                   <AdminToggleRow
-                    label="Автообновление OAuth токенов при 401"
+                    label={L("Автообновление OAuth токенов при 401", "Auto-refresh OAuth tokens on 401")}
                     checked={settings.autoRefreshOn401}
                     onChange={(v) => patchField("autoRefreshOn401", v)}
                   />
                   <AdminToggleRow
-                    label="Пропускать аккаунт при 403 Forbidden"
+                    label={L("Пропускать аккаунт при 403 Forbidden", "Skip account on 403 Forbidden")}
                     checked={settings.autoSkipOn403}
                     onChange={(v) => patchField("autoSkipOn403", v)}
                   />
                   <AdminToggleRow
-                    label="Даунгрейд фоновых задач на лёгкую модель"
+                    label={L("Даунгрейд фоновых задач на лёгкую модель", "Downgrade background tasks to a lightweight model")}
                     checked={settings.backgroundDowngradeEnabled}
                     onChange={(v) => patchField("backgroundDowngradeEnabled", v)}
                   />
@@ -819,7 +849,7 @@ export function AdminView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                   <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">429 Cooldown (с)</label>
+                    <label className="block text-[11px] text-zinc-400 mb-1">{L("429 Cooldown (с)", "429 Cooldown (s)")}</label>
                     <input
                       type="number"
                       min={0}
@@ -829,7 +859,7 @@ export function AdminView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">403 Cooldown (с)</label>
+                    <label className="block text-[11px] text-zinc-400 mb-1">{L("403 Cooldown (с)", "403 Cooldown (s)")}</label>
                     <input
                       type="number"
                       min={0}
@@ -839,11 +869,11 @@ export function AdminView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">Модель даунгрейда</label>
+                    <label className="block text-[11px] text-zinc-400 mb-1">{L("Модель даунгрейда", "Downgrade model")}</label>
                     <input
                       value={settings.backgroundDowngradeModel}
                       onChange={(e) => patchField("backgroundDowngradeModel", e.target.value)}
-                      placeholder="пусто = выкл"
+                      placeholder={L("пусто = выкл", "empty = off")}
                       className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 font-mono text-zinc-100 placeholder:text-zinc-600"
                     />
                   </div>
@@ -854,19 +884,25 @@ export function AdminView({
             {/* Network, Proxy, DoH & LAN */}
             <AdminCard
               icon={<Globe className="w-4 h-4 text-cyan-400 shrink-0" />}
-              title="Сеть, прокси, обход и логи"
-              subtitle="VPN-роутеры, Smart-DNS, DoH, фоновые проверки и LAN-доступ"
+              title={L("Сеть, прокси, обход и логи", "Network, Proxies, Bypass & Logs")}
+              subtitle={L("VPN-роутеры, Smart-DNS, DoH, фоновые проверки и LAN-доступ", "VPN routers, Smart-DNS, DoH, background checks & LAN access")}
             >
               <div className="space-y-3 text-xs">
                 <div>
                   {isElectron && isLocalDeploy && dockerStatus && (
                     <div className="pb-2.5 mb-1 border-b border-white/[0.05] space-y-2">
                       <AdminToggleRow
-                        label="Проброс порта API в локальную сеть (0.0.0.0)"
+                        label={L("Проброс порта API в локальную сеть (0.0.0.0)", "Expose API port on LAN (0.0.0.0)")}
                         desc={
                           dockerStatus.lanExposed
-                            ? `Порт ${dockerStatus.port || 8787} открыт для телефонов и устройств в LAN`
-                            : `Порт ${dockerStatus.port || 8787} слушает только 127.0.0.1`
+                            ? L(
+                                `Порт ${dockerStatus.port || 8787} открыт для телефонов и устройств в LAN`,
+                                `Port ${dockerStatus.port || 8787} is reachable from phones & LAN devices`
+                              )
+                            : L(
+                                `Порт ${dockerStatus.port || 8787} слушает только 127.0.0.1`,
+                                `Port ${dockerStatus.port || 8787} listens on 127.0.0.1 only`
+                              )
                         }
                         checked={Boolean(dockerStatus.lanExposed)}
                         disabled={togglingDockerLan || !dockerStatus.daemonRunning}
@@ -880,7 +916,7 @@ export function AdminView({
                               type="button"
                               onClick={() => {
                                 navigator.clipboard.writeText(u).catch(() => {})
-                                toast.success(`Скопировано: ${u}`)
+                                toast.success(`${L("Скопировано", "Copied")}: ${u}`)
                               }}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#090a10] border border-white/[0.08] hover:border-white/[0.18] text-[11px] font-mono text-zinc-200 cursor-pointer"
                             >
@@ -894,18 +930,21 @@ export function AdminView({
                   )}
 
                   <AdminToggleRow
-                    label="Автопрокси (Canary)"
+                    label={L("Автопрокси (Canary)", "Auto-proxy (Canary)")}
                     checked={settings.autoProxyEnabled}
                     onChange={(v) => patchField("autoProxyEnabled", v)}
                   />
                   <AdminToggleRow
-                    label="Избегать авто-роутеров VPN без указанной страны"
-                    desc="Пропускает ноды с автовыбором/балансировкой (Auto/Best/Balance) ради стабильного IP"
+                    label={L("Избегать авто-роутеров VPN без указанной страны", "Avoid countryless VPN auto-routers")}
+                    desc={L(
+                      "Пропускает ноды с автовыбором/балансировкой (Auto/Best/Balance) ради стабильного IP",
+                      "Skips Auto/Best/Balance router nodes to preserve a consistent exit IP"
+                    )}
                     checked={settings.avoidAutoRouterProxies !== false}
                     onChange={(v) => patchField("avoidAutoRouterProxies", v)}
                   />
                   <AdminToggleRow
-                    label="Smart-DNS обход для гео-заблокированных хостов"
+                    label={L("Smart-DNS обход для гео-заблокированных хостов", "Smart-DNS bypass for geo-blocked hosts")}
                     checked={settings.smartDnsBypassEnabled !== false}
                     onChange={(v) => patchField("smartDnsBypassEnabled", v)}
                   />
@@ -915,19 +954,21 @@ export function AdminView({
                     onChange={(v) => patchField("dohEnabled", v)}
                   />
                   <AdminToggleRow
-                    label="Принудительно IPv4"
+                    label={L("Принудительно IPv4", "Force IPv4")}
                     checked={settings.forceIpv4}
                     onChange={(v) => patchField("forceIpv4", v)}
                   />
                   <AdminToggleRow
-                    label="Автообновление квот аккаунтов в фоне"
+                    label={L("Автообновление квот аккаунтов в фоне", "Background account quota auto-refresh")}
                     checked={settings.autoQuotaRefreshEnabled !== false}
                     onChange={(v) => patchField("autoQuotaRefreshEnabled", v)}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">DoH серверы (по одному в строке)</label>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    {L("DoH серверы (по одному в строке)", "DoH servers (one per line)")}
+                  </label>
                   <textarea
                     rows={2}
                     value={dohText}
@@ -938,7 +979,7 @@ export function AdminView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">Canary интервал (с)</label>
+                    <label className="block text-[11px] text-zinc-400 mb-1">{L("Canary интервал (с)", "Canary interval (s)")}</label>
                     <input
                       type="number"
                       min={30}
@@ -948,7 +989,7 @@ export function AdminView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">Интервал квот (с)</label>
+                    <label className="block text-[11px] text-zinc-400 mb-1">{L("Интервал квот (с)", "Quota poll interval (s)")}</label>
                     <input
                       type="number"
                       min={60}
@@ -958,7 +999,7 @@ export function AdminView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">Хранение логов (дн.)</label>
+                    <label className="block text-[11px] text-zinc-400 mb-1">{L("Хранение логов (дн.)", "Log retention (days)")}</label>
                     <input
                       type="number"
                       min={1}
@@ -983,40 +1024,43 @@ export function AdminView({
           {/* Subagents & Unlimited Concurrency Limits */}
           <AdminCard
             icon={<Bot className="w-4 h-4 text-violet-300 shrink-0" />}
-            title="Агенты, сабагенты и лимиты"
-            subtitle="Любые числа без верхнего потолка · 0 = бесконечный лимит"
+            title={L("Агенты, сабагенты и лимиты", "Agents, Subagents & Limits")}
+            subtitle={L("Любые числа без верхнего потолка · 0 = бесконечный лимит", "Unbounded numbers · 0 = unlimited")}
           >
             <div>
               <AdminToggleRow
-                label="Разрешить запуск сабагентов"
-                desc="Позволяет агенту делегировать подзадачи параллельным субагентам"
+                label={L("Разрешить запуск сабагентов", "Allow subagents")}
+                desc={L(
+                  "Позволяет агенту делегировать подзадачи параллельным субагентам",
+                  "Allows the agent to delegate subtasks to parallel subagents"
+                )}
                 checked={settings.subagentsEnabled !== false}
                 onChange={(v) => patchField("subagentsEnabled", v)}
               />
               <UnlimitedNumberRow
-                label="Макс. параллельных сабагентов за ход"
-                desc="Любое число или 0 для снятия ограничения"
+                label={L("Макс. параллельных сабагентов за ход", "Max parallel subagents per turn")}
+                desc={L("Любое число или 0 для снятия ограничения", "Any number or 0 to remove limit")}
                 value={settings.maxSubagentsPerTurn ?? 5}
                 defaultNonZero={5}
                 onChange={(v) => patchField("maxSubagentsPerTurn", v)}
               />
               <UnlimitedNumberRow
-                label="Макс. шагов на сабагента"
-                desc="Количество итераций LLM/инструментов (0 = без лимита)"
+                label={L("Макс. шагов на сабагента", "Max steps per subagent")}
+                desc={L("Количество итераций LLM/инструментов (0 = без лимита)", "Number of LLM/tool iterations (0 = unlimited)")}
                 value={settings.maxSubagentSteps ?? 0}
                 defaultNonZero={25}
                 onChange={(v) => patchField("maxSubagentSteps", v)}
               />
               <UnlimitedNumberRow
-                label="Макс. активных терминалов в сессии"
-                desc="Одновременно открытые терминалы песочницы/ПК (0 = без лимита)"
+                label={L("Макс. активных терминалов в сессии", "Max active terminals per session")}
+                desc={L("Одновременно открытые терминалы песочницы/ПК (0 = без лимита)", "Simultaneously open sandbox/PC terminals (0 = unlimited)")}
                 value={settings.maxTerminalsPerSession ?? 8}
                 defaultNonZero={8}
                 onChange={(v) => patchField("maxTerminalsPerSession", v)}
               />
               <UnlimitedNumberRow
-                label="Макс. одновременных запусков на пользователя"
-                desc="Параллельные активные чаты одного аккаунта (0 = без лимита)"
+                label={L("Макс. одновременных запусков на пользователя", "Max concurrent runs per user")}
+                desc={L("Параллельные активные чаты одного аккаунта (0 = без лимита)", "Parallel active runs per user account (0 = unlimited)")}
                 value={settings.maxConcurrentRunsPerUser ?? 5}
                 defaultNonZero={5}
                 onChange={(v) => patchField("maxConcurrentRunsPerUser", v)}
@@ -1025,12 +1069,14 @@ export function AdminView({
 
             <div className="pt-2 border-t border-white/[0.06] space-y-2">
               <AdminToggleRow
-                label="Автосжатие контекста по умолчанию"
+                label={L("Автосжатие контекста по умолчанию", "Default context auto-compaction")}
                 checked={settings.autoCompactEnabled !== false}
                 onChange={(v) => patchField("autoCompactEnabled", v)}
               />
               <div className="flex items-center justify-between gap-4 py-1.5">
-                <span className="text-xs font-medium text-zinc-100">Порог автосжатия по умолчанию (50–95%)</span>
+                <span className="text-xs font-medium text-zinc-100">
+                  {L("Порог автосжатия по умолчанию (50–95%)", "Default auto-compaction threshold (50–95%)")}
+                </span>
                 <input
                   type="number"
                   min={50}
@@ -1047,13 +1093,16 @@ export function AdminView({
               </div>
               <div className="space-y-1.5 pt-1">
                 <label className="block text-xs font-medium text-zinc-200">
-                  Глобальный системный префикс (для всех сессий сервера)
+                  {L("Глобальный системный префикс (для всех сессий сервера)", "Global system prompt prefix (all server sessions)")}
                 </label>
                 <textarea
                   rows={3}
                   value={settings.customSystemPromptPrefix || ""}
                   onChange={(e) => patchField("customSystemPromptPrefix", e.target.value)}
-                  placeholder="Опциональные инструкции, добавляемые ко всем сессиям всех пользователей..."
+                  placeholder={L(
+                    "Опциональные инструкции, добавляемые ко всем сессиям всех пользователей...",
+                    "Optional instructions prepended to all user sessions..."
+                  )}
                   className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
                 />
               </div>
@@ -1063,52 +1112,64 @@ export function AdminView({
           {/* Sandbox, Security & Server Plugins */}
           <AdminCard
             icon={<Terminal className="w-4 h-4 text-cyan-400 shrink-0" />}
-            title="Песочница, доступ и серверные плагины"
-            subtitle="Изоляция, PC Bridge, внешние харнессы и общие плагины"
+            title={L("Песочница, доступ и серверные плагины", "Sandbox, Access & Server Plugins")}
+            subtitle={L("Изоляция, PC Bridge, внешние харнессы и общие плагины", "Isolation, PC Bridge, external harnesses & shared plugins")}
           >
             <div>
               <AdminToggleRow
-                label="Строгая изоляция песочницы (Sandbox Jail)"
+                label={L("Строгая изоляция песочницы (Sandbox Jail)", "Strict sandbox isolation (Sandbox Jail)")}
                 checked={settings.sandboxStrictIsolation !== false}
                 onChange={(v) => patchField("sandboxStrictIsolation", v)}
               />
               <AdminToggleRow
-                label="Компактный вывод терминалов"
-                desc="Убирает ANSI-мусор и дубли прогресса для экономии токенов"
+                label={L("Компактный вывод терминалов", "Compact terminal output")}
+                desc={L(
+                  "Убирает ANSI-мусор и дубли прогресса для экономии токенов",
+                  "Strips ANSI noise and progress duplicates to save tokens"
+                )}
                 checked={settings.terminalCompactOutput !== false}
                 onChange={(v) => patchField("terminalCompactOutput", v)}
               />
               <AdminToggleRow
-                label="Разрешить PC Bridge на сервере"
-                desc="Глобальный рубильник подключения ПК (на одном аккаунте можно подключить несколько ПК)"
+                label={L("Разрешить PC Bridge на сервере", "Allow PC Bridge on server")}
+                desc={L(
+                  "Глобальный рубильник подключения ПК (на одном аккаунте можно подключить несколько ПК)",
+                  "Global switch for PC Bridge connections (multiple PCs supported per user)"
+                )}
                 checked={settings.allowPcBridge}
                 onChange={(v) => patchField("allowPcBridge", v)}
               />
               <AdminToggleRow
-                label="Требовать ручное подтверждение вызовов на ПК"
+                label={L("Требовать ручное подтверждение вызовов на ПК", "Require manual approval for PC calls")}
                 checked={settings.requireManualPcApproval}
                 onChange={(v) => patchField("requireManualPcApproval", v)}
               />
               <AdminToggleRow
-                label="Разрешить пользователям внешние харнессы"
-                desc="Claude Code, Codex, OpenCode, Gemini CLI для не-админов"
+                label={L("Разрешить пользователям внешние харнессы", "Allow external harnesses for users")}
+                desc={L("Claude Code, Codex, OpenCode, Gemini CLI для не-админов", "Claude Code, Codex, OpenCode, Gemini CLI for non-admins")}
                 checked={settings.allowUserHarnesses === true}
                 onChange={(v) => patchField("allowUserHarnesses", v)}
               />
               <AdminToggleRow
-                label="Разрешить пользователям серверные плагины"
-                desc="Если выключено, обычные пользователи могут ставить только безопасные UI/песочница плагины"
+                label={L("Разрешить пользователям серверные плагины", "Allow server plugins for users")}
+                desc={L(
+                  "Если выключено, обычные пользователи могут ставить только безопасные UI/песочница плагины",
+                  "When disabled, non-admins can only install sandboxed/UI plugins"
+                )}
                 checked={settings.allowUserServerPlugins === true}
                 onChange={(v) => patchField("allowUserServerPlugins", v)}
               />
               <AdminToggleRow
-                label="Разрешить Git-авторизацию по токенам в песочнице"
-                desc="Передаёт одноразовый локальный тикет GIT_ASKPASS без раскрытия PAT"
+                label={L("Разрешить Git-авторизацию по токенам в песочнице", "Allow token-based Git auth in sandbox")}
+                desc={L(
+                  "Передаёт одноразовый локальный тикет GIT_ASKPASS без раскрытия PAT",
+                  "Passes a one-time local GIT_ASKPASS ticket without exposing raw PATs"
+                )}
                 checked={settings.allowSandboxGitAuth !== false}
                 onChange={(v) => patchField("allowSandboxGitAuth", v)}
               />
               <AdminToggleRow
-                label="Автообновление общих серверных плагинов"
+                label={L("Автообновление общих серверных плагинов", "Auto-update shared server plugins")}
                 checked={settings.serverPluginAutoUpdate !== false}
                 onChange={(v) => patchField("serverPluginAutoUpdate", v)}
               />
@@ -1116,7 +1177,9 @@ export function AdminView({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-white/[0.06] text-xs">
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Таймаут команды песочницы (с)</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">
+                  {L("Таймаут команды песочницы (с)", "Sandbox command timeout (s)")}
+                </label>
                 <input
                   type="number"
                   min={10}
@@ -1126,7 +1189,9 @@ export function AdminView({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Лимит вывода команды (КБ)</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">
+                  {L("Лимит вывода команды (КБ)", "Command output limit (KB)")}
+                </label>
                 <input
                   type="number"
                   min={32}
@@ -1136,7 +1201,9 @@ export function AdminView({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Таймаут подтверждения ПК (с)</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">
+                  {L("Таймаут подтверждения ПК (с)", "PC approval timeout (s)")}
+                </label>
                 <input
                   type="number"
                   min={30}
@@ -1148,7 +1215,7 @@ export function AdminView({
               <div>
                 <label className="block text-[11px] text-zinc-400 mb-1 flex items-center gap-1">
                   <Puzzle className="w-3 h-3 text-zinc-500" />
-                  Проверка плагинов (мин)
+                  {L("Проверка плагинов (мин)", "Plugin check interval (min)")}
                 </label>
                 <input
                   type="number"
@@ -1186,12 +1253,12 @@ export function AdminView({
         <div className="space-y-4">
           <AdminCard
             icon={<Plus className="w-4 h-4 text-violet-300 shrink-0" />}
-            title="Создать пользователя"
-            subtitle="Права доступа и автоматическая выдача стартового API-ключа"
+            title={L("Создать пользователя", "Create user")}
+            subtitle={L("Права доступа и автоматическая выдача стартового API-ключа", "Permissions and automatic initial API key")}
           >
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end text-xs">
               <div className="md:col-span-4">
-                <label className="block text-[11px] text-zinc-400 mb-1">Логин (username)</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">{L("Логин (username)", "Username")}</label>
                 <input
                   value={newUsername}
                   onChange={(e) => setNewUsername(e.target.value)}
@@ -1203,13 +1270,13 @@ export function AdminView({
                 />
               </div>
               <div className="md:col-span-8">
-                <div className="block text-[11px] text-zinc-400 mb-1">Разрешения</div>
+                <div className="block text-[11px] text-zinc-400 mb-1">{L("Разрешения", "Permissions")}</div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(
                     [
-                      [newCanUseShared, setNewCanUseShared, "Общие аккаунты"],
-                      [newCanAddOwn, setNewCanAddOwn, "Свои аккаунты"],
-                      [newCanUseSandbox, setNewCanUseSandbox, "Песочница"],
+                      [newCanUseShared, setNewCanUseShared, L("Общие аккаунты", "Shared accounts")],
+                      [newCanAddOwn, setNewCanAddOwn, L("Свои аккаунты", "Own accounts")],
+                      [newCanUseSandbox, setNewCanUseSandbox, L("Песочница", "Sandbox")],
                       [newCanUsePcBridge, setNewCanUsePcBridge, "PC Bridge"],
                     ] as const
                   ).map(([val, setter, label]) => (
@@ -1239,7 +1306,7 @@ export function AdminView({
                 onClick={handleCreateUser}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer transition"
               >
-                <Plus className="w-3.5 h-3.5" /> Создать пользователя + ключ
+                <Plus className="w-3.5 h-3.5" /> {L("Создать пользователя + ключ", "Create user + key")}
               </button>
             </div>
           </AdminCard>
@@ -1262,7 +1329,7 @@ export function AdminView({
                       type="button"
                       onClick={() => setInspectedUser(u)}
                       className="lg-plain-hit flex-1 min-w-0 text-left group cursor-pointer"
-                      title={`Открыть обзор квот пользователя @${u.username}`}
+                      title={L(`Открыть обзор квот пользователя @${u.username}`, `Open quota overview for @${u.username}`)}
                     >
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-semibold text-white group-hover:text-violet-200 transition truncate">
@@ -1279,7 +1346,7 @@ export function AdminView({
                         </span>
                         <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400 group-hover:text-zinc-200 transition">
                           <BarChart3 className="w-3 h-3" />
-                          <span>Обзор квот</span>
+                          <span>{L("Обзор квот", "Quotas")}</span>
                           <ChevronRight className="w-3 h-3" />
                         </span>
                       </div>
@@ -1291,7 +1358,7 @@ export function AdminView({
                         onClick={() => setInspectedUser(u)}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.1] text-zinc-200 text-xs font-medium cursor-pointer transition"
                       >
-                        <BarChart3 className="w-3.5 h-3.5 text-cyan-400" /> Квоты
+                        <BarChart3 className="w-3.5 h-3.5 text-cyan-400" /> {L("Квоты", "Quotas")}
                       </button>
                       {u.id !== "admin" && (
                         <>
@@ -1300,21 +1367,21 @@ export function AdminView({
                             onClick={() => handleIssueKey(u.id)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/30 text-violet-200 text-xs cursor-pointer"
                           >
-                            <KeyRound className="w-3.5 h-3.5" /> Ключ
+                            <KeyRound className="w-3.5 h-3.5" /> {L("Ключ", "Key")}
                           </button>
                           <button
                             type="button"
                             onClick={async () => {
                               try {
                                 await client.del(`/api/users/${u.id}`)
-                                toast.success(`Пользователь @${u.username} удалён`)
+                                toast.success(L(`Пользователь @${u.username} удалён`, `User @${u.username} deleted`))
                                 await loadAll()
                               } catch (err) {
-                                toast.error(err, "Не удалось удалить пользователя")
+                                toast.error(err, L("Не удалось удалить пользователя", "Failed to delete user"))
                               }
                             }}
                             className="p-1.5 rounded-xl text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                            title="Удалить пользователя"
+                            title={L("Удалить пользователя", "Delete user")}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -1330,8 +1397,8 @@ export function AdminView({
                         <Laptop className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                         <span>
                           {(u.onlinePcs || []).length > 0
-                            ? `PC Bridge · онлайн: ${(u.onlinePcs || []).length}`
-                            : "PC Bridge: нет подключённых ПК"}
+                            ? L(`PC Bridge · онлайн: ${(u.onlinePcs || []).length}`, `PC Bridge · online: ${(u.onlinePcs || []).length}`)
+                            : L("PC Bridge: нет подключённых ПК", "PC Bridge: no PCs connected")}
                         </span>
                       </div>
                       {(u.onlinePcs || []).map((pc) => (
@@ -1350,7 +1417,7 @@ export function AdminView({
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/30 text-[11px] font-medium text-rose-200 cursor-pointer disabled:opacity-50"
                           >
                             {unbindBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Unlink className="w-3 h-3" />}
-                            <span>Отключить</span>
+                            <span>{L("Отключить", "Disconnect")}</span>
                           </button>
                         </div>
                       ))}
@@ -1360,9 +1427,9 @@ export function AdminView({
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         {(
                           [
-                            ["canUseSharedAccounts", "Общие аккаунты"],
-                            ["canAddOwnAccounts", "Свои аккаунты"],
-                            ["canUseSandbox", "Песочница"],
+                            ["canUseSharedAccounts", L("Общие аккаунты", "Shared accounts")],
+                            ["canAddOwnAccounts", L("Свои аккаунты", "Own accounts")],
+                            ["canUseSandbox", L("Песочница", "Sandbox")],
                             ["canUsePcBridge", "PC Bridge"],
                           ] as const
                         ).map(([permKey, label]) => {
@@ -1389,10 +1456,11 @@ export function AdminView({
 
                     {u.id === "admin" ? (
                       <p className="text-xs text-zinc-500">
-                        Мастер-ключ задаётся через <code>LESSGRAVITY_ADMIN_KEY</code> в <code>.env</code>.
+                        {L("Мастер-ключ задаётся через", "Master key is configured via")}{" "}
+                        <code>LESSGRAVITY_ADMIN_KEY</code> {L("в", "in")} <code>.env</code>.
                       </p>
                     ) : u.apiKeys.length === 0 ? (
-                      <p className="text-xs text-zinc-500">Нет активных ключей</p>
+                      <p className="text-xs text-zinc-500">{L("Нет активных ключей", "No active API keys")}</p>
                     ) : (
                       <div className="space-y-1.5">
                         {u.apiKeys.map((k) => (
@@ -1415,15 +1483,15 @@ export function AdminView({
                                 onClick={async () => {
                                   try {
                                     await client.del(`/api/api-keys/${k.id}`)
-                                    toast.info("API-ключ отозван")
+                                    toast.info(L("API-ключ отозван", "API key revoked"))
                                     await loadAll()
                                   } catch (err) {
-                                    toast.error(err, "Не удалось отозвать ключ")
+                                    toast.error(err, L("Не удалось отозвать ключ", "Failed to revoke key"))
                                   }
                                 }}
                                 className="text-rose-400 hover:underline text-[11px] cursor-pointer"
                               >
-                                Отозвать
+                                {L("Отозвать", "Revoke")}
                               </button>
                             )}
                           </div>
@@ -1460,8 +1528,14 @@ export function AdminView({
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-white">
                   {versionsCompatible
-                    ? `Сервер v${serverVersionDisplay} и клиент v${clientVersionDisplay} совместимы`
-                    : `Несовместимые версии: сервер v${serverVersionDisplay} ↔ клиент v${clientVersionDisplay}`}
+                    ? L(
+                        `Сервер v${serverVersionDisplay} и клиент v${clientVersionDisplay} совместимы`,
+                        `Server v${serverVersionDisplay} and client v${clientVersionDisplay} are compatible`
+                      )
+                    : L(
+                        `Несовместимые версии: сервер v${serverVersionDisplay} ↔ клиент v${clientVersionDisplay}`,
+                        `Incompatible versions: server v${serverVersionDisplay} ↔ client v${clientVersionDisplay}`
+                      )}
                 </div>
                 {!versionsCompatible && updateStatus?.reason && (
                   <p className="text-[11px] text-zinc-300 mt-0.5">{updateStatus.reason}</p>
@@ -1474,7 +1548,7 @@ export function AdminView({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs text-zinc-100 cursor-pointer shrink-0"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Проверить релизы</span>
+              <span>{L("Проверить релизы", "Check releases")}</span>
             </button>
           </div>
 
@@ -1482,8 +1556,8 @@ export function AdminView({
             {/* Server Docker Engine Updates */}
             <AdminCard
               icon={<ArrowUpCircle className="w-4 h-4 text-emerald-400 shrink-0" />}
-              title="Обновление сервера (Docker Engine)"
-              subtitle="Управление версией и автообновлением lessgravity-engine"
+              title={L("Обновление сервера (Docker Engine)", "Server Updates (Docker Engine)")}
+              subtitle={L("Управление версией и автообновлением lessgravity-engine", "Version and auto-update controls for lessgravity-engine")}
               badge={
                 <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 font-mono text-xs font-bold text-emerald-200">
                   v{serverVersionDisplay}
@@ -1492,7 +1566,9 @@ export function AdminView({
             >
               <div className="space-y-3 text-xs">
                 <div className="space-y-1.5">
-                  <label className="text-[11px] text-zinc-400">Режим автообновления сервера</label>
+                  <label className="text-[11px] text-zinc-400">
+                    {L("Режим автообновления сервера", "Server auto-update mode")}
+                  </label>
                   <select
                     value={
                       settings.serverAutoUpdatePolicy ||
@@ -1502,14 +1578,16 @@ export function AdminView({
                     onChange={(e) => handleServerAutoUpdatePolicy(e.target.value as AutoUpdatePolicy)}
                     className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-2 text-xs text-zinc-100"
                   >
-                    <option value="always">Всегда (каждый новый релиз)</option>
-                    <option value="incompatible_only">При несовместимости (MAJOR)</option>
-                    <option value="manual">Только вручную</option>
+                    <option value="always">{L("Всегда (каждый новый релиз)", "Always (every new release)")}</option>
+                    <option value="incompatible_only">{L("При несовместимости (MAJOR)", "On incompatibility (MAJOR)")}</option>
+                    <option value="manual">{L("Только вручную", "Manual only")}</option>
                   </select>
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-[11px] text-zinc-400">Выбрать / сменить версию сервера</label>
+                  <label className="text-[11px] text-zinc-400">
+                    {L("Выбрать / сменить версию сервера", "Select / switch server version")}
+                  </label>
                   <div className="flex gap-2">
                     <select
                       disabled={serverBusy}
@@ -1517,7 +1595,7 @@ export function AdminView({
                       onChange={(e) => setSelectedServerVer(e.target.value)}
                       className="flex-1 min-w-0 rounded-xl bg-[#090a10] border border-white/[0.09] px-2.5 py-2 text-xs text-zinc-100 font-mono disabled:opacity-50"
                     >
-                      <option value="latest">Последняя (v{latestEngineVer})</option>
+                      <option value="latest">{L(`Последняя (v${latestEngineVer})`, `Latest (v${latestEngineVer})`)}</option>
                       {uniqueEngineVersions.map((r) => (
                         <option key={r.version} value={r.version}>
                           v{r.version}
@@ -1544,15 +1622,15 @@ export function AdminView({
                       <span>
                         {serverBusy
                           ? serverSelfUpdateProgress?.status === "restarting"
-                            ? "Перезапуск..."
+                            ? L("Перезапуск...", "Restarting...")
                             : serverSelfUpdateProgress?.percent
                               ? `${serverSelfUpdateProgress.percent}%`
-                              : "Обновление..."
+                              : L("Обновление...", "Updating...")
                           : isServerUpToDate
-                            ? "Актуальна"
+                            ? L("Актуальна", "Up to date")
                             : canApplyServerDirectly
-                              ? "Обновить"
-                              : "План"}
+                              ? L("Обновить", "Update")
+                              : L("План", "Plan")}
                       </span>
                     </button>
                   </div>
@@ -1618,16 +1696,18 @@ export function AdminView({
                 {serverUpdateCommands && serverUpdateCommands.length > 0 && (
                   <div className="rounded-xl border border-white/[0.08] bg-[#090a10] p-3 space-y-2">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-zinc-300">Команды обновления Docker-хоста</span>
+                      <span className="font-medium text-zinc-300">
+                        {L("Команды обновления Docker-хоста", "Docker host update commands")}
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
                           navigator.clipboard.writeText(serverUpdateCommands.join(" && "))
-                          toast.success("Команда скопирована")
+                          toast.success(L("Команда скопирована", "Command copied"))
                         }}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
                       >
-                        <Copy className="w-3 h-3" /> Копировать
+                        <Copy className="w-3 h-3" /> {L("Копировать", "Copy")}
                       </button>
                     </div>
                     <pre className="text-[11px] font-mono text-emerald-300 bg-black/40 rounded-lg p-2.5 overflow-x-auto">
@@ -1642,7 +1722,7 @@ export function AdminView({
             {isElectron ? (
               <AdminCard
                 icon={<Container className="w-4 h-4 text-cyan-400 shrink-0" />}
-                title="Локальный Docker контейнер"
+                title={L("Локальный Docker контейнер", "Local Docker Container")}
                 subtitle={`${dockerStatus?.containerName || "lessgravity-engine-local"} · ${dockerStatus?.containerStatus || "unknown"}`}
                 badge={
                   <span
@@ -1688,14 +1768,16 @@ export function AdminView({
                         : "bg-white/[0.06] border-white/[0.12] text-zinc-200"
                     }`}
                   >
-                    {dockerStatus?.lanExposed ? "LAN: 0.0.0.0 (Вкл)" : "LAN: Выкл (127.0.0.1)"}
+                    {dockerStatus?.lanExposed
+                      ? L("LAN: 0.0.0.0 (Вкл)", "LAN: 0.0.0.0 (On)")
+                      : L("LAN: Выкл (127.0.0.1)", "LAN: Off (127.0.0.1)")}
                   </button>
                   <button
                     type="button"
                     onClick={handleLoadDockerLogs}
                     className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.09] text-xs text-zinc-200 cursor-pointer"
                   >
-                    Логи контейнера
+                    {L("Логи контейнера", "Container logs")}
                   </button>
                 </div>
 
@@ -1708,22 +1790,22 @@ export function AdminView({
             ) : (
               <AdminCard
                 icon={<Database className="w-4 h-4 text-cyan-400 shrink-0" />}
-                title="Среда выполнения сервера"
-                subtitle="Информация о подключённом Lessgravity Engine"
+                title={L("Среда выполнения сервера", "Server Runtime")}
+                subtitle={L("Информация о подключённом Lessgravity Engine", "Connected Lessgravity Engine details")}
               >
                 <div className="space-y-2 text-xs">
                   <div className="flex items-center justify-between py-1.5 border-b border-white/[0.05]">
-                    <span className="text-zinc-400">Имя сервера</span>
+                    <span className="text-zinc-400">{L("Имя сервера", "Server name")}</span>
                     <span className="font-medium text-zinc-100">{settings.serverName}</span>
                   </div>
                   <div className="flex items-center justify-between py-1.5 border-b border-white/[0.05]">
-                    <span className="text-zinc-400">База данных</span>
+                    <span className="text-zinc-400">{L("База данных", "Database")}</span>
                     <span className="font-mono text-cyan-300">
                       {dbInfo?.backend === "postgres" ? "PostgreSQL" : "PGlite"}
                     </span>
                   </div>
                   <div className="flex items-center justify-between py-1.5">
-                    <span className="text-zinc-400">Режим развёртывания</span>
+                    <span className="text-zinc-400">{L("Режим развёртывания", "Deployment mode")}</span>
                     <span className="font-mono text-zinc-200">
                       {isLocalDeploy ? "Local Docker" : "Remote Server / VPS"}
                     </span>
@@ -1741,17 +1823,17 @@ export function AdminView({
       {subTab === "audit" && (
         <AdminCard
           icon={<Shield className="w-4 h-4 text-zinc-300 shrink-0" />}
-          title={`Журнал аудита безопасности (${auditLogs.length})`}
-          subtitle="История административных действий, выдачи ключей и привязки ПК"
+          title={`${L("Журнал аудита безопасности", "Security Audit Log")} (${auditLogs.length})`}
+          subtitle={L("История административных действий, выдачи ключей и привязки ПК", "History of admin actions, key issuance, and PC bindings")}
         >
           <div className="overflow-auto max-h-[520px] pr-1">
             <table className="w-full text-left text-xs font-mono">
               <thead className="sticky top-0 bg-[#131422] z-10 shadow-[0_4px_12px_rgba(0,0,0,0.55)]">
                 <tr className="border-b border-white/[0.15] text-zinc-300">
-                  <th className="py-2 pr-3 whitespace-nowrap">Время</th>
-                  <th className="py-2 pr-3 whitespace-nowrap">Актор</th>
-                  <th className="py-2 pr-3 whitespace-nowrap">Действие</th>
-                  <th className="py-2 pr-3 whitespace-nowrap">Объект</th>
+                  <th className="py-2 pr-3 whitespace-nowrap">{L("Время", "Time")}</th>
+                  <th className="py-2 pr-3 whitespace-nowrap">{L("Актор", "Actor")}</th>
+                  <th className="py-2 pr-3 whitespace-nowrap">{L("Действие", "Action")}</th>
+                  <th className="py-2 pr-3 whitespace-nowrap">{L("Объект", "Target")}</th>
                   <th className="py-2 whitespace-nowrap">IP</th>
                 </tr>
               </thead>
@@ -1759,7 +1841,7 @@ export function AdminView({
                 {auditLogs.map((a) => (
                   <tr key={a.id}>
                     <td className="py-2 pr-3 text-zinc-500 whitespace-nowrap">
-                      {new Date(a.timestamp).toLocaleString()}
+                      {new Date(a.timestamp).toLocaleString(locale)}
                     </td>
                     <td className="py-2 pr-3 text-violet-300 whitespace-nowrap">{a.actor_user_id}</td>
                     <td className="py-2 pr-3 text-zinc-200 whitespace-nowrap">{a.action}</td>

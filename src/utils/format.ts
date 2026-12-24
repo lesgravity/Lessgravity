@@ -1,3 +1,5 @@
+import { getLang } from "../i18n"
+
 /**
  * Shared formatting, URL classification, and browser helper utilities.
  * Zero external dependencies so any renderer component or utility can import cleanly.
@@ -21,45 +23,68 @@ export function formatTokenCount(n: number): string {
   return String(Math.round(n))
 }
 
-/** Formats latency in milliseconds: null/0 -> "—", 42 -> "42 мс", 1420 -> "1.4 с". */
+/** Formats latency in milliseconds: null/0 -> "—", 42 -> "42 ms" / "42 мс", 1420 -> "1.4 s" / "1.4 с". */
 export function formatLatencyMs(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms <= 0) return "—"
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)} с`
-  return `${Math.round(ms)} мс`
+  const en = getLang() === "en"
+  if (ms >= 1000) return en ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 1000).toFixed(1)} с`
+  return en ? `${Math.round(ms)} ms` : `${Math.round(ms)} мс`
 }
 
-/** Formats duration in milliseconds: 420 -> "420 мс", 12_300 -> "12.3 с", 135_000 -> "2м 15с", 3_900_000 -> "1ч 05м". */
+/** Formats duration in milliseconds: 420 -> "420 ms", 12_300 -> "12.3 s", 135_000 -> "2m 15s", 3_900_000 -> "1h 05m". */
 export function formatDurationMs(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms <= 0) return "—"
-  if (ms < 1000) return `${Math.round(ms)} мс`
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} с`
+  const en = getLang() === "en"
+  if (ms < 1000) return en ? `${Math.round(ms)} ms` : `${Math.round(ms)} мс`
+  if (ms < 60_000) return en ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 1000).toFixed(1)} с`
   const totalSec = Math.floor(ms / 1000)
   const h = Math.floor(totalSec / 3600)
   const m = Math.floor((totalSec % 3600) / 60)
   const s = totalSec % 60
-  if (h > 0) return `${h}ч ${String(m).padStart(2, "0")}м`
-  return `${m}м ${s}с`
+  if (h > 0) return en ? `${h}h ${String(m).padStart(2, "0")}m` : `${h}ч ${String(m).padStart(2, "0")}м`
+  return en ? `${m}m ${s}s` : `${m}м ${s}с`
 }
 
-/** Formats an ISO timestamp into Russian relative time: "только что", "3 мин назад", "2 ч назад", "5 дн назад" (plus future "через ..."). */
+/** Formats an ISO timestamp into localized relative time (EN/RU). */
 export function formatRelativeTimeRu(iso?: string | null): string {
   if (!iso) return "—"
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return "—"
+  const en = getLang() === "en"
   const diffMs = Date.now() - ts
   if (diffMs < 0) {
     const aheadMs = Math.abs(diffMs)
-    if (aheadMs < 5_000) return "сейчас"
-    if (aheadMs < 60_000) return `через ${Math.max(1, Math.round(aheadMs / 1000))} с`
-    if (aheadMs < 3_600_000) return `через ${Math.round(aheadMs / 60_000)} мин`
-    if (aheadMs < 86_400_000) return `через ${Math.round(aheadMs / 3_600_000)} ч`
-    return `через ${Math.round(aheadMs / 86_400_000)} дн`
+    if (aheadMs < 5_000) return en ? "now" : "сейчас"
+    if (aheadMs < 60_000) {
+      const n = Math.max(1, Math.round(aheadMs / 1000))
+      return en ? `in ${n}s` : `через ${n} с`
+    }
+    if (aheadMs < 3_600_000) {
+      const n = Math.round(aheadMs / 60_000)
+      return en ? `in ${n}m` : `через ${n} мин`
+    }
+    if (aheadMs < 86_400_000) {
+      const n = Math.round(aheadMs / 3_600_000)
+      return en ? `in ${n}h` : `через ${n} ч`
+    }
+    const n = Math.round(aheadMs / 86_400_000)
+    return en ? `in ${n}d` : `через ${n} дн`
   }
-  if (diffMs < 10_000) return "только что"
-  if (diffMs < 60_000) return `${Math.round(diffMs / 1000)} с назад`
-  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} мин назад`
-  if (diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)} ч назад`
-  return `${Math.floor(diffMs / 86_400_000)} дн назад`
+  if (diffMs < 10_000) return en ? "just now" : "только что"
+  if (diffMs < 60_000) {
+    const n = Math.round(diffMs / 1000)
+    return en ? `${n}s ago` : `${n} с назад`
+  }
+  if (diffMs < 3_600_000) {
+    const n = Math.floor(diffMs / 60_000)
+    return en ? `${n}m ago` : `${n} мин назад`
+  }
+  if (diffMs < 86_400_000) {
+    const n = Math.floor(diffMs / 3_600_000)
+    return en ? `${n}h ago` : `${n} ч назад`
+  }
+  const n = Math.floor(diffMs / 86_400_000)
+  return en ? `${n}d ago` : `${n} дн назад`
 }
 
 /** Formats an ISO timestamp into 24-hour local clock time `HH:MM:SS`. */

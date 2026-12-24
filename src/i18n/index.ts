@@ -58,7 +58,26 @@ export function applyAppLanguage(setting: AppLanguageSetting): void {
   if (typeof document !== "undefined") {
     document.documentElement.lang = currentResolved
   }
+  if (typeof window !== "undefined") {
+    try {
+      window.lessgravityDesktop?.setAppLanguage?.(currentResolved)?.catch?.(() => {})
+    } catch {
+      // ignore
+    }
+  }
   emit()
+}
+
+export function getLang(): ResolvedLanguage {
+  return currentResolved
+}
+
+export function getLocale(): "ru-RU" | "en-US" {
+  return currentResolved === "en" ? "en-US" : "ru-RU"
+}
+
+export function tr(ru: string, en: string): string {
+  return currentResolved === "en" ? en : ru
 }
 
 export function initAppLanguage(): void {
@@ -282,8 +301,10 @@ export function translate(
 export function useI18n(): {
   langSetting: AppLanguageSetting
   lang: ResolvedLanguage
+  locale: "ru-RU" | "en-US"
   setLangSetting: (next: AppLanguageSetting) => void
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string
+  L: (ru: string, en: string) => string
 } {
   const [, setTick] = useState(0)
   useEffect(() => {
@@ -296,7 +317,9 @@ export function useI18n(): {
   return {
     langSetting: currentSetting,
     lang: currentResolved,
+    locale: currentResolved === "en" ? "en-US" : "ru-RU",
     setLangSetting: applyAppLanguage,
     t: (key, vars) => translate(key, vars, currentResolved),
+    L: (ru, en) => (currentResolved === "en" ? en : ru),
   }
 }

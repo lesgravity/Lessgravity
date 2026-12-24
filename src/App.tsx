@@ -98,7 +98,7 @@ const LAST_PROFILE_ID_KEY = "lg:lastProfileId"
 const MANUAL_DISCONNECT_KEY = "lg:manualDisconnect"
 
 export function App() {
-  const { t, lang } = useI18n()
+  const { t, lang, L } = useI18n()
   const isMobile = useIsMobile()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [profiles, setProfiles] = useState<ServerProfile[]>([])
@@ -382,8 +382,11 @@ export function App() {
           compatible,
           requiresSyncUpdate: !compatible,
           reason: compatible
-            ? "Версии клиента и сервера совместимы."
-            : `Клиент v${runtimeClientVersion} и сервер v${sv} несовместимы. Обновите клиент или сервер.`,
+            ? L("Версии клиента и сервера совместимы.", "Client and server versions are compatible.")
+            : L(
+                `Клиент v${runtimeClientVersion} и сервер v${sv} несовместимы. Обновите клиент или сервер.`,
+                `Client v${runtimeClientVersion} and server v${sv} are incompatible. Update client or server.`
+              ),
           recommendedCommonVersion: compatible ? sv : "",
           recommendedClientVersion: "",
           recommendedServerVersion: "",
@@ -398,7 +401,7 @@ export function App() {
           dockerImage: "ghcr.io/lesgravity/lessgravity-engine",
           isLocalDeploy: Boolean(latestAuth.server.isLocalDeploy),
           checkedAt: new Date().toISOString(),
-          fetchError: "Не удалось получить статус обновлений от сервера",
+          fetchError: L("Не удалось получить статус обновлений от сервера", "Failed to fetch update status from server"),
         })
       }
     }
@@ -483,7 +486,9 @@ export function App() {
   useEffect(() => {
     if (!pcBridgeState) return
     if (pcBridgeState.rejectedCode === "PC_BRIDGE_UNBOUND") {
-      toast.info("PC Bridge на этом компьютере отключён", { id: "lg:pc-bridge-disconnected" })
+      toast.info(L("PC Bridge на этом компьютере отключён", "PC Bridge disconnected on this computer"), {
+        id: "lg:pc-bridge-disconnected",
+      })
     }
   }, [pcBridgeState?.rejectedCode])
 
@@ -536,13 +541,15 @@ export function App() {
     beforeVersion: string
     toastId?: string
   }): Promise<{ ok: boolean; restarted?: boolean; error?: string }> {
-    if (!client) return { ok: false, error: "Нет подключения к серверу" }
+    if (!client) return { ok: false, error: L("Нет подключения к серверу", "Not connected to server") }
     if (serverSelfPollActiveRef.current) return { ok: true }
     const { cleanTarget, initialImage, initialBootId, beforeVersion } = opts
     const tid =
       opts.toastId ??
       toast.loading(
-        `Сервер обновляется до ${cleanTarget === "latest" ? "последней версии" : `v${cleanTarget}`}...`,
+        cleanTarget === "latest"
+          ? L("Сервер обновляется до последней версии...", "Updating server to the latest version...")
+          : L(`Сервер обновляется до v${cleanTarget}...`, `Updating server to v${cleanTarget}...`),
         { id: "lg:docker-update" }
       )
 
@@ -570,7 +577,10 @@ export function App() {
         const resolvedVer = formatTwoDigitVersion(
           freshMe?.server.version || reportedVersion || (cleanTarget !== "latest" ? cleanTarget : beforeVersion)
         )
-        const doneMsg = `Сервер успешно обновлён до v${resolvedVer}`
+        const doneMsg = L(
+          `Сервер успешно обновлён до v${resolvedVer}`,
+          `Server updated to v${resolvedVer}`
+        )
         setServerSelfUpdateProgress({
           status: "done",
           phase: "done",
@@ -587,7 +597,10 @@ export function App() {
         const now = Date.now()
         if (restartDeadline !== null) {
           if (now >= restartDeadline) {
-            const timeoutErr = "Сервер не ответил после перезапуска за 3 минуты."
+            const timeoutErr = L(
+              "Сервер не ответил после перезапуска за 3 минуты.",
+              "Server did not respond within 3 minutes after restart."
+            )
             setServerSelfUpdateProgress({
               status: "error",
               phase: "error",
@@ -601,8 +614,10 @@ export function App() {
             return { ok: false, error: timeoutErr }
           }
         } else if (now >= pullDeadline || now - lastActivityAt >= STALL_MS) {
-          const pullErr =
-            "Загрузка образа идёт слишком медленно — сервер продолжает обновление в фоне. Проверьте статус позже."
+          const pullErr = L(
+            "Загрузка образа идёт слишком медленно — сервер продолжает обновление в фоне. Проверьте статус позже.",
+            "Image download is taking too long — the server continues updating in the background. Check status later."
+          )
           setServerSelfUpdateProgress({
             status: "error",
             phase: "error",
@@ -658,7 +673,7 @@ export function App() {
             consecutiveIdlePolls = 0
             if (restartDeadline === null) restartDeadline = Date.now() + RESTART_TIMEOUT_MS
           } else if (prog.status === "error") {
-            toast.error(prog.error || prog.message || "Ошибка обновления сервера", { id: tid })
+            toast.error(prog.error || prog.message || L("Ошибка обновления сервера", "Server update error"), { id: tid })
             return { ok: false, error: prog.error || prog.message }
           } else if (prog.status === "done") {
             return await completeUpdate(pollVer || undefined)
@@ -685,7 +700,7 @@ export function App() {
             targetTag: cleanTarget,
             image: prev?.image || initialImage,
             percent: 100,
-            message: "Перезапуск сервера, ожидание запуска...",
+            message: L("Перезапуск сервера, ожидание запуска...", "Restarting server, waiting for startup..."),
           }))
         }
       }
@@ -710,14 +725,16 @@ export function App() {
   async function triggerServerSelfUpdate(
     targetTagRaw: string
   ): Promise<{ ok: boolean; restarted?: boolean; error?: string }> {
-    if (!client) return { ok: false, error: "Нет подключения к серверу" }
+    if (!client) return { ok: false, error: L("Нет подключения к серверу", "Not connected to server") }
     if (serverSelfPollActiveRef.current) {
       return { ok: true }
     }
     const cleanTarget =
       targetTagRaw === "latest" || !targetTagRaw ? "latest" : formatTwoDigitVersion(targetTagRaw)
     const tid = toast.loading(
-      `Сервер обновляется до ${cleanTarget === "latest" ? "последней версии" : `v${cleanTarget}`}...`,
+      cleanTarget === "latest"
+        ? L("Сервер обновляется до последней версии...", "Updating server to the latest version...")
+        : L(`Сервер обновляется до v${cleanTarget}...`, `Updating server to v${cleanTarget}...`),
       { id: "lg:docker-update" }
     )
     try {
@@ -730,7 +747,7 @@ export function App() {
         error?: string
       }>("/api/updates/apply-server", { targetVersion: cleanTarget })
       if (!startRes.ok) {
-        const err = startRes.error || "Сервер не смог начать самообновление"
+        const err = startRes.error || L("Сервер не смог начать самообновление", "Server failed to start self-update")
         setServerSelfUpdateProgress({
           status: "error",
           phase: "error",
@@ -860,12 +877,21 @@ export function App() {
     autoUpdateTriggeredRef.current = key
 
     toast.warning(
-      `Несовместимые версии: клиент v${runtimeClientVersion} ↔ сервер v${updateStatus.serverVersion}`,
+      L(
+        `Несовместимые версии: клиент v${runtimeClientVersion} ↔ сервер v${updateStatus.serverVersion}`,
+        `Incompatible versions: client v${runtimeClientVersion} ↔ server v${updateStatus.serverVersion}`
+      ),
       {
         id: "lg:version-mismatch",
         description: updateStatus.recommendedCommonVersion
-          ? `Рекомендуется обновиться до общей версии v${updateStatus.recommendedCommonVersion}`
-          : "Обновите клиент и/или сервер до совместимой версии.",
+          ? L(
+              `Рекомендуется обновиться до общей версии v${updateStatus.recommendedCommonVersion}`,
+              `Recommended to update to common version v${updateStatus.recommendedCommonVersion}`
+            )
+          : L(
+              "Обновите клиент и/или сервер до совместимой версии.",
+              "Update client and/or server to a compatible version."
+            ),
         durationMs: 9000,
       }
     )
@@ -910,26 +936,35 @@ export function App() {
         updateStatus.recommendedClientVersion
       ) {
         const targetVer = formatTwoDigitVersion(updateStatus.recommendedClientVersion)
-        const tid = toast.loading(`Автообновление клиента до совместимой v${targetVer}...`, {
-          id: "lg:client-update",
-        })
+        const tid = toast.loading(
+          L(
+            `Автообновление клиента до совместимой v${targetVer}...`,
+            `Auto-updating client to compatible v${targetVer}...`
+          ),
+          { id: "lg:client-update" }
+        )
         const dl = await window.lessgravityDesktop
           .updaterDownloadClient(targetVer)
           .catch(() => ({
             ok: false,
-            error: "Ошибка загрузки",
+            error: L("Ошибка загрузки", "Download failed"),
             version: targetVer,
             readyToRelaunch: false,
           }))
         if (dl.ok) {
           toast.success(
             dl.readyToRelaunch
-              ? `Клиент v${dl.version} установлен — нажмите «Перезапустить»`
-              : `Установщик v${dl.version} подготовлен`,
+              ? L(
+                  `Клиент v${dl.version} установлен — нажмите «Перезапустить»`,
+                  `Client v${dl.version} installed — click Restart`
+                )
+              : L(`Установщик v${dl.version} подготовлен`, `Installer v${dl.version} ready`),
             { id: tid }
           )
         } else {
-          toast.error(dl.error || "Не удалось автоматически скачать клиент", { id: tid })
+          toast.error(dl.error || L("Не удалось автоматически скачать клиент", "Failed to auto-download client"), {
+            id: tid,
+          })
         }
       }
 
@@ -960,19 +995,31 @@ export function App() {
           await triggerServerSelfUpdate(targetSrv)
         } else if (isLocalTarget && window.lessgravityDesktop?.dockerUpdateVersion) {
           const tid = toast.loading(
-            `Автообновление локального Docker-сервера до v${targetSrv}...`,
+            L(
+              `Автообновление локального Docker-сервера до v${targetSrv}...`,
+              `Auto-updating local Docker server to v${targetSrv}...`
+            ),
             { id: "lg:docker-update" }
           )
           const res = await window.lessgravityDesktop
             .dockerUpdateVersion(targetSrv)
-            .catch(() => ({ ok: false, error: "Ошибка обновления Docker", image: targetSrv, logs: "" }))
+            .catch(() => ({
+              ok: false,
+              error: L("Ошибка обновления Docker", "Docker update failed"),
+              image: targetSrv,
+              logs: "",
+            }))
           if (res.ok) {
-            toast.success(`Docker-сервер обновлён до v${targetSrv}`, {
-              id: tid,
-            })
+            toast.success(
+              L(`Docker-сервер обновлён до v${targetSrv}`, `Docker server updated to v${targetSrv}`),
+              { id: tid }
+            )
             refreshUpdateStatus(true).catch(() => {})
           } else {
-            toast.error(res.error || "Не удалось обновить локальный Docker-сервер", { id: tid })
+            toast.error(
+              res.error || L("Не удалось обновить локальный Docker-сервер", "Failed to update local Docker server"),
+              { id: tid }
+            )
           }
         }
       }
@@ -999,19 +1046,23 @@ export function App() {
       if (clientNeedsSync && updateStatus.recommendedClientVersion) {
         const targetVer = formatTwoDigitVersion(updateStatus.recommendedClientVersion)
         if (window.lessgravityDesktop?.updaterDownloadClient) {
-          const tid = toast.loading(`Загрузка клиента v${targetVer}...`, {
-            id: "lg:client-update",
-          })
+          const tid = toast.loading(
+            L(`Загрузка клиента v${targetVer}...`, `Downloading client v${targetVer}...`),
+            { id: "lg:client-update" }
+          )
           const res = await window.lessgravityDesktop.updaterDownloadClient(targetVer)
           if (res.ok) {
             toast.success(
               res.readyToRelaunch
-                ? `Клиент v${res.version} установлен — нажмите «Перезапустить»`
-                : `Установщик клиента v${res.version} готов`,
+                ? L(
+                    `Клиент v${res.version} установлен — нажмите «Перезапустить»`,
+                    `Client v${res.version} installed — click Restart`
+                  )
+                : L(`Установщик клиента v${res.version} готов`, `Client installer v${res.version} ready`),
               { id: tid }
             )
           } else {
-            toast.error(res.error || "Не удалось скачать клиент", { id: tid })
+            toast.error(res.error || L("Не удалось скачать клиент", "Failed to download client"), { id: tid })
           }
         } else {
           window.open(
@@ -1031,17 +1082,20 @@ export function App() {
           window.lessgravityDesktop?.dockerUpdateVersion
         ) {
           const tid = toast.loading(
-            `Обновление локального Docker до v${targetSrv}...`,
+            L(
+              `Обновление локального Docker до v${targetSrv}...`,
+              `Updating local Docker to v${targetSrv}...`
+            ),
             { id: "lg:docker-update" }
           )
           const res = await window.lessgravityDesktop.dockerUpdateVersion(targetSrv)
           if (res.ok) {
-            toast.success(`Сервер обновлён до v${targetSrv}`, {
+            toast.success(L(`Сервер обновлён до v${targetSrv}`, `Server updated to v${targetSrv}`), {
               id: tid,
             })
             await refreshUpdateStatus(true)
           } else {
-            toast.error(res.error || "Ошибка обновления Docker", { id: tid })
+            toast.error(res.error || L("Ошибка обновления Docker", "Docker update failed"), { id: tid })
           }
         } else {
           setSettingsState({ open: true, section: "updates" })
@@ -1068,15 +1122,19 @@ export function App() {
           typeof p.sessionTitle === "string" && p.sessionTitle.trim() ? p.sessionTitle.trim() : ""
         if (st === "idle" && reason === "completed") {
           const durMs = typeof p.durationMs === "number" ? p.durationMs : 0
-          const durText = durMs >= 1000 ? `${(durMs / 1000).toFixed(1)}с` : ""
+          const durText = durMs >= 1000 ? `${(durMs / 1000).toFixed(1)}${lang === "en" ? "s" : "с"}` : ""
           const desc = [title, durText].filter(Boolean).join(" · ")
-          toast.success("Агент завершил работу", {
+          toast.success(L("Агент завершил работу", "Agent finished"), {
             id: event.sessionId ? `agent_done:${event.sessionId}` : undefined,
             description: desc || undefined,
           })
         } else if (st === "error") {
-          const errMsg = typeof p.error === "string" ? p.error : "Агент завершился с ошибкой"
-          toast.error(errMsg, title ? `Ошибка агента · ${title}` : "Ошибка агента")
+          const errMsg =
+            typeof p.error === "string" ? p.error : L("Агент завершился с ошибкой", "Agent failed with an error")
+          toast.error(
+            errMsg,
+            title ? L(`Ошибка агента · ${title}`, `Agent error · ${title}`) : L("Ошибка агента", "Agent error")
+          )
         }
       } else if (event.type === "followg.synced") {
         // Manual syncs already manage their own toast in WorkspaceView; background auto-syncs only notify when files actually changed!
@@ -1091,11 +1149,13 @@ export function App() {
         if (totalChanged > 0) {
           const id = `followg:${event.sessionId || "global"}`
           const parts: string[] = []
-          if (toPc.length > 0) parts.push(`на ПК: ${toPc.length === 1 ? toPc[0] : toPc.length}`)
-          if (toSb.length > 0) parts.push(`с ПК: ${toSb.length === 1 ? toSb[0] : toSb.length}`)
+          if (toPc.length > 0)
+            parts.push(`${L("на ПК", "to PC")}: ${toPc.length === 1 ? toPc[0] : toPc.length}`)
+          if (toSb.length > 0)
+            parts.push(`${L("с ПК", "from PC")}: ${toSb.length === 1 ? toSb[0] : toSb.length}`)
           if (deleted.length > 0)
-            parts.push(`удалено: ${deleted.length === 1 ? deleted[0] : deleted.length}`)
-          toast.success("Файлы синхронизированы", {
+            parts.push(`${L("удалено", "deleted")}: ${deleted.length === 1 ? deleted[0] : deleted.length}`)
+          toast.success(L("Файлы синхронизированы", "Files synced"), {
             id,
             description: parts.join(" · "),
           })
@@ -1117,9 +1177,9 @@ export function App() {
           applySyncedUserPreferences(updatedPrefs)
         }
       } else if (event.type === "pc_approval.requested") {
-        const toolName = typeof p.toolName === "string" ? p.toolName : "действие на ПК"
+        const toolName = typeof p.toolName === "string" ? p.toolName : L("действие на ПК", "PC action")
         const reason = typeof p.reason === "string" ? p.reason : toolName
-        toast.warning("Требуется подтверждение на ПК", {
+        toast.warning(L("Требуется подтверждение на ПК", "PC approval required"), {
           description: reason,
           durationMs: 7000,
         })
@@ -1281,9 +1341,9 @@ export function App() {
         const st = await window.lessgravityDesktop.pcBridgeSetEnabled(false)
         setPcBridgeState(st)
       }
-      toast.success("PC Bridge отключён")
+      toast.success(L("PC Bridge отключён", "PC Bridge disconnected"))
     } catch (err) {
-      toast.error(err, "Не удалось отключить ПК")
+      toast.error(err, L("Не удалось отключить ПК", "Failed to disconnect PC"))
     }
   }
 
@@ -1319,7 +1379,7 @@ export function App() {
 
   async function handleDeleteProfile(id: string) {
     await persistProfiles(profilesRef.current.filter((p) => p.id !== id))
-    toast.info("Сохранённый сервер удалён")
+    toast.info(L("Сохранённый сервер удалён", "Saved server deleted"))
   }
 
   async function handleTogglePcBridge(enabled: boolean) {
@@ -1333,7 +1393,7 @@ export function App() {
         await handleUpdateProfile(updatedProfile)
       }
     } catch (err) {
-      toast.error(err, "Ошибка переключения PC Bridge")
+      toast.error(err, L("Ошибка переключения PC Bridge", "Failed to toggle PC Bridge"))
     }
   }
 
@@ -1351,11 +1411,15 @@ export function App() {
     if (booting) {
       return (
         <BootSplash
-          title={autoConnectingName ? `Подключение к ${autoConnectingName}...` : "Lessgravity"}
+          title={
+            autoConnectingName
+              ? L(`Подключение к ${autoConnectingName}...`, `Connecting to ${autoConnectingName}...`)
+              : "Lessgravity"
+          }
           subtitle={
             autoConnectingName
-              ? "Восстанавливаем подключение к серверу..."
-              : "Инициализация рабочего пространства..."
+              ? L("Восстанавливаем подключение к серверу...", "Restoring server connection...")
+              : L("Инициализация рабочего пространства...", "Initializing workspace...")
           }
           onCancelAutoConnect={
             autoConnectingName
@@ -1424,11 +1488,12 @@ export function App() {
   const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)
   const modSymbol = isMac ? "⌘" : "Ctrl+"
 
+  const quickActionsGroup = L("Быстрые действия", "Quick Actions")
   const paletteItems: CommandPaletteItem[] = [
     {
       id: "act_new_session",
-      group: "Быстрые действия",
-      label: "Новая сессия агента",
+      group: quickActionsGroup,
+      label: L("Новая сессия агента", "New agent session"),
       shortcut: `${modSymbol}N`,
       icon: <Plus className="w-3.5 h-3.5" />,
       keywords: "new chat session create новая сессия чат",
@@ -1439,8 +1504,8 @@ export function App() {
     },
     {
       id: "act_new_project",
-      group: "Быстрые действия",
-      label: "Новый проект с рабочей папкой",
+      group: quickActionsGroup,
+      label: L("Новый проект с рабочей папкой", "New project with workspace folder"),
       icon: <FolderPlus className="w-3.5 h-3.5" />,
       keywords: "new project folder новый проект папка",
       onRun: () => {
@@ -1452,15 +1517,17 @@ export function App() {
       ? [
           {
             id: "act_refresh_all",
-            group: "Быстрые действия",
-            label: "Обновить квоты и балансы всех аккаунтов",
+            group: quickActionsGroup,
+            label: L("Обновить квоты и балансы всех аккаунтов", "Refresh all account quotas & balances"),
             icon: <RefreshCw className="w-3.5 h-3.5" />,
             keywords: "refresh quota balance sync обновить квоты баланс",
             onRun: () => {
-              const tid = toast.loading("Обновление квот и балансов...")
+              const tid = toast.loading(L("Обновление квот и балансов...", "Refreshing quotas and balances..."))
               client
                 .post("/api/accounts/refresh-all")
-                .then(() => toast.success("Квоты и балансы обновлены", { id: tid }))
+                .then(() =>
+                  toast.success(L("Квоты и балансы обновлены", "Quotas and balances updated"), { id: tid })
+                )
                 .catch((err) => toast.error(err, { id: tid }))
             },
           },
@@ -1468,8 +1535,8 @@ export function App() {
       : []),
     {
       id: "act_toggle_sessions",
-      group: "Быстрые действия",
-      label: "Скрыть / показать панель сессий",
+      group: quickActionsGroup,
+      label: L("Скрыть / показать панель сессий", "Toggle sessions sidebar"),
       shortcut: `${modSymbol}B`,
       icon: <PanelLeftOpen className="w-3.5 h-3.5" />,
       keywords: "sidebar sessions panel панель сессий",
@@ -1480,8 +1547,8 @@ export function App() {
     },
     {
       id: "act_toggle_sandbox",
-      group: "Быстрые действия",
-      label: "Скрыть / показать песочницу",
+      group: quickActionsGroup,
+      label: L("Скрыть / показать песочницу", "Toggle sandbox inspector"),
       shortcut: `${modSymbol}\\`,
       icon: <PanelRightOpen className="w-3.5 h-3.5" />,
       keywords: "sandbox diff files песочница",
@@ -1492,8 +1559,8 @@ export function App() {
     },
     {
       id: "act_export_md",
-      group: "Быстрые действия",
-      label: "Экспортировать текущий диалог в Markdown (.md)",
+      group: quickActionsGroup,
+      label: L("Экспортировать текущий диалог в Markdown (.md)", "Export current chat to Markdown (.md)"),
       icon: <Download className="w-3.5 h-3.5" />,
       keywords: "export markdown md save download экспорт чат",
       onRun: () => {
@@ -1503,8 +1570,8 @@ export function App() {
     },
     {
       id: "act_export_json",
-      group: "Быстрые действия",
-      label: "Экспортировать полную сессию (.lg-session.json)",
+      group: quickActionsGroup,
+      label: L("Экспортировать полную сессию (.lg-session.json)", "Export full session bundle (.lg-session.json)"),
       icon: <Download className="w-3.5 h-3.5" />,
       keywords: "export json bundle backup session экспорт сессия",
       onRun: () => {
@@ -1514,8 +1581,8 @@ export function App() {
     },
     {
       id: "act_import_sessions",
-      group: "Быстрые действия",
-      label: "Импорт сессий и проектов",
+      group: quickActionsGroup,
+      label: L("Импорт сессий и проектов", "Import sessions & projects"),
       icon: <Download className="w-3.5 h-3.5" />,
       keywords: "import claude codex antigravity gemini copilot zcode opencode импорт сессии проекты",
       onRun: () => {
@@ -1525,16 +1592,16 @@ export function App() {
     },
     {
       id: "act_plugins",
-      group: "Быстрые действия",
-      label: "Открыть плагины и скиллы",
+      group: quickActionsGroup,
+      label: L("Открыть плагины и скиллы", "Open plugins & skills"),
       icon: <Puzzle className="w-3.5 h-3.5" />,
       keywords: "plugins skills claude github плагины скиллы",
       onRun: () => switchTab("plugins"),
     },
     {
       id: "act_settings",
-      group: "Быстрые действия",
-      label: "Открыть настройки приложения и плагинов",
+      group: quickActionsGroup,
+      label: L("Открыть настройки приложения и плагинов", "Open app & plugin settings"),
       shortcut: `${modSymbol},`,
       icon: <Settings className="w-3.5 h-3.5" />,
       keywords: "settings preferences настройки плагины",
@@ -1544,8 +1611,8 @@ export function App() {
       ? [
           {
             id: "act_check_updates",
-            group: "Быстрые действия",
-            label: "Проверить обновления и совместимость версий",
+            group: quickActionsGroup,
+            label: L("Проверить обновления и совместимость версий", "Check updates & version compatibility"),
             icon: <ArrowUpCircle className="w-3.5 h-3.5" />,
             keywords: "update version docker client sync обновления версии",
             onRun: () => {
@@ -1561,16 +1628,16 @@ export function App() {
       : []),
     {
       id: "act_notifications",
-      group: "Быстрые действия",
-      label: "Открыть центр уведомлений",
+      group: quickActionsGroup,
+      label: L("Открыть центр уведомлений", "Open notification center"),
       icon: <Bell className="w-3.5 h-3.5" />,
       keywords: "notifications alerts history уведомления история",
       onRun: () => setNotificationsOpen(true),
     },
     {
       id: "act_shortcuts",
-      group: "Быстрые действия",
-      label: "Горячие клавиши и slash-команды",
+      group: quickActionsGroup,
+      label: L("Горячие клавиши и slash-команды", "Keyboard shortcuts & slash commands"),
       shortcut: `${modSymbol}/`,
       icon: <Keyboard className="w-3.5 h-3.5" />,
       keywords: "hotkeys shortcuts help клавиши справка",
@@ -1582,7 +1649,7 @@ export function App() {
         const Icon = item.icon
         return {
           id: `nav_${item.id}`,
-          group: "Разделы",
+          group: L("Разделы", "Sections"),
           label: item.label,
           shortcut: `${modSymbol}${idx + 1}`,
           icon: <Icon className="w-3.5 h-3.5" />,
@@ -1591,8 +1658,8 @@ export function App() {
       }),
     {
       id: "act_switch_server",
-      group: "Сервер",
-      label: "Сменить сервер",
+      group: L("Сервер", "Server"),
+      label: L("Сменить сервер", "Switch server"),
       subtitle: activeProfile.url,
       icon: <LogOut className="w-3.5 h-3.5" />,
       keywords: "disconnect server logout сервер",
@@ -1615,7 +1682,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              aria-label="Открыть меню навигации"
+              aria-label={L("Открыть меню навигации", "Open navigation menu")}
               className="w-8 h-8 rounded-xl border border-white/[0.09] bg-[#12131d] active:scale-95 flex items-center justify-center text-zinc-200 cursor-pointer shrink-0 transition"
             >
               <Menu className="w-4 h-4" />
@@ -1633,7 +1700,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              aria-label="Команды"
+              aria-label={L("Команды", "Commands")}
               className="w-8 h-8 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
             >
               <Search className="w-3.5 h-3.5" />
@@ -1641,7 +1708,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setNotificationsOpen((v) => !v)}
-              aria-label="Уведомления"
+              aria-label={t("nav.notifications")}
               className="relative w-8 h-8 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
             >
               <Bell className="w-3.5 h-3.5" />
@@ -1654,7 +1721,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setSettingsState({ open: true, section: "app" })}
-              aria-label="Настройки"
+              aria-label={t("nav.settings")}
               className="relative w-8 h-8 rounded-xl border border-white/[0.08] bg-[#12131d] flex items-center justify-center text-zinc-300 cursor-pointer transition"
             >
               <Settings className="w-3.5 h-3.5" />
@@ -1693,7 +1760,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
-                aria-label="Закрыть меню"
+                aria-label={L("Закрыть меню", "Close menu")}
                 className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.07] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1821,7 +1888,7 @@ export function App() {
               type="button"
               onClick={() => navCollapsed && toggleNavCollapsed(false)}
               className={`shrink-0 ${navCollapsed ? "cursor-pointer electron-no-drag" : "pointer-events-none"}`}
-              title={navCollapsed ? "Развернуть меню Lessgravity" : undefined}
+              title={navCollapsed ? L("Развернуть меню Lessgravity", "Expand Lessgravity sidebar") : undefined}
             >
               <LessgravityLogo size={26} />
             </button>
@@ -1838,7 +1905,7 @@ export function App() {
             type="button"
             onClick={() => toggleNavCollapsed(!navCollapsed)}
             className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer electron-no-drag shrink-0"
-            title={navCollapsed ? "Развернуть панель разделов" : "Свернуть в иконки"}
+            title={navCollapsed ? t("sidebar.expand") : t("sidebar.collapse")}
           >
             {navCollapsed ? (
               <PanelLeftOpen className="w-3.5 h-3.5 text-violet-400" />
@@ -1852,7 +1919,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            title={`Командная палитра (${modSymbol}K)`}
+            title={L(`Командная палитра (${modSymbol}K)`, `Command Palette (${modSymbol}K)`)}
             className={`w-full mb-2 flex items-center rounded-xl border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] text-xs text-zinc-400 hover:text-zinc-100 transition cursor-pointer ${
               navCollapsed ? "justify-center px-0 py-2" : "justify-between gap-2 px-3 py-2"
             }`}
@@ -1909,7 +1976,7 @@ export function App() {
             <button
               type="button"
               onClick={() => switchTab("plugins")}
-              title="Плагины и скиллы"
+              title={t("plugins.title")}
               className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
                 tab === "plugins"
                   ? "border-violet-500/45 bg-violet-500/20 text-violet-200"
@@ -1936,7 +2003,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setNotificationsOpen((v) => !v)}
-              title={`Уведомления (${notificationHistory.length})`}
+              title={`${t("nav.notifications")} (${notificationHistory.length})`}
               className={`relative w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
                 notificationsOpen
                   ? "border-violet-500/45 bg-violet-500/20 text-violet-200"
@@ -1953,7 +2020,10 @@ export function App() {
             <button
               type="button"
               onClick={handleDisconnect}
-              title={`Сервер ${activeProfile.name} · v${serverVersionDisplay} (${activeProfile.url}) — нажмите, чтобы сменить сервер`}
+              title={L(
+                `Сервер ${activeProfile.name} · v${serverVersionDisplay} (${activeProfile.url}) — нажмите, чтобы сменить сервер`,
+                `Server ${activeProfile.name} · v${serverVersionDisplay} (${activeProfile.url}) — click to switch server`
+              )}
               className={`w-9 h-9 rounded-xl border bg-[#11121b] hover:border-violet-500/45 hover:bg-violet-500/15 flex flex-col items-center justify-center transition cursor-pointer ${
                 versionsCompatible
                   ? "border-white/[0.08] text-emerald-400"
@@ -2076,7 +2146,7 @@ export function App() {
             <button
               type="button"
               onClick={handleDisconnect}
-              title="Нажмите, чтобы сменить сервер или выйти"
+              title={t("sidebar.switchServer")}
               className={`group w-full text-left rounded-xl border bg-[#11121b] hover:border-violet-500/40 hover:bg-[#151726] p-2 space-y-1 transition cursor-pointer ${
                 versionsCompatible ? "border-white/[0.07]" : "border-amber-500/35"
               }`}
@@ -2189,8 +2259,8 @@ export function App() {
                       }}
                       title={
                         pcBridgeState?.enabled
-                          ? "Выключить PC Bridge"
-                          : "Включить PC Bridge"
+                          ? L("Выключить PC Bridge", "Disable PC Bridge")
+                          : L("Включить PC Bridge", "Enable PC Bridge")
                       }
                       className={`shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded text-[9px] font-semibold cursor-pointer transition ${
                         pcBridgeState?.enabled
@@ -2279,10 +2349,16 @@ export function App() {
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span className="truncate">
-                <strong>Несовместимые версии:</strong> клиент v{clientVersionDisplay} ↔ сервер v
-                {serverVersionDisplay}.
+                <strong>{L("Несовместимые версии:", "Incompatible versions:")}</strong>{" "}
+                {L(
+                  `клиент v${clientVersionDisplay} ↔ сервер v${serverVersionDisplay}.`,
+                  `client v${clientVersionDisplay} ↔ server v${serverVersionDisplay}.`
+                )}
                 {updateStatus?.recommendedCommonVersion
-                  ? ` Доступна общая версия v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}.`
+                  ? L(
+                      ` Доступна общая версия v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}.`,
+                      ` Common version v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)} is available.`
+                    )
                   : ""}
               </span>
             </div>
@@ -2298,13 +2374,19 @@ export function App() {
                 >
                   {isClientUpdateBusy
                     ? clientUpdateProgress?.status === "downloading" && clientUpdateProgress.percent > 0
-                      ? `Загрузка v${formatTwoDigitVersion(clientUpdateProgress.version)} (${clientUpdateProgress.percent}%)`
-                      : clientUpdateProgress?.message || "Установка клиента..."
+                      ? L(
+                          `Загрузка v${formatTwoDigitVersion(clientUpdateProgress.version)} (${clientUpdateProgress.percent}%)`,
+                          `Downloading v${formatTwoDigitVersion(clientUpdateProgress.version)} (${clientUpdateProgress.percent}%)`
+                        )
+                      : clientUpdateProgress?.message || L("Установка клиента...", "Installing client...")
                     : isDockerUpdateBusy
-                      ? dockerUpdateProgress?.message || "Обновление Docker..."
+                      ? dockerUpdateProgress?.message || L("Обновление Docker...", "Updating Docker...")
                       : syncingMismatch
-                        ? "Обновление..."
-                        : `Обновить до v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}`}
+                        ? L("Обновление...", "Updating...")
+                        : L(
+                            `Обновить до v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}`,
+                            `Update to v${formatTwoDigitVersion(updateStatus.recommendedCommonVersion)}`
+                          )}
                 </button>
               )}
               {canManageUpdates && (
@@ -2316,14 +2398,14 @@ export function App() {
                   }}
                   className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-amber-100 text-[11px] transition cursor-pointer"
                 >
-                  Настройки версий
+                  {L("Настройки версий", "Version settings")}
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setUpdateBannerDismissed(true)}
                 className="p-1 rounded-lg text-amber-300/70 hover:text-amber-100 cursor-pointer"
-                title="Скрыть уведомление"
+                title={L("Скрыть уведомление", "Dismiss banner")}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -2333,7 +2415,7 @@ export function App() {
         <div className="flex-1 min-h-0 relative overflow-hidden">
         {mountedTabs.workspace && (
           <div className={tab === "workspace" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ErrorBoundary sectionName="Агент">
+            <ErrorBoundary sectionName={t("nav.workspace")}>
               <WorkspaceView
                 client={client}
                 isAdmin={isAdmin}
@@ -2353,20 +2435,20 @@ export function App() {
             <BootSplash
               variant="panel"
               title="Lessgravity"
-              subtitle="Загрузка раздела..."
+              subtitle={L("Загрузка раздела...", "Loading section...")}
             />
           }
         >
         {mountedTabs.dashboard && (
           <div className={tab === "dashboard" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ErrorBoundary sectionName="Обзор квот">
+            <ErrorBoundary sectionName={t("nav.dashboard")}>
               <DashboardView client={client} isAdmin={isAdmin} onNavigate={(next) => switchTab(next)} />
             </ErrorBoundary>
           </div>
         )}
         {mountedTabs.accounts && (
           <div className={tab === "accounts" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ErrorBoundary sectionName="Аккаунты">
+            <ErrorBoundary sectionName={t("nav.accounts")}>
               <AccountsView
                 client={client}
                 isAdmin={isAdmin}
@@ -2378,7 +2460,7 @@ export function App() {
         )}
         {mountedTabs.proxies && canManageProxies && (
           <div className={tab === "proxies" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ErrorBoundary sectionName="Прокси">
+            <ErrorBoundary sectionName={t("nav.proxies")}>
               <ProxiesView
                 client={client}
                 isAdmin={isAdmin}
@@ -2389,7 +2471,7 @@ export function App() {
         )}
         {mountedTabs.gateway && (
           <div className={tab === "gateway" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ErrorBoundary sectionName="API Шлюз">
+            <ErrorBoundary sectionName={t("nav.gateway")}>
               <GatewayView
                 client={client}
                 isAdmin={isAdmin}
@@ -2401,14 +2483,14 @@ export function App() {
         )}
         {mountedTabs.monitor && (
           <div className={tab === "monitor" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ErrorBoundary sectionName="Мониторинг">
+            <ErrorBoundary sectionName={t("nav.monitor")}>
               <MonitorView client={client} isAdmin={isAdmin} />
             </ErrorBoundary>
           </div>
         )}
         {mountedTabs.plugins && (
           <div className={tab === "plugins" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ErrorBoundary sectionName="Плагины">
+            <ErrorBoundary sectionName={t("nav.plugins")}>
               <PluginsView
                 client={client}
                 isAdmin={isAdmin}
@@ -2426,7 +2508,7 @@ export function App() {
         )}
         {mountedTabs.admin && isAdmin && (
           <div className={tab === "admin" ? "h-full w-full lg-view-enter" : "hidden"}>
-            <ErrorBoundary sectionName="Админка">
+            <ErrorBoundary sectionName={t("nav.admin")}>
               <AdminView
                 client={client}
                 auth={auth}
@@ -2458,7 +2540,7 @@ export function App() {
         onClose={() => setNotificationsOpen(false)}
       />
       <ErrorBoundary
-        sectionName="Настройки"
+        sectionName={t("nav.settings")}
         overlay
         onReset={() => setSettingsState((prev) => ({ ...prev, open: false }))}
         onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
@@ -2469,8 +2551,8 @@ export function App() {
               <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center">
                 <BootSplash
                   variant="panel"
-                  title="Настройки"
-                  subtitle="Загрузка параметров..."
+                  title={t("nav.settings")}
+                  subtitle={L("Загрузка параметров...", "Loading settings...")}
                 />
               </div>
             }
@@ -2508,7 +2590,7 @@ export function App() {
           overlay
           fading={workspaceReady}
           title={activeProfile.name || "Lessgravity"}
-          subtitle="Загрузка проектов, сессий и истории..."
+          subtitle={L("Загрузка проектов, сессий и истории...", "Loading projects, sessions & history...")}
         />
       )}
     </div>

@@ -22,6 +22,7 @@ import {
 import type { AgentProject, AgentSession } from "../../types"
 import { copyText, openContextMenu, type ContextMenuItem } from "../ContextMenu"
 import { BootSplash } from "../BootSplash"
+import { useI18n } from "../../i18n"
 
 const SESSIONS_DRAG_MIME = "application/x-lessgravity-session-ids"
 
@@ -60,33 +61,38 @@ function SessionRow({
   onDelete,
   onBatchDelete,
 }: SessionRowProps) {
+  const { L } = useI18n()
   const iconCls = compact ? "w-3 h-3" : "w-3.5 h-3.5"
   const bulkTargets =
     selected && selectedIds.size > 1 ? Array.from(selectedIds) : [session.id]
 
   const buildMenuItems = (): ContextMenuItem[] => {
     const items: ContextMenuItem[] = [
-      { label: "Открыть сессию", onSelect: () => onToggleSelect(session.id, false) },
+      { label: L("Открыть сессию", "Open session"), onSelect: () => onToggleSelect(session.id, false) },
       {
-        label: selectionMode ? (selected ? "Снять выделение" : "Отметить сессию") : "Выбрать несколько",
+        label: selectionMode
+          ? selected
+            ? L("Снять выделение", "Deselect")
+            : L("Отметить сессию", "Select session")
+          : L("Выбрать несколько", "Select multiple"),
         icon: selected ? <Square className={iconCls} /> : <CheckSquare className={iconCls} />,
         onSelect: () => onEnterSelectionMode(session.id),
       },
       {
-        label: "Копировать название",
+        label: L("Копировать название", "Copy title"),
         icon: <CopyIcon className={iconCls} />,
-        onSelect: () => copyText(session.title, "Название скопировано"),
+        onSelect: () => copyText(session.title, L("Название скопировано", "Title copied")),
       },
       {
-        label: "Копировать ID",
+        label: L("Копировать ID", "Copy ID"),
         hint: session.id.slice(0, 10),
-        onSelect: () => copyText(session.id, "ID скопирован"),
+        onSelect: () => copyText(session.id, L("ID скопирован", "ID copied")),
       },
     ]
 
     if (onExportBundle) {
       items.push({
-        label: "Экспорт (.lg-session.json)",
+        label: L("Экспорт (.lg-session.json)", "Export (.lg-session.json)"),
         icon: <FileJson className={iconCls} />,
         onSelect: () => onExportBundle(session.id),
       })
@@ -96,7 +102,7 @@ function SessionRow({
       const targetLabelSuffix = bulkTargets.length > 1 ? ` (${bulkTargets.length})` : ""
       if (session.projectId || bulkTargets.length > 1) {
         items.push({
-          label: `Переместить${targetLabelSuffix} → Общие сессии`,
+          label: `${L("Переместить", "Move")}${targetLabelSuffix} → ${L("Общие сессии", "General sessions")}`,
           separatorBefore: true,
           icon: <FolderInput className={iconCls} />,
           onSelect: () => onMoveSessions(bulkTargets, null),
@@ -105,7 +111,7 @@ function SessionRow({
       const otherProjects = projects.filter((p) => bulkTargets.length > 1 || p.id !== session.projectId)
       otherProjects.slice(0, 5).forEach((p, idx) => {
         items.push({
-          label: `Переместить${targetLabelSuffix} → ${p.name}`,
+          label: `${L("Переместить", "Move")}${targetLabelSuffix} → ${p.name}`,
           separatorBefore: idx === 0 && !session.projectId && bulkTargets.length === 1,
           icon: <Folder className={iconCls} />,
           onSelect: () => onMoveSessions(bulkTargets, p.id),
@@ -113,7 +119,7 @@ function SessionRow({
       })
       if (otherProjects.length > 5) {
         items.push({
-          label: `Выбрать проект для перемещения${targetLabelSuffix}...`,
+          label: `${L("Выбрать проект для перемещения", "Choose project to move to")}${targetLabelSuffix}...`,
           icon: <FolderInput className={iconCls} />,
           onSelect: () => onEnterSelectionMode(session.id, true),
         })
@@ -121,7 +127,7 @@ function SessionRow({
     }
 
     items.push({
-      label: "Настройки сессии",
+      label: L("Настройки сессии", "Session settings"),
       separatorBefore: true,
       icon: <Settings2 className={iconCls} />,
       onSelect: () => onOpenSettings(session),
@@ -129,14 +135,14 @@ function SessionRow({
 
     if (bulkTargets.length > 1 && onBatchDelete) {
       items.push({
-        label: `Удалить выбранные (${bulkTargets.length})`,
+        label: `${L("Удалить выбранные", "Delete selected")} (${bulkTargets.length})`,
         danger: true,
         icon: <Trash2 className={iconCls} />,
         onSelect: () => onBatchDelete(bulkTargets),
       })
     } else {
       items.push({
-        label: "Удалить сессию",
+        label: L("Удалить сессию", "Delete session"),
         danger: true,
         icon: <Trash2 className={iconCls} />,
         onSelect: () => onDelete(session.id),
@@ -175,7 +181,7 @@ function SessionRow({
             onToggleSelect(session.id, e.shiftKey)
           }}
           className="p-0.5 text-zinc-300 hover:text-white shrink-0 cursor-pointer"
-          title={selected ? "Снять выделение" : "Выбрать сессию"}
+          title={selected ? L("Снять выделение", "Deselect") : L("Выбрать сессию", "Select session")}
         >
           {selected ? (
             <CheckSquare className="w-3.5 h-3.5 text-white" />
@@ -212,7 +218,7 @@ function SessionRow({
               onOpenSettings(session)
             }}
             className="p-1 rounded text-zinc-400 hover:text-white transition cursor-pointer"
-            title="Настройки сессии"
+            title={L("Настройки сессии", "Session settings")}
           >
             <Settings2 className={iconCls} />
           </button>
@@ -223,7 +229,7 @@ function SessionRow({
               onDelete(session.id)
             }}
             className="p-1 rounded text-zinc-500 hover:text-rose-400 transition cursor-pointer"
-            title="Удалить сессию"
+            title={L("Удалить сессию", "Delete session")}
           >
             <Trash2 className={iconCls} />
           </button>
@@ -288,6 +294,7 @@ export function SessionsSidebar({
   onRetry,
   onClose,
 }: SessionsSidebarProps) {
+  const { L } = useI18n()
   const [selectionMode, setSelectionMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [lastClickedId, setLastClickedId] = useState<string | null>(null)
@@ -479,7 +486,7 @@ export function SessionsSidebar({
       <div className="px-3 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Cloud className="w-4 h-4 text-zinc-300 shrink-0" />
-          <span className="text-xs font-semibold text-zinc-200 truncate">Проекты и сессии</span>
+          <span className="text-xs font-semibold text-zinc-200 truncate">{L("Проекты и сессии", "Projects & Sessions")}</span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           {sessions.length > 0 && (
@@ -494,7 +501,7 @@ export function SessionsSidebar({
                   ? "bg-white text-black border-white"
                   : "bg-white/[0.04] hover:bg-white/[0.09] text-zinc-300 border-white/[0.08]"
               }`}
-              title={selectionMode ? "Выйти из режима выбора" : "Выбрать несколько сессий"}
+              title={selectionMode ? L("Выйти из режима выбора", "Exit selection mode") : L("Выбрать несколько сессий", "Select multiple sessions")}
             >
               <CheckSquare className="w-3.5 h-3.5" />
             </button>
@@ -504,7 +511,7 @@ export function SessionsSidebar({
               type="button"
               onClick={onOpenImport}
               className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.09] transition cursor-pointer"
-              title="Импорт сессий и проектов"
+              title={L("Импорт сессий и проектов", "Import sessions & projects")}
             >
               <Download className="w-3.5 h-3.5" />
             </button>
@@ -513,7 +520,7 @@ export function SessionsSidebar({
             type="button"
             onClick={() => onOpenProjectModal(null)}
             className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.09] transition cursor-pointer"
-            title="Новый проект"
+            title={L("Новый проект", "New project")}
           >
             <FolderPlus className="w-3.5 h-3.5" />
           </button>
@@ -521,7 +528,7 @@ export function SessionsSidebar({
             type="button"
             onClick={() => onCreateSession(null)}
             className="p-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white border border-white/[0.12] transition cursor-pointer"
-            title="Новая общая сессия"
+            title={L("Новая общая сессия", "New general session")}
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -529,7 +536,7 @@ export function SessionsSidebar({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer"
-            title="Скрыть панель сессий"
+            title={L("Скрыть панель сессий", "Hide sessions sidebar")}
           >
             <PanelLeftClose className="w-3.5 h-3.5" />
           </button>
@@ -543,7 +550,7 @@ export function SessionsSidebar({
             <input
               value={sessionSearch}
               onChange={(e) => onSessionSearchChange(e.target.value)}
-              placeholder="Фильтр..."
+              placeholder={L("Фильтр...", "Filter...")}
               className="w-full rounded-lg bg-[#06070b] border border-white/[0.08] pl-6 pr-2 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
             />
           </div>
@@ -551,11 +558,11 @@ export function SessionsSidebar({
             value={sessionSort}
             onChange={(e) => onSessionSortChange(e.target.value as "updated" | "name" | "active")}
             className="rounded-lg bg-[#06070b] border border-white/[0.08] px-1.5 py-1 text-[10px] text-zinc-400 focus:outline-none cursor-pointer shrink-0"
-            title="Сортировка сессий"
+            title={L("Сортировка сессий", "Sort sessions")}
           >
-            <option value="updated">Новые</option>
-            <option value="active">Активные</option>
-            <option value="name">А–Я</option>
+            <option value="updated">{L("Новые", "Newest")}</option>
+            <option value="active">{L("Активные", "Active")}</option>
+            <option value="name">{L("А–Я", "A–Z")}</option>
           </select>
         </div>
       )}
@@ -565,11 +572,11 @@ export function SessionsSidebar({
           <BootSplash
             variant="compact"
             title="Lessgravity"
-            subtitle="Загрузка сессий..."
+            subtitle={L("Загрузка сессий...", "Loading sessions...")}
           />
         ) : !loading && error && projects.length === 0 && sessions.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-zinc-400 space-y-3 lg-view-reveal">
-            <div className="text-zinc-300 font-medium">Не удалось загрузить сессии</div>
+            <div className="text-zinc-300 font-medium">{L("Не удалось загрузить сессии", "Failed to load sessions")}</div>
             <div className="text-[11px] text-zinc-500 break-words">{error}</div>
             {onRetry && (
               <button
@@ -577,13 +584,13 @@ export function SessionsSidebar({
                 onClick={onRetry}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200 border border-white/[0.1] text-[11px] font-medium transition cursor-pointer"
               >
-                Повторить
+                {L("Повторить", "Retry")}
               </button>
             )}
           </div>
         ) : projects.length === 0 && sessions.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-zinc-500 space-y-3">
-            <div>Нет сессий</div>
+            <div>{L("Нет сессий", "No sessions")}</div>
             {onOpenImport && (
               <button
                 type="button"
@@ -591,7 +598,7 @@ export function SessionsSidebar({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/[0.12] text-[11px] font-medium transition cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                Импорт сессий
+                {L("Импорт сессий", "Import sessions")}
               </button>
             )}
           </div>
@@ -636,7 +643,11 @@ export function SessionsSidebar({
                             handleToggleGroup(projSessionIds)
                           }}
                           className="p-0.5 text-zinc-300 hover:text-white shrink-0 cursor-pointer"
-                          title={projAllSel ? "Снять выбор проекта" : "Выбрать все сессии проекта"}
+                          title={
+                            projAllSel
+                              ? L("Снять выбор проекта", "Deselect project sessions")
+                              : L("Выбрать все сессии проекта", "Select all project sessions")
+                          }
                         >
                           {projAllSel ? (
                             <CheckSquare className="w-3.5 h-3.5 text-white" />
@@ -676,7 +687,7 @@ export function SessionsSidebar({
                         type="button"
                         onClick={() => onCreateSession(proj.id)}
                         className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.1] transition cursor-pointer"
-                        title={`Новая сессия в проекте «${proj.name}»`}
+                        title={L(`Новая сессия в проекте «${proj.name}»`, `New session in "${proj.name}"`)}
                       >
                         <Plus className="w-3 h-3" />
                       </button>
@@ -684,7 +695,7 @@ export function SessionsSidebar({
                         type="button"
                         onClick={() => onOpenProjectModal(proj)}
                         className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.08] transition cursor-pointer"
-                        title={`Настройки проекта «${proj.name}»`}
+                        title={L(`Настройки проекта «${proj.name}»`, `Settings for "${proj.name}"`)}
                       >
                         <Settings2 className="w-3 h-3" />
                       </button>
@@ -699,7 +710,7 @@ export function SessionsSidebar({
                           onClick={() => onCreateSession(proj.id)}
                           className="w-full text-left px-2.5 py-1.5 rounded-lg text-[10px] text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.03] transition cursor-pointer"
                         >
-                          + Создать первую сессию...
+                          {L("+ Создать первую сессию...", "+ Create first session...")}
                         </button>
                       ) : (
                         projSessions.map((s) => (
@@ -761,7 +772,10 @@ export function SessionsSidebar({
                         ? "bg-white/[0.12] border-white/[0.45] ring-1 ring-white/30"
                         : "bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06]"
                     }`}
-                    title="Общие сессии (без привязки к проекту — независимые настройки)"
+                    title={L(
+                      "Общие сессии (без привязки к проекту — независимые настройки)",
+                      "General sessions (not linked to a project — independent settings)"
+                    )}
                   >
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       {selectionMode && unassignedIds.length > 0 && (
@@ -774,8 +788,8 @@ export function SessionsSidebar({
                           className="p-0.5 text-zinc-300 hover:text-white shrink-0 cursor-pointer"
                           title={
                             unassignedAllSel
-                              ? "Снять выбор общих сессий"
-                              : "Выбрать все общие сессии"
+                              ? L("Снять выбор общих сессий", "Deselect general sessions")
+                              : L("Выбрать все общие сессии", "Select all general sessions")
                           }
                         >
                           {unassignedAllSel ? (
@@ -799,7 +813,7 @@ export function SessionsSidebar({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="text-[11px] font-semibold text-zinc-100 truncate">
-                          Общие сессии
+                          {L("Общие сессии", "General sessions")}
                         </div>
                       </div>
                     </div>
@@ -811,7 +825,7 @@ export function SessionsSidebar({
                         type="button"
                         onClick={() => onCreateSession(null)}
                         className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.1] transition cursor-pointer"
-                        title="Новая общая сессия"
+                        title={L("Новая общая сессия", "New general session")}
                       >
                         <Plus className="w-3 h-3" />
                       </button>
@@ -835,8 +849,8 @@ export function SessionsSidebar({
                           }`}
                         >
                           {isGeneralDropTarget
-                            ? "Отпустите, чтобы перенести в Общие сессии"
-                            : "+ Создать первую сессию..."}
+                            ? L("Отпустите, чтобы перенести в Общие сессии", "Drop to move to General sessions")
+                            : L("+ Создать первую сессию...", "+ Create first session...")}
                         </button>
                       ) : (
                         unassigned.map((s) => (
@@ -887,7 +901,10 @@ export function SessionsSidebar({
           {moveMenuOpen && selectedIds.size > 0 && onBatchMoveSessions && (
             <div className="absolute bottom-full left-2 right-2 mb-1.5 rounded-xl border border-white/[0.14] bg-[#0e1017] shadow-2xl p-1.5 max-h-56 overflow-y-auto z-30 space-y-0.5">
               <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                Переместить {selectedIds.size} сессий в:
+                {L(
+                  `Переместить ${selectedIds.size} сессий в:`,
+                  `Move ${selectedIds.size} ${selectedIds.size === 1 ? "session" : "sessions"} to:`
+                )}
               </div>
               <button
                 type="button"
@@ -896,7 +913,7 @@ export function SessionsSidebar({
                 className="w-full text-left px-2 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
                 <FolderInput className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                <span className="truncate">Общие сессии (без проекта)</span>
+                <span className="truncate">{L("Общие сессии (без проекта)", "General sessions (no project)")}</span>
               </button>
               {projects.map((p) => (
                 <button
@@ -915,7 +932,7 @@ export function SessionsSidebar({
 
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <span className="text-zinc-300 font-medium">
-              Выбрано: <strong className="text-white">{selectedIds.size}</strong>
+              {L("Выбрано:", "Selected:")} <strong className="text-white">{selectedIds.size}</strong>
             </span>
             <div className="flex items-center gap-1.5">
               <button
@@ -927,13 +944,13 @@ export function SessionsSidebar({
                 }
                 className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
               >
-                {allFilteredSelected ? "Сброс" : "Все"}
+                {allFilteredSelected ? L("Сброс", "Reset") : L("Все", "All")}
               </button>
               <button
                 type="button"
                 onClick={clearSelection}
                 className="p-0.5 rounded text-zinc-500 hover:text-white cursor-pointer"
-                title="Закрыть режим выбора"
+                title={L("Закрыть режим выбора", "Exit selection mode")}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -953,7 +970,7 @@ export function SessionsSidebar({
                   className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-xs text-zinc-100 cursor-pointer disabled:opacity-40"
                 >
                   <FolderInput className="w-3.5 h-3.5" />
-                  <span>Переместить</span>
+                  <span>{L("Переместить", "Move")}</span>
                 </button>
               )}
               {onBatchDeleteSessions && (
@@ -975,7 +992,11 @@ export function SessionsSidebar({
                   }`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>{confirmDelete ? `Подтвердить (${selectedIds.size})` : "Удалить"}</span>
+                  <span>
+                    {confirmDelete
+                      ? `${L("Подтвердить", "Confirm")} (${selectedIds.size})`
+                      : L("Удалить", "Delete")}
+                  </span>
                 </button>
               )}
             </div>

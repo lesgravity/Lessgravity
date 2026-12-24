@@ -9,6 +9,7 @@ import type {
   UnifiedModel,
 } from "../../types"
 import { formatTokenCount } from "../../utils/format"
+import { getLocale, tr } from "../../i18n"
 
 export { formatTokenCount }
 
@@ -75,31 +76,73 @@ export function contextTone(percent: number, autoAtPct = 0.75): ContextTone {
   return "ok"
 }
 
-export const EFFORT_META: Record<EffortLevel, { short: string; label: string; desc: string }> = {
-  minimal: { short: "Min", label: "Minimal", desc: "Минимальное размышление, максимальная скорость" },
-  low: { short: "Low", label: "Low", desc: "Быстрый ответ с лёгким анализом" },
-  medium: { short: "Med", label: "Medium", desc: "Сбалансированное соотношение скорости и глубины" },
-  high: { short: "High", label: "High", desc: "Глубокое рассуждение для сложных задач" },
-  xhigh: { short: "XHigh", label: "Extra High", desc: "Максимальная глубина анализа и верификации" },
-  max: { short: "Max", label: "Max", desc: "Полный лимит размышлений без ограничений" },
+export function getEffortMeta(): Record<EffortLevel, { short: string; label: string; desc: string }> {
+  return {
+    minimal: {
+      short: "Min",
+      label: "Minimal",
+      desc: tr("Минимальное размышление, максимальная скорость", "Minimal reasoning, maximum speed"),
+    },
+    low: {
+      short: "Low",
+      label: "Low",
+      desc: tr("Быстрый ответ с лёгким анализом", "Fast response with light analysis"),
+    },
+    medium: {
+      short: "Med",
+      label: "Medium",
+      desc: tr("Сбалансированное соотношение скорости и глубины", "Balanced speed and depth"),
+    },
+    high: {
+      short: "High",
+      label: "High",
+      desc: tr("Глубокое рассуждение для сложных задач", "Deep reasoning for complex tasks"),
+    },
+    xhigh: {
+      short: "XHigh",
+      label: "Extra High",
+      desc: tr("Максимальная глубина анализа и верификации", "Maximum depth of analysis and verification"),
+    },
+    max: {
+      short: "Max",
+      label: "Max",
+      desc: tr("Полный лимит размышлений без ограничений", "Full reasoning budget with no cap"),
+    },
+  }
 }
 
-export const SLASH_COMMANDS = [
-  { cmd: "/new", desc: "Создать новую сессию" },
-  { cmd: "/clear", desc: "Новая сессия в текущем проекте" },
-  { cmd: "/model", desc: "Выбрать модель" },
-  { cmd: "/compact", desc: "Сжать контекст и подвести итог" },
-  { cmd: "/settings", desc: "Настройки текущей сессии" },
-  { cmd: "/export", desc: "Экспорт диалога в Markdown (.md)" },
-  { cmd: "/stop", desc: "Остановить выполнение агента" },
-] as const
+export function getSlashCommands() {
+  return [
+    { cmd: "/new", desc: tr("Создать новую сессию", "Create a new session") },
+    { cmd: "/clear", desc: tr("Новая сессия в текущем проекте", "New session in current project") },
+    { cmd: "/model", desc: tr("Выбрать модель", "Select model") },
+    { cmd: "/compact", desc: tr("Сжать контекст и подвести итог", "Compact context and summarize") },
+    { cmd: "/settings", desc: tr("Настройки текущей сессии", "Current session settings") },
+    { cmd: "/export", desc: tr("Экспорт диалога в Markdown (.md)", "Export conversation to Markdown (.md)") },
+    { cmd: "/stop", desc: tr("Остановить выполнение агента", "Stop agent execution") },
+  ] as const
+}
 
-export const SAMPLE_PROMPTS = [
-  "Проанализируй структуру проекта в песочнице и предложи план улучшений",
-  "Напиши скрипт и проверь его тестами в серверной песочнице",
-  "Проверь доступность локального сервиса на моём ПК (с запросом подтверждения)",
-  "Сравни подходы к архитектуре и создай прототип модуля",
-] as const
+export function getSamplePrompts(): readonly string[] {
+  return [
+    tr(
+      "Проанализируй структуру проекта в песочнице и предложи план улучшений",
+      "Analyze the project structure in the sandbox and propose an improvement plan"
+    ),
+    tr(
+      "Напиши скрипт и проверь его тестами в серверной песочнице",
+      "Write a script and verify it with tests in the server sandbox"
+    ),
+    tr(
+      "Проверь доступность локального сервиса на моём ПК (с запросом подтверждения)",
+      "Check the availability of a local service on my PC (with confirmation)"
+    ),
+    tr(
+      "Сравни подходы к архитектуре и создай прототип модуля",
+      "Compare architecture approaches and build a module prototype"
+    ),
+  ]
+}
 
 const TEXT_EXT_RE =
   /\.(txt|md|markdown|json|jsonl|ya?ml|toml|ini|cfg|conf|env|xml|svg|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|py|pyw|go|rs|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|rb|php|sh|bash|zsh|fish|ps1|bat|sql|graphql|gql|csv|tsv|log|dockerfile|makefile|gitignore|dockerignore|editorconfig|lock)$/i
@@ -129,7 +172,8 @@ function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result || ""))
-    reader.onerror = () => reject(new Error(`Не удалось прочитать файл ${file.name}`))
+    reader.onerror = () =>
+      reject(new Error(tr(`Не удалось прочитать файл ${file.name}`, `Failed to read file ${file.name}`)))
     reader.readAsDataURL(file)
   })
 }
@@ -218,21 +262,31 @@ export async function readFilesAsAttachments(
 
   const remainingSlots = MAX_CHAT_ATTACHMENTS - existingCount
   if (remainingSlots <= 0) {
-    toast.warning(`Можно прикрепить не более ${MAX_CHAT_ATTACHMENTS} файлов к одному сообщению`)
+    toast.warning(
+      tr(
+        `Можно прикрепить не более ${MAX_CHAT_ATTACHMENTS} файлов к одному сообщению`,
+        `You can attach up to ${MAX_CHAT_ATTACHMENTS} files per message`
+      )
+    )
     return []
   }
 
   const toProcess = arr.slice(0, remainingSlots)
   if (arr.length > remainingSlots) {
     toast.warning(
-      `Добавлены первые ${remainingSlots} из ${arr.length} файлов (лимит ${MAX_CHAT_ATTACHMENTS})`
+      tr(
+        `Добавлены первые ${remainingSlots} из ${arr.length} файлов (лимит ${MAX_CHAT_ATTACHMENTS})`,
+        `Added first ${remainingSlots} of ${arr.length} files (limit ${MAX_CHAT_ATTACHMENTS})`
+      )
     )
   }
 
   const created: ChatAttachment[] = []
   for (const f of toProcess) {
     if (f.size > MAX_ATTACHMENT_BYTES) {
-      toast.error(`Файл «${f.name}» превышает лимит 15 МБ`)
+      toast.error(
+        tr(`Файл «${f.name}» превышает лимит 15 МБ`, `File "${f.name}" exceeds the 15 MB limit`)
+      )
       continue
     }
     const mime = f.type || "application/octet-stream"
@@ -281,7 +335,7 @@ export async function readFilesAsAttachments(
         })
       }
     } catch (err) {
-      toast.error(err, `Ошибка чтения ${f.name}`)
+      toast.error(err, tr(`Ошибка чтения ${f.name}`, `Failed to read ${f.name}`))
     }
   }
   return created
@@ -296,22 +350,29 @@ export function exportSessionToMarkdown(
   const lines: string[] = [
     `# ${session.title}`,
     "",
-    `- Модель: \`${session.model}\``,
-    ...(project ? [`- Проект: **${project.name}**`] : []),
-    `- Дата экспорта: ${new Date().toLocaleString()}`,
+    `- ${tr("Модель", "Model")}: \`${session.model}\``,
+    ...(project ? [`- ${tr("Проект", "Project")}: **${project.name}**`] : []),
+    `- ${tr("Дата экспорта", "Export date")}: ${new Date().toLocaleString(getLocale())}`,
     "",
     "---",
     "",
   ]
   for (const m of messages) {
     if (m.role === "user") {
-      lines.push("## Пользователь", "", m.content, "")
+      lines.push(`## ${tr("Пользователь", "User")}`, "", m.content, "")
     } else if (m.role === "assistant") {
       if (m.thinking?.trim()) {
-        lines.push("<details><summary>Размышления</summary>", "", m.thinking.trim(), "", "</details>", "")
+        lines.push(
+          `<details><summary>${tr("Размышления", "Reasoning")}</summary>`,
+          "",
+          m.thinking.trim(),
+          "",
+          "</details>",
+          ""
+        )
       }
       if (m.content?.trim()) {
-        lines.push(`## Агент (${m.model || session.model})`, "", m.content, "")
+        lines.push(`## ${tr("Агент", "Agent")} (${m.model || session.model})`, "", m.content, "")
       }
     }
   }
@@ -323,5 +384,5 @@ export function exportSessionToMarkdown(
   a.download = `${slug}-${Date.now()}.md`
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
-  toast.success("Диалог экспортирован в Markdown")
+  toast.success(tr("Диалог экспортирован в Markdown", "Conversation exported to Markdown"))
 }

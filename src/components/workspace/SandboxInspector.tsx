@@ -48,6 +48,7 @@ import { MarkdownContent } from "../MarkdownContent"
 import { copyText, openContextMenu } from "../ContextMenu"
 import { toast } from "../../toast"
 import { BootSplash } from "../BootSplash"
+import { useI18n } from "../../i18n"
 
 export type SandboxPreviewKind =
   | "text"
@@ -312,6 +313,7 @@ export function SandboxInspector({
   projectRootPath,
   sandboxPath,
 }: SandboxInspectorProps) {
+  const { L } = useI18n()
   const [internalTab, setInternalTab] = useState<"files" | "terminals" | "subagents">(
     canUseSandbox ? "files" : "subagents"
   )
@@ -439,10 +441,10 @@ export function SandboxInspector({
         : "linux")
   const revealLabel =
     desktopPlatform === "darwin"
-      ? "Показать в Finder"
+      ? L("Показать в Finder", "Reveal in Finder")
       : desktopPlatform === "win32"
-        ? "Показать в Проводнике"
-        : "Показать в файловом менеджере"
+        ? L("Показать в Проводнике", "Show in File Explorer")
+        : L("Показать в файловом менеджере", "Reveal in File Manager")
 
   async function handleRevealInFolder(node: TreeNode) {
     if (!activeSessionId || !window.lessgravityDesktop?.revealSandboxFile) return
@@ -464,7 +466,7 @@ export function SandboxInspector({
       authToken: client.apiKey,
     })
     if (!res?.ok) {
-      toast.error(res?.error || "Не удалось открыть расположение файла")
+      toast.error(res?.error || L("Не удалось открыть расположение файла", "Failed to reveal file location"))
     }
   }
 
@@ -483,7 +485,7 @@ export function SandboxInspector({
                   event,
                   [
                     {
-                      label: isOpen ? "Свернуть папку" : "Развернуть папку",
+                      label: isOpen ? L("Свернуть папку", "Collapse folder") : L("Развернуть папку", "Expand folder"),
                       onSelect: () => toggleDir(node.path),
                     },
                     ...(window.lessgravityDesktop?.revealSandboxFile
@@ -498,17 +500,24 @@ export function SandboxInspector({
                         ]
                       : []),
                     {
-                      label: "Копировать путь",
+                      label: L("Копировать путь", "Copy path"),
                       icon: <Link2 className="w-3.5 h-3.5" />,
-                      onSelect: () => copyText(node.path, "Путь скопирован"),
+                      onSelect: () => copyText(node.path, L("Путь скопирован", "Path copied")),
                     },
                     {
-                      label: "Удалить папку со всем содержимым",
+                      label: L("Удалить папку со всем содержимым", "Delete folder and all contents"),
                       separatorBefore: true,
                       danger: true,
                       disabled: isTemp,
                       onSelect: () => {
-                        if (window.confirm(`Удалить папку «${node.path}» со всем содержимым?`)) {
+                        if (
+                          window.confirm(
+                            L(
+                              `Удалить папку «${node.path}» со всем содержимым?`,
+                              `Delete folder "${node.path}" and all its contents?`
+                            )
+                          )
+                        ) {
                           onDeleteFile(node.path)
                         }
                       },
@@ -553,16 +562,22 @@ export function SandboxInspector({
                   type="button"
                   onClick={() => {
                     const ok = window.confirm(
-                      `Удалить папку «${node.path}» со всем содержимым?${
+                      `${L(
+                        `Удалить папку «${node.path}» со всем содержимым?`,
+                        `Delete folder "${node.path}" and all its contents?`
+                      )}${
                         node.children.some((c) => c.type === "file" && c.tracked)
-                          ? "\nОтслеживаемые файлы будут удалены и с ПК."
+                          ? L(
+                              "\nОтслеживаемые файлы будут удалены и с ПК.",
+                              "\nTracked files will also be deleted from your PC."
+                            )
                           : ""
                       }`
                     )
                     if (ok) onDeleteFile(node.path)
                   }}
                   className="hidden group-hover:inline-flex p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
-                  title="Удалить папку со всем содержимым"
+                  title={L("Удалить папку со всем содержимым", "Delete folder and all contents")}
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -580,7 +595,7 @@ export function SandboxInspector({
                     style={{ paddingLeft: indentPx + 22 }}
                     className="py-1 text-[11px] italic text-zinc-600"
                   >
-                    Пусто
+                    {L("Пусто", "Empty")}
                   </div>
                 ) : (
                   renderNodes(node.children, depth + 1)
@@ -607,17 +622,17 @@ export function SandboxInspector({
               event,
               [
                 {
-                  label: "Открыть предпросмотр",
+                  label: L("Открыть предпросмотр", "Open preview"),
                   icon: <Eye className="w-3.5 h-3.5" />,
                   onSelect: () => onOpenFile(node.path, node.size),
                 },
                 {
-                  label: "Прикрепить в чат",
+                  label: L("Прикрепить в чат", "Attach to chat"),
                   icon: <Paperclip className="w-3.5 h-3.5" />,
                   onSelect: () => onAttachFileToChat(node.path, node.name),
                 },
                 {
-                  label: "Скачать файл",
+                  label: L("Скачать файл", "Download file"),
                   icon: <Download className="w-3.5 h-3.5" />,
                   onSelect: () => onDownloadFile(node.path),
                 },
@@ -633,31 +648,33 @@ export function SandboxInspector({
                     ]
                   : []),
                 {
-                  label: "Копировать путь",
+                  label: L("Копировать путь", "Copy path"),
                   separatorBefore: true,
                   icon: <Link2 className="w-3.5 h-3.5" />,
-                  onSelect: () => copyText(node.path, "Путь скопирован"),
+                  onSelect: () => copyText(node.path, L("Путь скопирован", "Path copied")),
                 },
                 {
-                  label: "Копировать имя",
-                  onSelect: () => copyText(node.name, "Имя скопировано"),
+                  label: L("Копировать имя", "Copy name"),
+                  onSelect: () => copyText(node.name, L("Имя скопировано", "Name copied")),
                 },
                 ...(node.pcPath
                   ? [
                       {
-                        label: "Копировать путь на ПК",
-                        onSelect: () => copyText(node.pcPath!, "Путь на ПК скопирован"),
+                        label: L("Копировать путь на ПК", "Copy PC path"),
+                        onSelect: () => copyText(node.pcPath!, L("Путь на ПК скопирован", "PC path copied")),
                       },
                     ]
                   : []),
                 {
-                  label: node.tracked ? "Удалить отовсюду (и с ПК)" : "Удалить файл",
+                  label: node.tracked
+                    ? L("Удалить отовсюду (и с ПК)", "Delete everywhere (including PC)")
+                    : L("Удалить файл", "Delete file"),
                   separatorBefore: true,
                   danger: true,
                   onSelect: () => onDeleteFile(node.path),
                 },
               ],
-              { title: node.name, subtitle: `${node.path}${node.tracked ? " · ↔ ПК" : ""}` }
+              { title: node.name, subtitle: `${node.path}${node.tracked ? ` · ↔ ${L("ПК", "PC")}` : ""}` }
             )
           }
           className={`group flex items-center gap-1 pr-2 py-1 rounded-md transition cursor-grab active:cursor-grabbing ${
@@ -671,7 +688,10 @@ export function SandboxInspector({
             type="button"
             onClick={() => onOpenFile(node.path, node.size)}
             className="lg-plain-hit flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
-            title={`${node.pcPath ? `${node.path} ↔ ${node.pcPath}` : node.path}\nПеретащите файл в чат или в Finder/Explorer`}
+            title={`${node.pcPath ? `${node.path} ↔ ${node.pcPath}` : node.path}\n${L(
+              "Перетащите файл в чат или в Finder/Explorer",
+              "Drag file into chat or Finder/Explorer"
+            )}`}
           >
             <FileIcon name={node.name} />
             <span
@@ -692,7 +712,7 @@ export function SandboxInspector({
           {node.tracked && (
             <span
               className="text-cyan-400/90 shrink-0"
-              title={`Синхронизируется с ПК: ${node.pcPath || node.path}`}
+              title={`${L("Синхронизируется с ПК:", "Synced with PC:")} ${node.pcPath || node.path}`}
             >
               <Link2 className="w-3 h-3" />
             </span>
@@ -707,7 +727,7 @@ export function SandboxInspector({
               type="button"
               onClick={() => onDownloadFile(node.path)}
               className="p-0.5 rounded text-zinc-500 hover:text-cyan-300 hover:bg-white/[0.06] transition cursor-pointer"
-              title="Скачать файл"
+              title={L("Скачать файл", "Download file")}
             >
               <Download className="w-3 h-3" />
             </button>
@@ -717,8 +737,8 @@ export function SandboxInspector({
               className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] transition cursor-pointer"
               title={
                 node.tracked
-                  ? "Удалить отовсюду (из песочницы и с ПК)"
-                  : "Удалить файл"
+                  ? L("Удалить отовсюду (из песочницы и с ПК)", "Delete everywhere (from sandbox and PC)")
+                  : L("Удалить файл", "Delete file")
               }
             >
               <Trash2 className="w-3 h-3" />
@@ -742,7 +762,7 @@ export function SandboxInspector({
               <button
                 type="button"
                 onClick={() => setActiveTab("files")}
-                title={`Файлы (${fileCount})`}
+                title={`${L("Файлы", "Files")} (${fileCount})`}
                 className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
                   activeTab === "files"
                     ? "bg-violet-600/25 text-white border border-violet-500/35"
@@ -750,7 +770,7 @@ export function SandboxInspector({
                 }`}
               >
                 <FileCode2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span>Файлы</span>
+                <span>{L("Файлы", "Files")}</span>
                 {fileCount > 0 && (
                   <span className="px-1 rounded bg-cyan-500/15 text-cyan-300 text-[9px] font-mono tabular-nums shrink-0">
                     {fileCount}
@@ -760,7 +780,11 @@ export function SandboxInspector({
               <button
                 type="button"
                 onClick={() => setActiveTab("terminals")}
-                title={activeTerminalCount > 0 ? `Терминалы (${activeTerminalCount})` : "Терминалы"}
+                title={
+                  activeTerminalCount > 0
+                    ? `${L("Терминалы", "Terminals")} (${activeTerminalCount})`
+                    : L("Терминалы", "Terminals")
+                }
                 className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
                   activeTab === "terminals"
                     ? "bg-violet-600/25 text-white border border-violet-500/35"
@@ -768,7 +792,7 @@ export function SandboxInspector({
                 }`}
               >
                 <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span>Терминалы</span>
+                <span>{L("Терминалы", "Terminals")}</span>
                 {activeTerminalCount > 0 && (
                   <span className="px-1 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono tabular-nums shrink-0">
                     {activeTerminalCount}
@@ -782,8 +806,11 @@ export function SandboxInspector({
             onClick={() => setActiveTab("subagents")}
             title={
               runningSubagentCount > 0
-                ? `Сабагенты (${runningSubagentCount} активн. / всего ${subagents.length})`
-                : `Сабагенты (${subagents.length})`
+                ? L(
+                    `Сабагенты (${runningSubagentCount} активн. / всего ${subagents.length})`,
+                    `Subagents (${runningSubagentCount} active / ${subagents.length} total)`
+                  )
+                : `${L("Сабагенты", "Subagents")} (${subagents.length})`
             }
             className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
               activeTab === "subagents"
@@ -796,7 +823,7 @@ export function SandboxInspector({
                 runningSubagentCount > 0 ? "text-zinc-100 animate-pulse" : "text-zinc-400"
               }`}
             />
-            <span>Сабагенты</span>
+            <span>{L("Сабагенты", "Subagents")}</span>
             {(runningSubagentCount > 0 || subagents.length > 0) && (
               <span className="px-1 rounded bg-white/[0.08] text-zinc-200 text-[9px] font-mono tabular-nums shrink-0">
                 {runningSubagentCount > 0 ? runningSubagentCount : subagents.length}
@@ -808,7 +835,7 @@ export function SandboxInspector({
           type="button"
           onClick={onClose}
           className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
-          title="Скрыть правую панель"
+          title={L("Скрыть правую панель", "Hide right sidebar")}
         >
           <PanelRightClose className="w-3.5 h-3.5" />
         </button>
@@ -847,7 +874,7 @@ export function SandboxInspector({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 spellCheck={false}
-                placeholder="Поиск файлов..."
+                placeholder={L("Поиск файлов...", "Search files...")}
                 className="w-full rounded-md bg-[#090a10] border border-white/[0.07] pl-6 pr-5 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
               />
               {search && (
@@ -864,7 +891,7 @@ export function SandboxInspector({
               type="button"
               onClick={toggleExpandAll}
               className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
-              title={allExpanded ? "Свернуть все папки" : "Развернуть все папки"}
+              title={allExpanded ? L("Свернуть все папки", "Collapse all folders") : L("Развернуть все папки", "Expand all folders")}
             >
               {allExpanded ? (
                 <ChevronsDownUp className="w-3.5 h-3.5" />
@@ -877,7 +904,11 @@ export function SandboxInspector({
                 type="button"
                 onClick={onOpenOrCreateFollowg}
                 className="p-1.5 rounded-md text-zinc-400 hover:text-cyan-300 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
-                title={hasFollowg ? "Открыть temp/.followg (файлы синхронизации)" : "Создать temp/.followg"}
+                title={
+                  hasFollowg
+                    ? L("Открыть temp/.followg (файлы синхронизации)", "Open temp/.followg (sync files)")
+                    : L("Создать temp/.followg", "Create temp/.followg")
+                }
               >
                 <Link2 className="w-3.5 h-3.5" />
               </button>
@@ -886,7 +917,11 @@ export function SandboxInspector({
               type="button"
               onClick={onOpenOrCreateIgnoreg}
               className="p-1.5 rounded-md text-zinc-400 hover:text-amber-300 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
-              title={hasIgnoreg ? "Открыть temp/.ignoreg (правила исключений)" : "Создать temp/.ignoreg"}
+              title={
+                hasIgnoreg
+                  ? L("Открыть temp/.ignoreg (правила исключений)", "Open temp/.ignoreg (ignore rules)")
+                  : L("Создать temp/.ignoreg", "Create temp/.ignoreg")
+              }
             >
               <Filter className="w-3.5 h-3.5" />
             </button>
@@ -898,8 +933,11 @@ export function SandboxInspector({
                 className="p-1.5 rounded-md text-cyan-300 hover:bg-white/[0.06] disabled:opacity-40 transition cursor-pointer shrink-0"
                 title={
                   trackedCount > 0
-                    ? `Синхронизировать с ПК (${trackedCount} файл.)`
-                    : "Синхронизировать файлы из temp/.followg с ПК"
+                    ? L(
+                        `Синхронизировать с ПК (${trackedCount} файл.)`,
+                        `Sync with PC (${trackedCount} ${trackedCount === 1 ? "file" : "files"})`
+                      )
+                    : L("Синхронизировать файлы из temp/.followg с ПК", "Sync files from temp/.followg with PC")
                 }
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingFollowg ? "animate-spin" : ""}`} />
@@ -911,7 +949,9 @@ export function SandboxInspector({
           <div className="flex-1 overflow-y-auto px-1.5 py-1.5 select-none">
             {visibleTree.length === 0 ? (
               <div className="p-5 text-center text-xs text-zinc-500">
-                {isSearching ? "Файлы не найдены" : "Файлы песочницы появятся здесь."}
+                {isSearching
+                  ? L("Файлы не найдены", "No files found")
+                  : L("Файлы песочницы появятся здесь.", "Sandbox files will appear here.")}
               </div>
             ) : (
               renderNodes(visibleTree, 0)
@@ -931,15 +971,19 @@ export function SandboxInspector({
                       type="button"
                       onClick={() => setMdMode((m) => (m === "rendered" ? "code" : "rendered"))}
                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] font-sans text-zinc-200 cursor-pointer"
-                      title={mdMode === "rendered" ? "Показать исходный Markdown" : "Показать предпросмотр Markdown"}
+                      title={
+                        mdMode === "rendered"
+                          ? L("Показать исходный Markdown", "Show raw Markdown")
+                          : L("Показать предпросмотр Markdown", "Show rendered Markdown")
+                      }
                     >
                       {mdMode === "rendered" ? (
                         <>
-                          <Code2 className="w-3 h-3" /> Код
+                          <Code2 className="w-3 h-3" /> {L("Код", "Code")}
                         </>
                       ) : (
                         <>
-                          <Eye className="w-3 h-3" /> Вид
+                          <Eye className="w-3 h-3" /> {L("Вид", "Preview")}
                         </>
                       )}
                     </button>
@@ -954,7 +998,7 @@ export function SandboxInspector({
                         })
                       }
                       className="p-1 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer"
-                      title="Открыть на весь экран"
+                      title={L("Открыть на весь экран", "Open full screen")}
                     >
                       <Maximize2 className="w-3 h-3" />
                     </button>
@@ -967,7 +1011,9 @@ export function SandboxInspector({
                           ?.showItemInFolder?.(previewFile.pcPath!)
                           .then((res) => {
                             if (res && !res.ok) {
-                              toast.error(res.error || "Не удалось открыть расположение файла")
+                              toast.error(
+                                res.error || L("Не удалось открыть расположение файла", "Failed to reveal file location")
+                              )
                             }
                           })
                           .catch(() => {})
@@ -998,7 +1044,7 @@ export function SandboxInspector({
                       onDownloadFile(previewFile.path)
                     }}
                     className="p-1 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-cyan-300 cursor-pointer"
-                    title="Скачать файл"
+                    title={L("Скачать файл", "Download file")}
                   >
                     <Download className="w-3 h-3" />
                   </button>
@@ -1012,10 +1058,10 @@ export function SandboxInspector({
                       >
                         <Save className="w-3 h-3" />
                         {savingDraft
-                          ? "Сохранение..."
+                          ? L("Сохранение...", "Saving...")
                           : previewFile.path === "temp/.followg"
-                            ? "Сохранить и синхр."
-                            : "Сохранить"}
+                            ? L("Сохранить и синхр.", "Save & sync")
+                            : L("Сохранить", "Save")}
                       </button>
                     )}
                   <button
@@ -1031,8 +1077,8 @@ export function SandboxInspector({
               {previewFile.loading ? (
                 <BootSplash
                   variant="compact"
-                  title="Предпросмотр"
-                  subtitle="Загрузка файла..."
+                  title={L("Предпросмотр", "Preview")}
+                  subtitle={L("Загрузка файла...", "Loading file...")}
                 />
               ) : previewFile.error ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-4 text-center gap-2">
@@ -1042,7 +1088,7 @@ export function SandboxInspector({
                     onClick={() => onDownloadFile(previewFile.path)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-xs text-zinc-100 cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5" /> Скачать файл
+                    <Download className="w-3.5 h-3.5" /> {L("Скачать файл", "Download file")}
                   </button>
                 </div>
               ) : (previewFile.path === "temp/.followg" || previewFile.path === "temp/.ignoreg") &&
@@ -1056,8 +1102,11 @@ export function SandboxInspector({
                   }`}
                   placeholder={
                     previewFile.path === "temp/.ignoreg"
-                      ? "Шаблоны игнорируемых папок и файлов (node_modules/, *.log, dist/)..."
-                      : "Один путь к файлу на строку..."
+                      ? L(
+                          "Шаблоны игнорируемых папок и файлов (node_modules/, *.log, dist/)...",
+                          "Ignored folder & file patterns (node_modules/, *.log, dist/)..."
+                        )
+                      : L("Один путь к файлу на строку...", "One file path per line...")
                   }
                 />
               ) : previewFile.kind === "image" && previewFile.blobUrl ? (
@@ -1090,7 +1139,7 @@ export function SandboxInspector({
                     />
                   </div>
                   <div className="px-3 py-1 border-t border-white/[0.05] bg-[#0a0b12] flex items-center justify-between text-[10px] font-mono text-zinc-400">
-                    <span>{imgDims ? `${imgDims.w} × ${imgDims.h} px` : "Изображение"}</span>
+                    <span>{imgDims ? `${imgDims.w} × ${imgDims.h} px` : L("Изображение", "Image")}</span>
                     <span>
                       {previewFile.size !== undefined ? formatAttachmentSize(previewFile.size) : ""}
                     </span>
@@ -1133,7 +1182,10 @@ export function SandboxInspector({
                     {previewFile.path.split("/").pop()}
                   </div>
                   <div className="text-[11px] text-zinc-500 leading-relaxed max-w-[240px]">
-                    Встроенный предпросмотр для этого формата не поддерживается.
+                    {L(
+                      "Встроенный предпросмотр для этого формата не поддерживается.",
+                      "Inline preview is not supported for this file format."
+                    )}
                     {previewFile.size !== undefined ? ` (${formatAttachmentSize(previewFile.size)})` : ""}
                   </div>
                   <div className="flex items-center gap-2">
@@ -1142,7 +1194,7 @@ export function SandboxInspector({
                       onClick={() => onDownloadFile(previewFile.path)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600/25 hover:bg-violet-600/40 border border-violet-500/35 text-xs text-violet-100 cursor-pointer"
                     >
-                      <Download className="w-3.5 h-3.5" /> Скачать
+                      <Download className="w-3.5 h-3.5" /> {L("Скачать", "Download")}
                     </button>
                     <button
                       type="button"
@@ -1154,7 +1206,7 @@ export function SandboxInspector({
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer"
                     >
-                      <Paperclip className="w-3.5 h-3.5" /> В чат
+                      <Paperclip className="w-3.5 h-3.5" /> {L("В чат", "To chat")}
                     </button>
                   </div>
                 </div>
@@ -1164,7 +1216,7 @@ export function SandboxInspector({
                     code={previewFile.content || ""}
                     path={previewFile.path}
                     fill
-                    emptyLabel="Файл пуст"
+                    emptyLabel={L("Файл пуст", "File is empty")}
                   />
                 </div>
               )}

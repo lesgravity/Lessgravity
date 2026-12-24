@@ -1,3 +1,5 @@
+import { tr } from "../../i18n"
+
 export interface ProviderCardDef {
   id: string
   name: string
@@ -112,7 +114,9 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "openai",
     name: "OpenAI API",
-    subtitle: "Оплаченные токены Platform",
+    get subtitle() {
+      return tr("Оплаченные токены Platform", "Paid Platform tokens")
+    },
     category: "api",
     authKind: "api_key",
     keyPortalUrl: "https://platform.openai.com/api-keys",
@@ -122,7 +126,9 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "anthropic",
     name: "Anthropic API",
-    subtitle: "Оплаченные токены Console",
+    get subtitle() {
+      return tr("Оплаченные токены Console", "Paid Console tokens")
+    },
     category: "api",
     authKind: "api_key",
     keyPortalUrl: "https://console.anthropic.com/settings/keys",
@@ -132,7 +138,9 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "deepseek",
     name: "DeepSeek",
-    subtitle: "DeepSeek API ключ",
+    get subtitle() {
+      return tr("DeepSeek API ключ", "DeepSeek API key")
+    },
     category: "api",
     authKind: "api_key",
     keyPortalUrl: "https://platform.deepseek.com/api_keys",
@@ -142,7 +150,9 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "openrouter",
     name: "OpenRouter",
-    subtitle: "Все модели по одному ключу",
+    get subtitle() {
+      return tr("Все модели по одному ключу", "All models via one key")
+    },
     category: "api",
     authKind: "api_key",
     keyPortalUrl: "https://openrouter.ai/keys",
@@ -152,7 +162,9 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "xai",
     name: "xAI Grok",
-    subtitle: "xAI Console API ключ",
+    get subtitle() {
+      return tr("xAI Console API ключ", "xAI Console API key")
+    },
     category: "api",
     authKind: "api_key",
     keyPortalUrl: "https://console.x.ai/",
@@ -162,7 +174,9 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "kimi",
     name: "Moonshot Kimi",
-    subtitle: "Kimi Open Platform ключ",
+    get subtitle() {
+      return tr("Kimi Open Platform ключ", "Kimi Open Platform key")
+    },
     category: "api",
     authKind: "api_key",
     keyPortalUrl: "https://platform.moonshot.ai/console/api-keys",
@@ -172,7 +186,9 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "cliproxyapi",
     name: "CLIProxyAPI",
-    subtitle: "Подключить внешний релей",
+    get subtitle() {
+      return tr("Подключить внешний релей", "Connect external relay")
+    },
     category: "relay",
     authKind: "api_key",
     defaultBaseUrl: "http://127.0.0.1:8317/v1",
@@ -181,7 +197,9 @@ export const PROVIDER_CARDS: ProviderCardDef[] = [
   {
     id: "custom_openai",
     name: "Custom OpenAI",
-    subtitle: "Ollama / vLLM / любой relay",
+    get subtitle() {
+      return tr("Ollama / vLLM / любой relay", "Ollama / vLLM / any relay")
+    },
     category: "relay",
     authKind: "api_key",
     defaultBaseUrl: "https://api.openai.com/v1",

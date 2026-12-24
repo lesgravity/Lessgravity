@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { KeyRound, Loader2, RefreshCw, Settings2, Shield, Trash2, X } from "lucide-react"
 import type { EngineApiClient } from "../../api"
+import { useI18n } from "../../i18n"
 import { toast } from "../../toast"
 import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy } from "../../types"
 import {
@@ -40,6 +41,7 @@ export function EditAccountModal({
   onRefresh,
   onDelete,
 }: EditAccountModalProps) {
+  const { L } = useI18n()
   const b = account.billing || account.quota?.billing
   const [label, setLabel] = useState(account.label || "")
   const [email, setEmail] = useState(account.email || "")
@@ -126,11 +128,11 @@ export function EditAccountModal({
       }
 
       await client.patch(`/api/accounts/${account.id}`, payload)
-      toast.success(`Настройки «${payload.label}» сохранены`)
+      toast.success(L(`Настройки «${payload.label}» сохранены`, `Saved settings for "${payload.label}"`))
       await onSaved()
       onClose()
     } catch (err) {
-      toast.error(err, "Не удалось сохранить аккаунт")
+      toast.error(err, L("Не удалось сохранить аккаунт", "Failed to save account"))
     } finally {
       setSaving(false)
     }
@@ -149,7 +151,7 @@ export function EditAccountModal({
           <div className="flex items-center gap-2.5 min-w-0">
             <Settings2 className="w-4 h-4 text-violet-400 shrink-0" />
             <h2 className="text-sm font-semibold text-white truncate">
-              Настройки: {account.label}
+              {L("Настройки", "Settings")}: {account.label}
             </h2>
             <ProviderBadge provider={account.provider} />
             {isLocal && localEndpointDisplay && (
@@ -166,7 +168,7 @@ export function EditAccountModal({
         <div className="p-4 sm:p-5 max-h-[78dvh] overflow-y-auto space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block space-y-1">
-              <span className="text-[11px] text-zinc-400">Название аккаунта</span>
+              <span className="text-[11px] text-zinc-400">{L("Название аккаунта", "Account name")}</span>
               <input
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
@@ -174,7 +176,7 @@ export function EditAccountModal({
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-[11px] text-zinc-400">Email / заметка</span>
+              <span className="text-[11px] text-zinc-400">{L("Email / заметка", "Email / note")}</span>
               <input
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -187,7 +189,7 @@ export function EditAccountModal({
           <div className={`grid gap-3 ${isLocal ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-3"}`}>
             {!isLocal && (
               <label className="block space-y-1">
-                <span className="text-[11px] text-zinc-400">Тариф / Tier</span>
+                <span className="text-[11px] text-zinc-400">{L("Тариф / Tier", "Plan / Tier")}</span>
                 <select
                   value={tier}
                   onChange={(e) => setTier(e.target.value)}
@@ -204,7 +206,7 @@ export function EditAccountModal({
               </label>
             )}
             <label className="block space-y-1">
-              <span className="text-[11px] text-zinc-400">Приоритет (0–100)</span>
+              <span className="text-[11px] text-zinc-400">{L("Приоритет (0–100)", "Priority (0–100)")}</span>
               <input
                 type="number"
                 min={0}
@@ -215,7 +217,7 @@ export function EditAccountModal({
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-[11px] text-zinc-400">Вес балансировки</span>
+              <span className="text-[11px] text-zinc-400">{L("Вес балансировки", "Load-balancing weight")}</span>
               <input
                 type="number"
                 min={1}
@@ -229,7 +231,7 @@ export function EditAccountModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0c12] px-3 py-2.5 cursor-pointer">
-              <div className="text-xs font-medium text-zinc-100">Аккаунт активен</div>
+              <div className="text-xs font-medium text-zinc-100">{L("Аккаунт активен", "Account enabled")}</div>
               <input
                 type="checkbox"
                 checked={enabled}
@@ -240,7 +242,7 @@ export function EditAccountModal({
 
             {isAdmin && (
               <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0b0c12] px-3 py-2.5 cursor-pointer">
-                <div className="text-xs font-medium text-zinc-100">Общий пул сервера</div>
+                <div className="text-xs font-medium text-zinc-100">{L("Общий пул сервера", "Shared server pool")}</div>
                 <input
                   type="checkbox"
                   checked={isShared}
@@ -255,7 +257,7 @@ export function EditAccountModal({
           <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-zinc-300 flex items-center gap-1.5">
-                <Shield className="w-3.5 h-3.5 text-cyan-400" /> Маршрут прокси / VPN
+                <Shield className="w-3.5 h-3.5 text-cyan-400" /> {L("Маршрут прокси / VPN", "Proxy / VPN route")}
               </span>
               {account.stickyProxyName && !resetSticky && (
                 <button
@@ -263,12 +265,12 @@ export function EditAccountModal({
                   onClick={() => setResetSticky(true)}
                   className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 cursor-pointer"
                 >
-                  Сбросить закреплённый ({account.stickyProxyName})
+                  {L("Сбросить закреплённый", "Reset sticky proxy")} ({account.stickyProxyName})
                 </button>
               )}
               {resetSticky && (
                 <span className="text-[10px] text-amber-300">
-                  Закреплённый прокси будет сброшен при сохранении
+                  {L("Закреплённый прокси будет сброшен при сохранении", "Sticky proxy will be cleared on save")}
                 </span>
               )}
             </div>
@@ -284,7 +286,7 @@ export function EditAccountModal({
 
           <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3 space-y-3">
             <div className="text-[11px] font-medium text-zinc-300 flex items-center gap-1.5">
-              <KeyRound className="w-3.5 h-3.5 text-violet-400" /> Параметры подключения
+              <KeyRound className="w-3.5 h-3.5 text-violet-400" /> {L("Параметры подключения", "Connection settings")}
             </div>
             {account.authType !== "oauth" && (
               <div className={`grid grid-cols-1 ${isLocal ? "" : "sm:grid-cols-2"} gap-3`}>
@@ -292,12 +294,12 @@ export function EditAccountModal({
                   <span className="text-[11px] text-zinc-400">
                     {isLocal ? (
                       <>
-                        Токен доступа{" "}
-                        <span className="text-zinc-500">(необязательно для локального сервера)</span>
+                        {L("Токен доступа", "Access token")}{" "}
+                        <span className="text-zinc-500">{L("(необязательно для локального сервера)", "(optional for local server)")}</span>
                       </>
                     ) : (
                       <>
-                        Новый API-ключ{" "}
+                        {L("Новый API-ключ", "New API key")}{" "}
                         <span className="font-mono text-zinc-500">
                           ({account.credentialSummary.secretHint})
                         </span>
@@ -308,20 +310,20 @@ export function EditAccountModal({
                     type="password"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={isLocal ? "Без авторизации (локальный сервер)" : "Без изменений"}
+                    placeholder={isLocal ? L("Без авторизации (локальный сервер)", "No auth (local server)") : L("Без изменений", "Unchanged")}
                     className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
                   />
                 </label>
                 {!isLocal && (
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-zinc-400">Месячный лимит ($)</span>
+                    <span className="text-[11px] text-zinc-400">{L("Месячный лимит ($)", "Monthly budget ($)")}</span>
                     <input
                       type="number"
                       min={0}
                       step="0.5"
                       value={monthlyBudget}
                       onChange={(e) => setMonthlyBudget(e.target.value)}
-                      placeholder="Без лимита"
+                      placeholder={L("Без лимита", "No limit")}
                       className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
                     />
                   </label>
@@ -344,7 +346,7 @@ export function EditAccountModal({
                   <input
                     value={projectId}
                     onChange={(e) => setProjectId(e.target.value)}
-                    placeholder="автоопределение"
+                    placeholder={L("автоопределение", "auto-detect")}
                     className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
                   />
                 </label>
@@ -355,9 +357,9 @@ export function EditAccountModal({
           <label className="block space-y-1">
             <div className="flex items-center justify-between">
               <span className="text-[11px] text-zinc-400">
-                Доступные модели ({countUniqueBaseModels(account.models)} базовых)
+                {L("Доступные модели", "Available models")} ({countUniqueBaseModels(account.models)} {L("базовых", "base")})
               </span>
-              <span className="text-[10px] text-zinc-500">через запятую</span>
+              <span className="text-[10px] text-zinc-500">{L("через запятую", "comma-separated")}</span>
             </div>
             <textarea
               rows={2}
@@ -380,14 +382,18 @@ export function EditAccountModal({
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs text-zinc-200 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              {isLocal ? "Проверить сервер" : isApiKeyAccount(account) ? "Обновить баланс" : "Обновить квоты"}
+              {isLocal
+                ? L("Проверить сервер", "Check server")
+                : isApiKeyAccount(account)
+                  ? L("Обновить баланс", "Refresh balance")
+                  : L("Обновить квоты", "Refresh quotas")}
             </button>
             <button
               type="button"
               onClick={() => onDelete(account.id)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-xs text-rose-300 cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" /> Удалить
+              <Trash2 className="w-3.5 h-3.5" /> {L("Удалить", "Delete")}
             </button>
           </div>
           <div className="flex items-center gap-2">
@@ -396,7 +402,7 @@ export function EditAccountModal({
               onClick={onClose}
               className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
             >
-              Отмена
+              {L("Отмена", "Cancel")}
             </button>
             <button
               type="button"
@@ -405,7 +411,7 @@ export function EditAccountModal({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-45 text-xs font-semibold text-white cursor-pointer"
             >
               {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              Сохранить
+              {L("Сохранить", "Save")}
             </button>
           </div>
         </div>

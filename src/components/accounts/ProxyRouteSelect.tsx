@@ -1,3 +1,4 @@
+import { tr, useI18n } from "../../i18n"
 import type { ProxySubscriptionSummary, SanitizedAccount, SanitizedProxy } from "../../types"
 
 export function accountToProxyRouteValue(
@@ -33,7 +34,7 @@ export function getLockedPoolLabel(
   subscriptions: ProxySubscriptionSummary[]
 ): string | null {
   if (!proxyId) return null
-  if (proxyId === "__manual__") return "Ручные прокси"
+  if (proxyId === "__manual__") return tr("Ручные прокси", "Manual proxies")
   return subscriptions.find((s) => s.id === proxyId)?.name || proxyId
 }
 
@@ -54,6 +55,7 @@ export function ProxyRouteSelect({
   className = "",
   compact = false,
 }: ProxyRouteSelectProps) {
+  const { L } = useI18n()
   const manualProxies = proxies.filter((p) => !p.subscriptionId)
 
   const countryBuckets = (() => {
@@ -82,43 +84,49 @@ export function ProxyRouteSelect({
       onChange={(e) => onChange(e.target.value)}
       className={className}
     >
-      <optgroup label="Автоматические маршруты">
+      <optgroup label={L("Автоматические маршруты", "Automatic routes")}>
         <option value="auto">
-          {compact ? "🔒 1 страна · 1 прокси" : "🔒 Одна страна + один прокси (IP не меняется)"}
+          {compact
+            ? L("🔒 1 страна · 1 прокси", "🔒 1 country · 1 proxy")
+            : L("🔒 Одна страна + один прокси (IP не меняется)", "🔒 Single country + single proxy (sticky IP)")}
         </option>
         <option value="pool">
-          {compact ? "Любой пул (ротация IP)" : "Любой пул прокси (ротация IP — не рекомендуется)"}
+          {compact
+            ? L("Любой пул (ротация IP)", "Any pool (IP rotation)")
+            : L("Любой пул прокси (ротация IP — не рекомендуется)", "Any proxy pool (IP rotation — not recommended)")}
         </option>
         <option value="direct">
-          {compact ? "Нет (напрямую)" : "Нет — напрямую без прокси (DoH / IPv4)"}
+          {compact
+            ? L("Нет (напрямую)", "None (direct)")
+            : L("Нет — напрямую без прокси (DoH / IPv4)", "None — direct without proxy (DoH / IPv4)")}
         </option>
       </optgroup>
 
       {countryBuckets.length > 0 && (
-        <optgroup label="Страна прокси (один узел, sticky)">
+        <optgroup label={L("Страна прокси (один узел, sticky)", "Proxy country (single node, sticky)")}>
           {countryBuckets.map(([code, count]) => (
             <option key={code} value={`country:${code}`}>
-              🌍 Страна: {code} ({count} узл.)
+              🌍 {L("Страна", "Country")}: {code} ({count} {L("узл.", "nodes")})
             </option>
           ))}
         </optgroup>
       )}
 
       {(subscriptions.length > 0 || manualProxies.length > 0) && (
-        <optgroup label="Лок на пул прокси (иначе другой пул той же страны)">
+        <optgroup label={L("Лок на пул прокси (иначе другой пул той же страны)", "Lock to proxy pool (fallback to same country)")}>
           {subscriptions.map((sub) => {
             const subNodes = proxies.filter((p) => p.subscriptionId === sub.id)
             const countries = summarizeCountries(subNodes)
             return (
               <option key={sub.id} value={`pool:${sub.id}`}>
-                🔒 Пул: {sub.name} ({subNodes.length || sub.nodeCount}
+                🔒 {L("Пул", "Pool")}: {sub.name} ({subNodes.length || sub.nodeCount}
                 {countries ? ` · ${countries}` : ""})
               </option>
             )
           })}
           {manualProxies.length > 0 && (
             <option value="pool:__manual__">
-              🔒 Пул: Ручные прокси ({manualProxies.length}
+              🔒 {L("Пул: Ручные прокси", "Pool: Manual proxies")} ({manualProxies.length}
               {summarizeCountries(manualProxies) ? ` · ${summarizeCountries(manualProxies)}` : ""})
             </option>
           )}
@@ -126,7 +134,7 @@ export function ProxyRouteSelect({
       )}
 
       {proxies.length > 0 && (
-        <optgroup label="Конкретный прокси">
+        <optgroup label={L("Конкретный прокси", "Specific proxy")}>
           {proxies.map((p) => (
             <option key={p.id} value={p.id}>
               [{p.protocol}] {p.name}

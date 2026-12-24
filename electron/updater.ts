@@ -1,4 +1,5 @@
 import { app, Notification, shell } from "electron"
+import { etr } from "./i18n"
 import { execFile, spawn } from "node:child_process"
 import {
   accessSync,
@@ -170,7 +171,7 @@ function isMacAuthCanceledError(err: unknown): boolean {
 }
 
 function formatMb(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} ${etr("МБ", "MB")}`
 }
 
 interface StagedUpdateRecord {
@@ -271,7 +272,10 @@ export class DesktopUpdater {
         receivedBytes: 0,
         totalBytes: 0,
         percent: 100,
-        message: `Версия v${parsed.version} готова к установке! Перезапустите приложение.`,
+        message: etr(
+          `Версия v${parsed.version} готова к установке! Перезапустите приложение.`,
+          `Version v${parsed.version} is ready to install! Restart the app.`
+        ),
         downloadedPath: parsed.stagedPath,
         releaseUrl: parsed.releaseUrl,
       }
@@ -406,8 +410,11 @@ export class DesktopUpdater {
       try {
         if (Notification.isSupported()) {
           const n = new Notification({
-            title: "Lessgravity — доступно обновление",
-            body: `Версия v${snapshot.version} скачана и готова. Перезапустите приложение, чтобы применить обновление.`,
+            title: etr("Lessgravity — доступно обновление", "Lessgravity — Update Available"),
+            body: etr(
+              `Версия v${snapshot.version} скачана и готова. Перезапустите приложение, чтобы применить обновление.`,
+              `Version v${snapshot.version} is downloaded and ready. Restart the app to apply the update.`
+            ),
           })
           n.show()
         }
@@ -543,7 +550,7 @@ export class DesktopUpdater {
       signal: AbortSignal.timeout(15_000),
     })
     if (!res.ok) {
-      throw new Error(`GitHub Atom feed вернул HTTP ${res.status}`)
+      throw new Error(etr(`GitHub Atom feed вернул HTTP ${res.status}`, `GitHub Atom feed returned HTTP ${res.status}`))
     }
     const xml = await res.text()
     const out: DesktopReleaseInfo[] = []
@@ -578,7 +585,7 @@ export class DesktopUpdater {
       })
     }
     if (out.length === 0) {
-      throw new Error("GitHub Atom feed не содержит релизов")
+      throw new Error(etr("GitHub Atom feed не содержит релизов", "GitHub Atom feed contains no releases"))
     }
     return out.sort((a, b) => (b.major - a.major) || (b.minor - a.minor))
   }
@@ -644,7 +651,9 @@ export class DesktopUpdater {
         return this.cachedReleasesEtag.releases
       }
       if (!res.ok) {
-        throw new Error(`GitHub Releases API вернул HTTP ${res.status}`)
+        throw new Error(
+          etr(`GitHub Releases API вернул HTTP ${res.status}`, `GitHub Releases API returned HTTP ${res.status}`)
+        )
       }
       const items = (await res.json()) as Array<{
         tag_name?: string
@@ -696,7 +705,9 @@ export class DesktopUpdater {
 
   cancelActiveDownload(): boolean {
     if (!this.activeDownload) return false
-    this.activeDownload.controller.abort(new Error("Загрузка отменена пользователем"))
+    this.activeDownload.controller.abort(
+      new Error(etr("Загрузка отменена пользователем", "Download cancelled by user"))
+    )
     return true
   }
 
@@ -724,7 +735,7 @@ export class DesktopUpdater {
         try {
           const detachedRootCmd = `nohup /bin/sh -c ${posixShellQuote(script)} >/dev/null 2>&1 &`
           const appleScript = `do shell script ${appleScriptStringLiteral(detachedRootCmd)} with prompt ${appleScriptStringLiteral(
-            `Установка обновления Lessgravity v${staged.version}`
+            etr(`Установка обновления Lessgravity v${staged.version}`, `Install Lessgravity v${staged.version} update`)
           )} with administrator privileges`
           await execFileAsync("/usr/bin/osascript", ["-e", appleScript], { timeout: 180_000 })
           this.appliedOnExit = true
@@ -803,7 +814,14 @@ export class DesktopUpdater {
     const resetStall = () => {
       if (stallTimer) clearTimeout(stallTimer)
       stallTimer = setTimeout(() => {
-        controller.abort(new Error("Нет ответа от GitHub более 60 сек. Проверьте интернет или прокси."))
+        controller.abort(
+          new Error(
+            etr(
+              "Нет ответа от GitHub более 60 сек. Проверьте интернет или прокси.",
+              "No response from GitHub for over 60s. Check your internet connection or proxy."
+            )
+          )
+        )
       }, STALL_TIMEOUT_MS)
     }
     resetStall()
@@ -815,7 +833,12 @@ export class DesktopUpdater {
         signal: controller.signal,
       })
       if (!res.ok || !res.body) {
-        throw new Error(`Не удалось скачать файл релиза (HTTP ${res.status})`)
+        throw new Error(
+          etr(
+            `Не удалось скачать файл релиза (HTTP ${res.status})`,
+            `Failed to download release asset (HTTP ${res.status})`
+          )
+        )
       }
 
       const contentLen = Number(res.headers.get("content-length") || 0) || expectedSize || 0
@@ -851,8 +874,11 @@ export class DesktopUpdater {
                     percent: pct,
                     message:
                       contentLen > 0
-                        ? `Загрузка v${version}: ${pct}% (${formatMb(received)} / ${formatMb(contentLen)})`
-                        : `Загрузка v${version}: ${formatMb(received)}`,
+                        ? etr(
+                            `Загрузка v${version}: ${pct}% (${formatMb(received)} / ${formatMb(contentLen)})`,
+                            `Downloading v${version}: ${pct}% (${formatMb(received)} / ${formatMb(contentLen)})`
+                          )
+                        : etr(`Загрузка v${version}: ${formatMb(received)}`, `Downloading v${version}: ${formatMb(received)}`),
                   })
                 }
               }
@@ -900,7 +926,7 @@ export class DesktopUpdater {
       status: "installing",
       version,
       percent: 100,
-      message: `Подготовка обновления v${version}...`,
+      message: etr(`Подготовка обновления v${version}...`, `Preparing update v${version}...`),
     })
     mkdirSync(this.stagedRootDir, { recursive: true })
     const stageDir = join(this.stagedRootDir, `v${version}-${Date.now()}`)
@@ -910,7 +936,9 @@ export class DesktopUpdater {
       await execFileAsync("/usr/bin/ditto", ["-xk", zipPath, stageDir], { timeout: 120_000 })
       const extractedApp = join(stageDir, "Lessgravity.app")
       if (!existsSync(join(extractedApp, "Contents", "MacOS", "Lessgravity"))) {
-        throw new Error("Архив обновления не содержит Lessgravity.app")
+        throw new Error(
+          etr("Архив обновления не содержит Lessgravity.app", "Update archive does not contain Lessgravity.app")
+        )
       }
       try {
         await execFileAsync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", extractedApp], {
@@ -1003,7 +1031,7 @@ export class DesktopUpdater {
           receivedBytes: 0,
           totalBytes: 0,
           percent: 0,
-          message: "Поиск релиза на GitHub...",
+          message: etr("Поиск релиза на GitHub...", "Checking GitHub releases..."),
           error: undefined,
         })
 
@@ -1021,7 +1049,7 @@ export class DesktopUpdater {
             status: "opened_installer",
             version: cleanTarget || this.getClientVersion(),
             percent: 100,
-            message: "Открыта страница релизов GitHub",
+            message: etr("Открыта страница релизов GitHub", "Opened GitHub releases page"),
             releaseUrl: fallbackUrl,
           })
           return {
@@ -1065,7 +1093,10 @@ export class DesktopUpdater {
               status: "ready_to_relaunch",
               version: chosen.version,
               percent: 100,
-              message: `Версия v${chosen.version} готова к установке! Перезапустите приложение.`,
+              message: etr(
+                `Версия v${chosen.version} готова к установке! Перезапустите приложение.`,
+                `Version v${chosen.version} is ready to install! Restart the app.`
+              ),
               downloadedPath: staged.stagedPath,
               releaseUrl: chosen.url,
             })
@@ -1085,7 +1116,10 @@ export class DesktopUpdater {
             }
             if (controller.signal.aborted) throw inPlaceErr
             const msg = inPlaceErr instanceof Error ? inPlaceErr.message : String(inPlaceErr)
-            if (existsSync(macBundle) && /отменена|Не удалось установить|Архив обновления/i.test(msg)) {
+            if (
+              existsSync(macBundle) &&
+              /отменена|Не удалось установить|Архив обновления|cancelled|Update archive/i.test(msg)
+            ) {
               this.setProgress({
                 status: "error",
                 version: chosen.version,
@@ -1142,7 +1176,10 @@ export class DesktopUpdater {
             status: "ready_to_relaunch",
             version: chosen.version,
             percent: 100,
-            message: `Версия v${chosen.version} готова к установке! Перезапустите приложение.`,
+            message: etr(
+              `Версия v${chosen.version} готова к установке! Перезапустите приложение.`,
+              `Version v${chosen.version} is ready to install! Restart the app.`
+            ),
             downloadedPath: stagedAppImage,
             releaseUrl: chosen.url,
           })
@@ -1164,7 +1201,10 @@ export class DesktopUpdater {
             status: "opened_installer",
             version: chosen.version,
             percent: 100,
-            message: `Открыта страница релиза v${chosen.version}`,
+            message: etr(
+              `Открыта страница релиза v${chosen.version}`,
+              `Opened release page for v${chosen.version}`
+            ),
             releaseUrl: chosen.url,
           })
           return { ok: true, version: chosen.version, releaseUrl: chosen.url }
@@ -1198,7 +1238,10 @@ export class DesktopUpdater {
           status: "opened_installer",
           version: chosen.version,
           percent: 100,
-          message: `Установщик v${chosen.version} скачан и открыт (${chosen.platformAsset.name})`,
+          message: etr(
+            `Установщик v${chosen.version} скачан и открыт (${chosen.platformAsset.name})`,
+            `Installer v${chosen.version} downloaded and opened (${chosen.platformAsset.name})`
+          ),
           downloadedPath: destPath,
           releaseUrl: chosen.url,
         })

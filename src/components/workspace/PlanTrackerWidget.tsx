@@ -10,6 +10,7 @@ import {
   XCircle,
 } from "lucide-react"
 import type { SessionPlan, SessionPlanStepStatus } from "../../types"
+import { useI18n } from "../../i18n"
 
 interface PlanTrackerWidgetProps {
   plan: SessionPlan | null
@@ -36,6 +37,7 @@ function StepStatusIcon({ status, isRunning }: { status: SessionPlanStepStatus; 
 }
 
 export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
+  const { L } = useI18n()
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     const saved = localStorage.getItem("lg:planTracker:collapsed")
     if (saved !== null) return saved === "true"
@@ -112,8 +114,8 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
           className="w-full px-2.5 sm:px-3 py-1.5 sm:py-2 flex items-center justify-between gap-2 text-xs hover:bg-white/[0.03] transition cursor-pointer text-left"
           title={
             collapsed
-              ? `${plan.title || "План выполнения"} (${doneCount}/${total})${focusStep ? ` · ${focusStep.title}` : ""} — нажмите, чтобы развернуть`
-              : "Свернуть список шагов плана"
+              ? `${plan.title || L("План выполнения", "Execution plan")} (${doneCount}/${total})${focusStep ? ` · ${focusStep.title}` : ""} — ${L("нажмите, чтобы развернуть", "click to expand")}`
+              : L("Свернуть список шагов плана", "Collapse plan steps")
           }
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -127,7 +129,7 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
               <ListTodo className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
             )}
             <span className="font-medium text-zinc-100 truncate">
-              {focusStep ? focusStep.title : plan.title || "План выполнения"}
+              {focusStep ? focusStep.title : plan.title || L("План выполнения", "Execution plan")}
             </span>
           </div>
 

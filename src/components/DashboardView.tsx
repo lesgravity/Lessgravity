@@ -36,6 +36,7 @@ import {
   type DisplayCurrency,
   type EngineApiClient,
 } from "../api"
+import { useI18n } from "../i18n"
 import { toast } from "../toast"
 import type { FxRatesSnapshot, SanitizedAccount } from "../types"
 import {
@@ -157,8 +158,9 @@ function StatCard({
 }
 
 function MiniSparkline({ series }: { series: AccountStatsEntry["stats"]["series"] }) {
+  const { L } = useI18n()
   if (!series || series.length === 0) {
-    return <div className="h-7 flex items-center text-[10px] text-zinc-600">нет активности за 7д</div>
+    return <div className="h-7 flex items-center text-[10px] text-zinc-600">{L("нет активности за 7д", "no 7d activity")}</div>
   }
   const max = Math.max(1, ...series.map((p) => p.tokens))
   return (
@@ -168,8 +170,8 @@ function MiniSparkline({ series }: { series: AccountStatsEntry["stats"]["series"
         return (
           <div
             key={p.day}
-            title={`${p.day}: ${formatTokenCount(p.tokens)} tok · ${p.requests} запр.${
-              p.errors ? ` · ${p.errors} ошибок` : ""
+            title={`${p.day}: ${formatTokenCount(p.tokens)} tok · ${p.requests} ${L("запр.", "req")}${
+              p.errors ? ` · ${p.errors} ${L("ошибок", "errors")}` : ""
             }`}
             className="flex-1 rounded-t-sm bg-gradient-to-t from-violet-600/75 to-cyan-400/85 min-h-[2px] transition-all duration-300"
             style={{ height: `${Math.max(8, Math.round(ratio * 100))}%` }}
@@ -193,6 +195,7 @@ export function DashboardView({
   onBack?: () => void
   onNavigate: (tab: "accounts" | "proxies" | "workspace" | "gateway") => void
 }) {
+  const { L } = useI18n()
   const [overview, setOverview] = useState<OverviewData | null>(null)
   const [stats, setStats] = useState<AccountsStatsResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -249,11 +252,11 @@ export function DashboardView({
 
   async function handleRefreshAllQuotas() {
     setRefreshingAll(true)
-    const tid = toast.loading("Обновление квот и балансов...")
+    const tid = toast.loading(L("Обновление квот и балансов...", "Refreshing quotas and balances..."))
     try {
       await client.post("/api/accounts/refresh-all")
       await load()
-      toast.success("Квоты и балансы обновлены", { id: tid })
+      toast.success(L("Квоты и балансы обновлены", "Quotas and balances updated"), { id: tid })
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
@@ -265,9 +268,13 @@ export function DashboardView({
     try {
       await client.patch("/api/admin/settings", { autoQuotaRefreshEnabled: enabled })
       await load()
-      toast.info(enabled ? "Автообновление квот включено" : "Автообновление квот выключено")
+      toast.info(
+        enabled
+          ? L("Автообновление квот включено", "Quota auto-refresh enabled")
+          : L("Автообновление квот выключено", "Quota auto-refresh disabled")
+      )
     } catch (err) {
-      toast.error(err, "Не удалось обновить настройку")
+      toast.error(err, L("Не удалось обновить настройку", "Failed to update setting"))
     }
   }
 
@@ -276,7 +283,7 @@ export function DashboardView({
       await client.patch("/api/admin/settings", { quotaPollIntervalSec: seconds })
       await load()
     } catch (err) {
-      toast.error(err, "Не удалось изменить интервал")
+      toast.error(err, L("Не удалось изменить интервал", "Failed to change interval"))
     }
   }
 
@@ -368,8 +375,8 @@ export function DashboardView({
     return (
       <BootSplash
         variant="panel"
-        title="Квоты и аналитика"
-        subtitle="Загрузка телеметрии квот..."
+        title={L("Квоты и аналитика", "Quotas & Analytics")}
+        subtitle={L("Загрузка телеметрии квот...", "Loading quota telemetry...")}
         className={targetUser ? "min-h-[320px]" : "h-full"}
       />
     )
@@ -383,7 +390,7 @@ export function DashboardView({
             <AlertTriangle className="w-4 h-4 text-zinc-300" />
           </div>
           <div className="text-sm font-semibold text-white">
-            Не удалось загрузить телеметрию квот
+            {L("Не удалось загрузить телеметрию квот", "Failed to load quota telemetry")}
           </div>
           {loadError && (
             <div className="text-xs font-mono text-zinc-400 break-words">{loadError}</div>
@@ -396,7 +403,7 @@ export function DashboardView({
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] text-xs font-medium text-white transition cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            Повторить
+            {L("Повторить", "Retry")}
           </button>
         </div>
       </div>
@@ -418,9 +425,9 @@ export function DashboardView({
   const estReqs = costSources.estimated || 0
   const fxLabel =
     currency === "USD"
-      ? "Базовая валюта USD"
-      : `Курс: 1 USD ≈ ${Number(fxRates?.[currency] || 1).toFixed(2)} ${currency}${
-          stats?.fxRates?.source === "live_api" ? " (живой курс)" : ""
+      ? L("Базовая валюта USD", "Base currency USD")
+      : `${L("Курс", "Rate")}: 1 USD ≈ ${Number(fxRates?.[currency] || 1).toFixed(2)} ${currency}${
+          stats?.fxRates?.source === "live_api" ? L(" (живой курс)", " (live rate)") : ""
         }`
 
   return (
@@ -435,7 +442,7 @@ export function DashboardView({
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-xs font-medium text-zinc-200 cursor-pointer shrink-0 transition"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>К пользователям</span>
+              <span>{L("К пользователям", "Back to users")}</span>
             </button>
           )}
           <span className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-gradient-to-br from-violet-500/20 to-cyan-500/15 border border-violet-500/30 shrink-0">
@@ -444,15 +451,15 @@ export function DashboardView({
           <div className="min-w-0">
             <h1 className="text-lg font-bold text-white tracking-tight truncate">
               {targetUser
-                ? `Обзор квот · ${
+                ? `${L("Обзор квот", "Quotas Overview")} · ${
                     targetUser.displayName && targetUser.displayName !== targetUser.username
                       ? `${targetUser.displayName} (@${targetUser.username})`
                       : `@${targetUser.username}`
                   }`
-                : "Квоты, балансы и телеметрия"}
+                : L("Квоты, балансы и телеметрия", "Quotas, Balances & Telemetry")}
             </h1>
             <p className="text-[11px] text-zinc-500 mt-0.5 truncate">
-              Обновлено {formatRelativeTime(stats?.freshness.lastQuotaCheckAt || stats?.generatedAt)}
+              {L("Обновлено", "Updated")} {formatRelativeTime(stats?.freshness.lastQuotaCheckAt || stats?.generatedAt)}
             </p>
           </div>
         </div>
@@ -489,23 +496,23 @@ export function DashboardView({
                     ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/25"
                     : "bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:bg-white/[0.08]"
                 }`}
-                title="Фоновое автообновление квот"
+                title={L("Фоновое автообновление квот", "Background quota auto-refresh")}
               >
                 {autoEnabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                Авто
+                {L("Авто", "Auto")}
               </button>
 
               <select
                 value={intervalSec}
                 onChange={(e) => handleChangeInterval(Number(e.target.value))}
                 className="px-2 py-1.5 rounded-xl bg-[#0d0e17] border border-white/[0.09] text-[11px] text-zinc-300 cursor-pointer"
-                title="Интервал обновления квот"
+                title={L("Интервал обновления квот", "Quota refresh interval")}
               >
-                <option value={60}>1 мин</option>
-                <option value={120}>2 мин</option>
-                <option value={300}>5 мин</option>
-                <option value={600}>10 мин</option>
-                <option value={1800}>30 мин</option>
+                <option value={60}>{L("1 мин", "1m")}</option>
+                <option value={120}>{L("2 мин", "2m")}</option>
+                <option value={300}>{L("5 мин", "5m")}</option>
+                <option value={600}>{L("10 мин", "10m")}</option>
+                <option value={1800}>{L("30 мин", "30m")}</option>
               </select>
             </>
           )}
@@ -517,7 +524,7 @@ export function DashboardView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600/25 hover:bg-violet-600/35 disabled:opacity-45 border border-violet-500/35 text-xs font-medium text-violet-100 transition cursor-pointer lg-btn-press"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? "animate-spin" : ""}`} />
-            Обновить
+            {L("Обновить", "Refresh")}
           </button>
 
           <button
@@ -526,7 +533,7 @@ export function DashboardView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.09] text-xs font-medium text-zinc-100 transition cursor-pointer lg-btn-press"
           >
             <Zap className="w-3.5 h-3.5 text-cyan-400" />
-            В чат
+            {L("В чат", "Open chat")}
           </button>
         </div>
       </div>
@@ -538,34 +545,34 @@ export function DashboardView({
           <div className="flex items-center gap-4 lg:pr-5 lg:border-r border-white/[0.08]">
             <QuotaRadialGauge
               pct={avgQuota}
-              label="Пул квот"
+              label={L("Пул квот", "Quota pool")}
               sublabel={
                 (stats?.totals.subscriptionAccounts ?? 0) > 0
-                  ? `${stats?.totals.subscriptionAccounts} подписок`
-                  : `${overview.summary.totalAccounts} акк.`
+                  ? `${stats?.totals.subscriptionAccounts} ${L("подписок", "subs")}`
+                  : `${overview.summary.totalAccounts} ${L("акк.", "accts")}`
               }
             />
             <div className="space-y-1.5 text-xs">
-              <div className="text-[10px] uppercase tracking-wider text-zinc-400">Состояние пула</div>
+              <div className="text-[10px] uppercase tracking-wider text-zinc-400">{L("Состояние пула", "Pool status")}</div>
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 <span className="text-zinc-200 tabular-nums">
                   <strong className="text-white">{overview.summary.healthyAccounts}</strong> /{" "}
-                  {overview.summary.totalAccounts} активны
+                  {overview.summary.totalAccounts} {L("активны", "healthy")}
                 </span>
               </div>
               <div className="flex items-center gap-2 text-[11px]">
                 <span className="text-amber-300 tabular-nums">
-                  {overview.summary.rateLimitedAccounts} в 429
+                  {overview.summary.rateLimitedAccounts} {L("в 429", "in 429")}
                 </span>
                 <span className="text-zinc-600">·</span>
                 <span className="text-rose-300 tabular-nums">
-                  {overview.summary.forbiddenAccounts} в 403
+                  {overview.summary.forbiddenAccounts} {L("в 403", "in 403")}
                 </span>
               </div>
               {(stats?.totals.critical ?? 0) > 0 && (
                 <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-200">
-                  <AlertTriangle className="w-3 h-3" /> {stats?.totals.critical} критичных (≤10%)
+                  <AlertTriangle className="w-3 h-3" /> {stats?.totals.critical} {L("критичных (≤10%)", "critical (≤10%)")}
                 </div>
               )}
             </div>
@@ -577,14 +584,20 @@ export function DashboardView({
               <div>
                 <div className="text-[10px] uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
                   <Sparkles className="w-3 h-3 text-violet-300" />
-                  Токены ({period === "24h" ? "за 24 часа" : period === "7d" ? "за 7 дней" : "за 14 дней"})
+                  {L("Токены", "Tokens")} (
+                  {period === "24h"
+                    ? L("за 24 часа", "last 24h")
+                    : period === "7d"
+                      ? L("за 7 дней", "last 7d")
+                      : L("за 14 дней", "last 14d")}
+                  )
                 </div>
                 <div className="mt-1 text-3xl font-bold text-white tabular-nums leading-none">
                   {formatTokenCount(periodTotals.tokens)}
                 </div>
                 <div className="mt-1 text-[11px] text-zinc-400 tabular-nums">
-                  {periodTotals.requests} запросов · {successRate}% успешных
-                  {periodTotals.cached > 0 ? ` · кэш ${cacheShare}%` : ""}
+                  {periodTotals.requests} {L("запросов", "requests")} · {successRate}% {L("успешных", "ok")}
+                  {periodTotals.cached > 0 ? ` · ${L("кэш", "cache")} ${cacheShare}%` : ""}
                 </div>
               </div>
 
@@ -592,7 +605,7 @@ export function DashboardView({
               <div className="text-left sm:text-right">
                 <div className="text-[10px] uppercase tracking-wider text-zinc-400 flex items-center gap-1.5 sm:justify-end">
                   <Coins className="w-3 h-3 text-emerald-300" />
-                  Расход API ({currency})
+                  {L("Расход API", "API Spend")} ({currency})
                 </div>
                 <div className="mt-1 text-3xl font-bold text-white tabular-nums leading-none">
                   {formatConvertedUsd(periodTotals.costUsd, currency, fxRates)}
@@ -600,7 +613,7 @@ export function DashboardView({
                 <div className="mt-1 text-[10.5px] text-zinc-400 flex flex-wrap items-center sm:justify-end gap-1.5">
                   {period === "24h" && (stats?.totals.costUsd7d ?? 0) > 0 && (
                     <span className="tabular-nums">
-                      7д: {formatConvertedUsd(stats?.totals.costUsd7d, currency, fxRates)}
+                      {L("7д", "7d")}: {formatConvertedUsd(stats?.totals.costUsd7d, currency, fxRates)}
                     </span>
                   )}
                 </div>
@@ -611,7 +624,7 @@ export function DashboardView({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3 py-2">
                 <div className="text-[9.5px] uppercase tracking-wider text-zinc-500 flex items-center gap-1">
-                  <ArrowDownToLine className="w-2.5 h-2.5 text-violet-300" /> Вход
+                  <ArrowDownToLine className="w-2.5 h-2.5 text-violet-300" /> {L("Вход", "Input")}
                 </div>
                 <div className="text-sm font-semibold text-zinc-100 tabular-nums mt-0.5">
                   {formatTokenCount(periodTotals.inTok)}
@@ -619,7 +632,7 @@ export function DashboardView({
               </div>
               <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3 py-2">
                 <div className="text-[9.5px] uppercase tracking-wider text-zinc-500 flex items-center gap-1">
-                  <ArrowUpFromLine className="w-2.5 h-2.5 text-indigo-300" /> Выход
+                  <ArrowUpFromLine className="w-2.5 h-2.5 text-indigo-300" /> {L("Выход", "Output")}
                 </div>
                 <div className="text-sm font-semibold text-zinc-100 tabular-nums mt-0.5">
                   {formatTokenCount(periodTotals.outTok)}
@@ -627,7 +640,7 @@ export function DashboardView({
               </div>
               <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3 py-2">
                 <div className="text-[9.5px] uppercase tracking-wider text-zinc-500 flex items-center gap-1">
-                  <Database className="w-2.5 h-2.5 text-cyan-300" /> Из кэша
+                  <Database className="w-2.5 h-2.5 text-cyan-300" /> {L("Из кэша", "Cached")}
                 </div>
                 <div className="text-sm font-semibold text-cyan-200 tabular-nums mt-0.5">
                   {formatTokenCount(periodTotals.cached)}
@@ -638,7 +651,7 @@ export function DashboardView({
               </div>
               <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3 py-2">
                 <div className="text-[9.5px] uppercase tracking-wider text-zinc-500 flex items-center gap-1">
-                  <Wallet className="w-2.5 h-2.5 text-emerald-300" /> Балансы API
+                  <Wallet className="w-2.5 h-2.5 text-emerald-300" /> {L("Балансы API", "API Balances")}
                 </div>
                 <div
                   className="text-xs font-mono font-semibold text-zinc-100 tabular-nums mt-1 truncate"
@@ -660,20 +673,20 @@ export function DashboardView({
             {/* Pricing Accuracy Transparency Bar */}
             {(apiPricedReqs > 0 || subReqs > 0 || estReqs > 0) && (
               <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-400 pt-0.5">
-                <span className="text-zinc-500">Источник тарифов (24ч):</span>
+                <span className="text-zinc-500">{L("Источник тарифов (24ч):", "Pricing source (24h):")}</span>
                 {apiPricedReqs > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/25 text-emerald-300 tabular-nums">
-                    API-данные: {apiPricedReqs}
+                    {L("API-данные", "API-reported")}: {apiPricedReqs}
                   </span>
                 )}
                 {subReqs > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-violet-500/12 border border-violet-500/25 text-violet-300 tabular-nums">
-                    Подписка (расчёт по тарифу): {subReqs}
+                    {L("Подписка (расчёт по тарифу)", "Subscription (list rate)")}: {subReqs}
                   </span>
                 )}
                 {estReqs > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-zinc-300 tabular-nums">
-                    Справочник: {estReqs}
+                    {L("Справочник", "Estimated")}: {estReqs}
                   </span>
                 )}
                 <span className="ml-auto text-zinc-500 font-mono">{fxLabel}</span>
@@ -687,41 +700,41 @@ export function DashboardView({
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
         <StatCard
           icon={<Users className="w-3.5 h-3.5" />}
-          label="Аккаунты"
+          label={L("Аккаунты", "Accounts")}
           value={`${overview.summary.healthyAccounts}/${overview.summary.totalAccounts}`}
-          hint={`${stats?.totals.subscriptionAccounts ?? 0} подп. · ${stats?.totals.apiAccounts ?? 0} API`}
+          hint={`${stats?.totals.subscriptionAccounts ?? 0} ${L("подп.", "subs")} · ${stats?.totals.apiAccounts ?? 0} API`}
           tone="violet"
         />
         <StatCard
           icon={<Zap className="w-3.5 h-3.5" />}
-          label={`Запросы (${period})`}
+          label={`${L("Запросы", "Requests")} (${period})`}
           value={formatTokenCount(periodTotals.requests)}
-          hint={`${successRate}% OK · ${periodTotals.errors} ош.`}
+          hint={`${successRate}% OK · ${periodTotals.errors} ${L("ош.", "err")}`}
           tone="cyan"
         />
         <StatCard
           icon={<Clock className="w-3.5 h-3.5" />}
-          label="Ср. задержка"
+          label={L("Ср. задержка", "Avg latency")}
           value={formatLatency(periodTotals.avgLatencyMs)}
-          hint={`7д: ${formatTokenCount(stats?.totals.requests7d ?? 0)} запр.`}
+          hint={`${L("7д", "7d")}: ${formatTokenCount(stats?.totals.requests7d ?? 0)} ${L("запр.", "req")}`}
           tone="amber"
         />
         <StatCard
           icon={<Layers className="w-3.5 h-3.5" />}
-          label="Модели шлюза"
+          label={L("Модели шлюза", "Gateway models")}
           value={String(overview.summary.totalModels)}
           hint="OpenAI · Anthropic · Gemini"
         />
         <StatCard
           icon={<AlertTriangle className="w-3.5 h-3.5" />}
-          label="Риск квот"
+          label={L("Риск квот", "Quota risk")}
           value={String(stats?.totals.critical ?? 0)}
-          hint={`низких (≤30%): ${stats?.totals.low ?? 0}`}
+          hint={`${L("низких (≤30%)", "low (≤30%)")}: ${stats?.totals.low ?? 0}`}
           tone={(stats?.totals.critical ?? 0) > 0 ? "rose" : (stats?.totals.low ?? 0) > 0 ? "amber" : "emerald"}
         />
         <StatCard
           icon={<Shield className="w-3.5 h-3.5" />}
-          label={isAdmin ? "Прокси и ПК" : "Рабочая среда"}
+          label={isAdmin ? L("Прокси и ПК", "Proxies & PC") : L("Рабочая среда", "Workspace")}
           value={
             isAdmin
               ? `${overview.summary.healthyProxies}/${overview.summary.totalProxies}`
@@ -731,8 +744,8 @@ export function DashboardView({
           }
           hint={
             isAdmin
-              ? `ПК Bridge: ${overview.summary.pcOnline ? "Online" : "Offline"}`
-              : "Готово к работе"
+              ? `${L("ПК Bridge", "PC Bridge")}: ${overview.summary.pcOnline ? "Online" : "Offline"}`
+              : L("Готово к работе", "Ready")
           }
           tone={overview.summary.pcOnline ? "emerald" : "neutral"}
         />
@@ -746,7 +759,7 @@ export function DashboardView({
             <div className="flex items-center gap-2">
               <BarChart3 className="w-4 h-4 text-violet-400" />
               <div>
-                <h2 className="text-sm font-semibold text-white">Динамика потребления</h2>
+                <h2 className="text-sm font-semibold text-white">{L("Динамика потребления", "Usage timeline")}</h2>
               </div>
             </div>
 
@@ -755,9 +768,9 @@ export function DashboardView({
               <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0a0b13] p-0.5 text-[11px]">
                 {(
                   [
-                    ["24h", "24ч"],
-                    ["7d", "7д"],
-                    ["14d", "14д"],
+                    ["24h", L("24ч", "24h")],
+                    ["7d", L("7д", "7d")],
+                    ["14d", L("14д", "14d")],
                   ] as const
                 ).map(([p, label]) => (
                   <button
@@ -777,10 +790,10 @@ export function DashboardView({
               <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0a0b13] p-0.5 text-[11px]">
                 {(
                   [
-                    ["tokens", "Токены"],
-                    ["requests", "Запросы"],
-                    ["cost", "Расход"],
-                    ["latency", "Задержка"],
+                    ["tokens", L("Токены", "Tokens")],
+                    ["requests", L("Запросы", "Requests")],
+                    ["cost", L("Расход", "Spend")],
+                    ["latency", L("Задержка", "Latency")],
                   ] as const
                 ).map(([m, label]) => (
                   <button
@@ -814,15 +827,15 @@ export function DashboardView({
             <div className="flex items-center gap-2">
               <PieChart className="w-4 h-4 text-cyan-400" />
               <div>
-                <h2 className="text-sm font-semibold text-white">Доли провайдеров (7д)</h2>
+                <h2 className="text-sm font-semibold text-white">{L("Доли провайдеров (7д)", "Provider share (7d)")}</h2>
               </div>
             </div>
             <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0a0b13] p-0.5 text-[10.5px]">
               {(
                 [
-                  ["tokens", "Токены"],
-                  ["cost", "Расход"],
-                  ["requests", "Запр."],
+                  ["tokens", L("Токены", "Tokens")],
+                  ["cost", L("Расход", "Spend")],
+                  ["requests", L("Запр.", "Reqs")],
                 ] as const
               ).map(([m, label]) => (
                 <button
@@ -855,7 +868,7 @@ export function DashboardView({
                 <Award className="w-4 h-4 text-zinc-300 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-[10px] uppercase tracking-wider text-zinc-400">
-                    Лучший аккаунт сейчас
+                    {L("Лучший аккаунт сейчас", "Best account right now")}
                   </div>
                   <div className="text-xs font-semibold text-white truncate">
                     {overview.bestRecommendedAccount.label}
@@ -880,7 +893,7 @@ export function DashboardView({
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-violet-400" />
               <div>
-                <h2 className="text-sm font-semibold text-white">Топ моделей (14 дней)</h2>
+                <h2 className="text-sm font-semibold text-white">{L("Топ моделей (14 дней)", "Top models (14d)")}</h2>
               </div>
             </div>
             <button
@@ -888,7 +901,7 @@ export function DashboardView({
               onClick={() => onNavigate("gateway")}
               className="text-[11px] text-violet-300 hover:text-violet-200 cursor-pointer"
             >
-              Оркестраторы →
+              {L("Оркестраторы →", "Orchestrators →")}
             </button>
           </div>
           <RankedModelBars models={stats?.byModel || []} currency={currency} fxRates={fxRates} />
@@ -899,7 +912,7 @@ export function DashboardView({
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 text-zinc-300" />
               <div>
-                <h2 className="text-sm font-semibold text-white">Матрица провайдеров</h2>
+                <h2 className="text-sm font-semibold text-white">{L("Матрица провайдеров", "Provider matrix")}</h2>
               </div>
             </div>
             <button
@@ -907,19 +920,21 @@ export function DashboardView({
               onClick={() => onNavigate("accounts")}
               className="text-[11px] text-violet-300 hover:text-violet-200 cursor-pointer"
             >
-              Управлять аккаунтами →
+              {L("Управлять аккаунтами →", "Manage accounts →")}
             </button>
           </div>
 
           {Object.keys(overview.providerStats).length === 0 ? (
             <div className="py-10 text-center space-y-2.5">
-              <div className="text-xs text-zinc-500">Нет подключённых аккаунтов или API-ключей.</div>
+              <div className="text-xs text-zinc-500">
+                {L("Нет подключённых аккаунтов или API-ключей.", "No connected accounts or API keys yet.")}
+              </div>
               <button
                 type="button"
                 onClick={() => onNavigate("accounts")}
                 className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
               >
-                Подключить аккаунт
+                {L("Подключить аккаунт", "Connect account")}
               </button>
             </div>
           ) : (
@@ -947,19 +962,19 @@ export function DashboardView({
                     </div>
                     {isProviderAllLocal ? (
                       <div className="flex items-center justify-between rounded-lg bg-white/[0.03] border border-white/[0.06] px-2.5 py-1.5 text-[11px]">
-                        <span className="text-zinc-400">Локальный API</span>
-                        <span className="font-mono font-semibold text-zinc-200">Бесплатно · ∞</span>
+                        <span className="text-zinc-400">{L("Локальный API", "Local API")}</span>
+                        <span className="font-mono font-semibold text-zinc-200">{L("Бесплатно · ∞", "Free · ∞")}</span>
                       </div>
                     ) : st.isApiOnly ? (
                       <div className="flex items-center justify-between rounded-lg bg-white/[0.03] border border-white/[0.05] px-2.5 py-1.5 text-[11px]">
                         <span className="text-zinc-400">
-                          {typeof st.balanceAmount === "number" ? "Баланс" : "API PAYG"}
+                          {typeof st.balanceAmount === "number" ? L("Баланс", "Balance") : "API PAYG"}
                         </span>
                         <span
                           className="font-mono font-semibold text-zinc-100"
                           title={
                             typeof st.balanceAmount === "number"
-                              ? `Оригинал: ${formatCurrencyBalance(st.balanceAmount, cur)}`
+                              ? `${L("Оригинал", "Native")}: ${formatCurrencyBalance(st.balanceAmount, cur)}`
                               : undefined
                           }
                         >
@@ -969,13 +984,13 @@ export function DashboardView({
                         </span>
                       </div>
                     ) : (
-                      <QuotaBar label="Средняя квота" pct={st.avgQuotaPct ?? 100} />
+                      <QuotaBar label={L("Средняя квота", "Avg quota")} pct={st.avgQuotaPct ?? 100} />
                     )}
                     <div className="flex items-center justify-between text-[10.5px] text-zinc-500 tabular-nums">
                       <span className="truncate">
                         {st.isApiOnly && !isProviderAllLocal
-                          ? `Расход: ${formatAmountInDisplayCurrency(nativeSpent, cur)} · ${formatTokens(st.totalTokens)}`
-                          : `Токенов: ${formatTokens(st.totalTokens)}`}
+                          ? `${L("Расход", "Spend")}: ${formatAmountInDisplayCurrency(nativeSpent, cur)} · ${formatTokens(st.totalTokens)}`
+                          : `${L("Токенов", "Tokens")}: ${formatTokens(st.totalTokens)}`}
                       </span>
                       <span className="shrink-0">
                         {st.rateLimited > 0 && <span className="text-amber-300 mr-1">{st.rateLimited}×429</span>}
@@ -994,15 +1009,15 @@ export function DashboardView({
       <div className="rounded-2xl border border-white/[0.08] bg-[#11121c]/92 p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-white">Детализация по аккаунтам</h2>
+            <h2 className="text-sm font-semibold text-white">{L("Детализация по аккаунтам", "Per-account breakdown")}</h2>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0a0b13] p-0.5 text-[11px]">
               {(
                 [
-                  ["all", "Все"],
-                  ["subscriptions", "Подписки"],
-                  ["api", "API-ключи"],
+                  ["all", L("Все", "All")],
+                  ["subscriptions", L("Подписки", "Subscriptions")],
+                  ["api", L("API-ключи", "API keys")],
                 ] as const
               ).map(([f, label]) => (
                 <button
@@ -1024,17 +1039,17 @@ export function DashboardView({
               onChange={(e) => setAccountSort(e.target.value as typeof accountSort)}
               className="px-2.5 py-1 rounded-lg bg-[#0a0b13] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer"
             >
-              <option value="quota">Сначала с низкой квотой</option>
-              <option value="tokens">По токенам (24ч)</option>
-              <option value="cost">По расходу (7д)</option>
-              <option value="name">По имени</option>
+              <option value="quota">{L("Сначала с низкой квотой", "Lowest quota first")}</option>
+              <option value="tokens">{L("По токенам (24ч)", "By tokens (24h)")}</option>
+              <option value="cost">{L("По расходу (7д)", "By spend (7d)")}</option>
+              <option value="name">{L("По имени", "By name")}</option>
             </select>
           </div>
         </div>
 
         {filteredAccounts.length === 0 ? (
           <div className="py-8 text-center text-xs text-zinc-500">
-            Нет аккаунтов в выбранной категории.
+            {L("Нет аккаунтов в выбранной категории.", "No accounts in this category.")}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -1050,7 +1065,7 @@ export function DashboardView({
                 ? [
                     {
                       id: "grp",
-                      displayName: acc.subscriptionName || acc.tier || "Лимиты",
+                      displayName: acc.subscriptionName || acc.tier || L("Лимиты", "Limits"),
                       windows: acc.quota.windows.slice(0, 4).map((w) => ({
                         id: w.id,
                         label: w.label,
@@ -1090,7 +1105,7 @@ export function DashboardView({
                         pct={pct}
                         size={46}
                         showValue
-                        title={`Общая квота аккаунта: ${pct}%`}
+                        title={`${L("Общая квота аккаунта", "Overall account quota")}: ${pct}%`}
                       />
                     )}
                   </div>
@@ -1110,11 +1125,11 @@ export function DashboardView({
 
                   <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-white/[0.05]">
                     <div>
-                      <div className="text-zinc-500">24ч токены</div>
+                      <div className="text-zinc-500">{L("24ч токены", "24h tokens")}</div>
                       <div className="text-zinc-200">{formatTokenCount(acc.stats.tokens24h)}</div>
                     </div>
                     <div>
-                      <div className="text-zinc-500">Запросов</div>
+                      <div className="text-zinc-500">{L("Запросов", "Requests")}</div>
                       <div className="text-zinc-200">
                         {acc.stats.requests24h}
                         {acc.stats.errors24h > 0 && (
@@ -1123,7 +1138,7 @@ export function DashboardView({
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-zinc-500">Задержка</div>
+                      <div className="text-zinc-500">{L("Задержка", "Latency")}</div>
                       <div className="text-zinc-200">{formatLatency(acc.stats.avgLatencyMs)}</div>
                     </div>
                   </div>
@@ -1150,23 +1165,23 @@ export function DashboardView({
           </div>
           <div className="grid grid-cols-3 gap-2 text-[11px]">
             <div className="rounded-lg bg-black/25 border border-white/[0.06] px-2.5 py-1.5">
-              <div className="text-[10px] text-zinc-500">Активных задач</div>
+              <div className="text-[10px] text-zinc-500">{L("Активных задач", "Active runs")}</div>
               <div className="font-mono font-semibold text-zinc-100 tabular-nums">
                 {overview.agentCore?.activeRuns ?? 0}
               </div>
             </div>
             <div className="rounded-lg bg-black/25 border border-white/[0.06] px-2.5 py-1.5">
-              <div className="text-[10px] text-zinc-500">В очереди</div>
+              <div className="text-[10px] text-zinc-500">{L("В очереди", "Queued")}</div>
               <div className="font-mono font-semibold text-violet-200 tabular-nums">
                 {overview.agentCore?.queuedMessages ?? 0}
               </div>
             </div>
             <div className="rounded-lg bg-black/25 border border-white/[0.06] px-2.5 py-1.5">
-              <div className="text-[10px] text-zinc-500">Авто-сжатие</div>
+              <div className="text-[10px] text-zinc-500">{L("Авто-сжатие", "Auto-compact")}</div>
               <div className="font-mono font-semibold text-cyan-200 tabular-nums">
                 {overview.agentCore?.autoCompactEnabled
-                  ? `при ${Math.round((overview.agentCore.autoCompactAtPct ?? 0.85) * 100)}%`
-                  : "выкл"}
+                  ? `${L("при", "at")} ${Math.round((overview.agentCore.autoCompactAtPct ?? 0.85) * 100)}%`
+                  : L("выкл", "off")}
               </div>
             </div>
           </div>
@@ -1176,7 +1191,7 @@ export function DashboardView({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <MonitorCheck className="w-4 h-4 text-cyan-400" />
-              <span className="text-xs font-semibold text-white">Сеть, sing-box & Local PC Bridge</span>
+              <span className="text-xs font-semibold text-white">{L("Сеть, sing-box & Local PC Bridge", "Network, sing-box & Local PC Bridge")}</span>
             </div>
             <span
               className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${
@@ -1193,19 +1208,21 @@ export function DashboardView({
               <span>
                 sing-box:{" "}
                 <strong className={overview.singbox.running ? "text-zinc-100" : "text-zinc-400"}>
-                  {overview.singbox.running ? `${overview.singbox.activeNodes?.length ?? 0} активных нод` : "ожидание"}
+                  {overview.singbox.running
+                    ? `${overview.singbox.activeNodes?.length ?? 0} ${L("активных нод", "active nodes")}`
+                    : L("ожидание", "standby")}
                 </strong>
               </span>
             )}
             {isAdmin && (
               <span>
-                Прокси: <strong className="text-zinc-100">{overview.summary.healthyProxies}</strong> /{" "}
+                {L("Прокси", "Proxies")}: <strong className="text-zinc-100">{overview.summary.healthyProxies}</strong> /{" "}
                 {overview.summary.totalProxies}
               </span>
             )}
             {overview.summary.pendingPcApprovals > 0 && (
               <span className="text-amber-300">
-                Ожидают подтверждения: <strong>{overview.summary.pendingPcApprovals}</strong>
+                {L("Ожидают подтверждения", "Pending approvals")}: <strong>{overview.summary.pendingPcApprovals}</strong>
               </span>
             )}
           </div>

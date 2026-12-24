@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react"
 import { EngineApiClient } from "../api"
+import { useI18n } from "../i18n"
 import { toast } from "../toast"
 import type {
   AuthMeResponse,
@@ -81,6 +82,7 @@ export function ConnectScreen({
   onUpdateProfile,
   onDeleteProfile,
 }: ConnectScreenProps) {
+  const { L } = useI18n()
   const isElectron = Boolean(window.lessgravityDesktop)
   const defaultOrigin =
     typeof window !== "undefined" &&
@@ -262,7 +264,7 @@ export function ConnectScreen({
       }
       onConnected(profile, auth)
     } catch (err) {
-      toast.error(err, "Не удалось подключиться к серверу")
+      toast.error(err, L("Не удалось подключиться к серверу", "Failed to connect to server"))
     } finally {
       setConnecting(false)
     }
@@ -282,11 +284,11 @@ export function ConnectScreen({
     const cleanKey = editApiKey.trim()
     const cleanName = editName.trim() || cleanUrl
     if (!cleanUrl) {
-      toast.error("Укажите URL движка")
+      toast.error(L("Укажите URL движка", "Enter the engine URL"))
       return
     }
     if (!cleanKey) {
-      toast.error("Укажите API-ключ")
+      toast.error(L("Укажите API-ключ", "Enter an API key"))
       return
     }
 
@@ -312,7 +314,7 @@ export function ConnectScreen({
         }
         await onUpdateProfile(nextProfile)
         setEditingProfile(null)
-        toast.success("Настройки сервера сохранены")
+        toast.success(L("Настройки сервера сохранены", "Server settings saved"))
         onConnected(nextProfile, auth)
         return
       }
@@ -335,9 +337,9 @@ export function ConnectScreen({
 
       await onUpdateProfile(nextProfile)
       setEditingProfile(null)
-      toast.success("Настройки сервера обновлены")
+      toast.success(L("Настройки сервера обновлены", "Server settings updated"))
     } catch (err) {
-      toast.error(err, "Ошибка сохранения настроек")
+      toast.error(err, L("Ошибка сохранения настроек", "Failed to save settings"))
     } finally {
       setSavingEdit(false)
     }
@@ -347,7 +349,7 @@ export function ConnectScreen({
     if (!window.lessgravityDesktop) return
     const picked = await window.lessgravityDesktop.pickFolder(
       localBuildDir || undefined,
-      "Выберите папку с Dockerfile (lessgravity-engine)"
+      L("Выберите папку с Dockerfile (lessgravity-engine)", "Select folder containing Dockerfile (lessgravity-engine)")
     )
     if (picked) setLocalBuildDir(picked)
   }
@@ -355,7 +357,7 @@ export function ConnectScreen({
   async function handlePickTarFile() {
     if (!window.lessgravityDesktop) return
     const picked = await window.lessgravityDesktop.pickFile({
-      title: "Выберите .tar архив Docker-образа",
+      title: L("Выберите .tar архив Docker-образа", "Select a Docker image .tar archive"),
       defaultPath: localImageTar || undefined,
       filters: [{ name: "Docker Image Archive", extensions: ["tar", "gz", "tgz"] }],
     })
@@ -365,8 +367,15 @@ export function ConnectScreen({
   async function handleDeployLocalDocker() {
     if (!window.lessgravityDesktop) return
     setDeploying(true)
-    setDeployLogs("Проверка Docker и развёртывание контейнера lessgravity-engine...")
-    const tid = toast.loading("Развёртывание локального Docker-контейнера...")
+    setDeployLogs(
+      L(
+        "Проверка Docker и развёртывание контейнера lessgravity-engine...",
+        "Checking Docker and deploying the lessgravity-engine container..."
+      )
+    )
+    const tid = toast.loading(
+      L("Развёртывание локального Docker-контейнера...", "Deploying local Docker container...")
+    )
     try {
       const res = await window.lessgravityDesktop.dockerDeploy({
         image: dockerImage,
@@ -380,10 +389,10 @@ export function ConnectScreen({
       })
       setDeployLogs(res.logs || "")
       if (!res.ok) {
-        toast.error(res.error || "Ошибка развёртывания Docker", { id: tid })
+        toast.error(res.error || L("Ошибка развёртывания Docker", "Docker deployment failed"), { id: tid })
         return
       }
-      toast.success("Контейнер запущен, подключаемся...", { id: tid })
+      toast.success(L("Контейнер запущен, подключаемся...", "Container started, connecting..."), { id: tid })
       await connectToEngine(res.url, res.adminApiKey, "Local Docker Engine", true)
     } catch (err) {
       toast.error(err, { id: tid })
@@ -397,12 +406,17 @@ export function ConnectScreen({
     try {
       const creds = await window.lessgravityDesktop.dockerLocalCredentials()
       if (!creds) {
-        toast.warning("Учётные данные локального Docker ещё не созданы. Нажмите «Развернуть».")
+        toast.warning(
+          L(
+            "Учётные данные локального Docker ещё не созданы. Нажмите «Развернуть».",
+            "Local Docker credentials have not been created yet. Click Deploy."
+          )
+        )
         return
       }
       await connectToEngine(creds.url, creds.adminApiKey, "Local Docker Engine", true)
     } catch (err) {
-      toast.error(err, "Не удалось подключиться к локальному Docker")
+      toast.error(err, L("Не удалось подключиться к локальному Docker", "Failed to connect to local Docker"))
     }
   }
 
@@ -418,7 +432,9 @@ export function ConnectScreen({
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Server className="w-4 h-4 text-violet-400 shrink-0" />
-            <h2 className="text-sm font-semibold text-white truncate">Настройки сервера</h2>
+            <h2 className="text-sm font-semibold text-white truncate">
+              {L("Настройки сервера", "Server Settings")}
+            </h2>
           </div>
           <button
             type="button"
@@ -431,7 +447,7 @@ export function ConnectScreen({
 
         <div className="p-5 space-y-3.5 text-xs">
           <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">Название профиля</span>
+            <span className="text-[11px] text-zinc-400">{L("Название профиля", "Profile name")}</span>
             <input
               autoFocus
               value={editName}
@@ -442,7 +458,7 @@ export function ConnectScreen({
           </label>
 
           <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">URL движка</span>
+            <span className="text-[11px] text-zinc-400">{L("URL движка", "Engine URL")}</span>
             <input
               value={editUrl}
               onChange={(e) => setEditUrl(e.target.value)}
@@ -452,13 +468,15 @@ export function ConnectScreen({
           </label>
 
           <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">API ключ / токен доступа</span>
+            <span className="text-[11px] text-zinc-400">
+              {L("API ключ / токен доступа", "API key / access token")}
+            </span>
             <div className="relative">
               <input
                 type={editShowKey ? "text" : "password"}
                 value={editApiKey}
                 onChange={(e) => setEditApiKey(e.target.value)}
-                placeholder="lg_admin_... или lg_usr_..."
+                placeholder={L("lg_admin_... или lg_usr_...", "lg_admin_... or lg_usr_...")}
                 className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] pl-3 pr-9 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
               />
               <button
@@ -479,7 +497,7 @@ export function ConnectScreen({
             onClick={() => setEditingProfile(null)}
             className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
           >
-            Отмена
+            {L("Отмена", "Cancel")}
           </button>
           <button
             type="button"
@@ -487,7 +505,7 @@ export function ConnectScreen({
             onClick={() => handleSaveEditedProfile(false)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white cursor-pointer"
           >
-            Сохранить
+            {L("Сохранить", "Save")}
           </button>
           <button
             type="button"
@@ -496,7 +514,7 @@ export function ConnectScreen({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-45 text-xs font-semibold text-white cursor-pointer"
           >
             {savingEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            Сохранить и войти
+            {L("Сохранить и войти", "Save & Connect")}
           </button>
         </div>
       </div>
@@ -508,7 +526,7 @@ export function ConnectScreen({
       <BootSplash
         variant="fullscreen"
         title="Lessgravity"
-        subtitle="Проверка подключения к серверу..."
+        subtitle={L("Проверка подключения к серверу...", "Checking server connection...")}
       />
     )
   }
@@ -542,7 +560,7 @@ export function ConnectScreen({
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-zinc-400 flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-violet-400" />
-                Токен доступа
+                {L("Токен доступа", "Access token")}
               </span>
               <div className="relative">
                 <input
@@ -560,7 +578,7 @@ export function ConnectScreen({
                       )
                     }
                   }}
-                  placeholder="Введите API-ключ..."
+                  placeholder={L("Введите API-ключ...", "Enter API key...")}
                   className="w-full rounded-xl bg-[#0b0c12] border border-white/[0.1] pl-3.5 pr-9 py-2.5 text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60"
                 />
                 <button
@@ -592,14 +610,14 @@ export function ConnectScreen({
               ) : (
                 <ShieldCheck className="w-4 h-4" />
               )}
-              Войти
+              {L("Войти", "Sign In")}
             </button>
           </div>
 
           {sameOriginProfiles.length > 0 && (
             <div className="pt-3 border-t border-white/[0.06] space-y-1.5">
               <div className="text-[10px] uppercase tracking-wider text-zinc-500 px-0.5">
-                Сохранённые ключи
+                {L("Сохранённые ключи", "Saved Keys")}
               </div>
               {sameOriginProfiles.map((p) => (
                 <div
@@ -619,7 +637,7 @@ export function ConnectScreen({
                     <div className="flex items-center gap-1.5 min-w-0">
                       <User className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                       <span className="text-xs font-medium text-zinc-100 truncate">
-                        {p.username ? `@${p.username}` : p.name || "Сохранённый ключ"}
+                        {p.username ? `@${p.username}` : p.name || L("Сохранённый ключ", "Saved key")}
                       </span>
                       {renderRoleBadge(p)}
                     </div>
@@ -635,7 +653,7 @@ export function ConnectScreen({
                         openEditProfileModal(p)
                       }}
                       className="p-1 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition cursor-pointer"
-                      title="Изменить"
+                      title={L("Изменить", "Edit")}
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
@@ -646,7 +664,7 @@ export function ConnectScreen({
                         onDeleteProfile(p.id)
                       }}
                       className="p-1 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
-                      title="Забыть ключ"
+                      title={L("Забыть ключ", "Forget key")}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -662,7 +680,7 @@ export function ConnectScreen({
               onClick={() => setShowOtherServer(true)}
               className="text-[11px] text-zinc-500 hover:text-zinc-300 transition cursor-pointer"
             >
-              Подключиться к другому серверу
+              {L("Подключиться к другому серверу", "Connect to another server")}
             </button>
           </div>
         </div>
@@ -689,7 +707,7 @@ export function ConnectScreen({
               onClick={() => setShowOtherServer(false)}
               className="mb-4 px-3 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer"
             >
-              ← Вернуться к входу на {hostedEngine.host}
+              {L(`← Вернуться к входу на ${hostedEngine.host}`, `← Back to ${hostedEngine.host} sign-in`)}
             </button>
           )}
           <div className="flex items-center gap-3 mb-2">
@@ -704,7 +722,7 @@ export function ConnectScreen({
         {profiles.length > 0 && (
           <div className="mb-8">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-3">
-              Сохранённые серверы
+              {L("Сохранённые серверы", "Saved Servers")}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {profiles.map((p) => (
@@ -754,7 +772,7 @@ export function ConnectScreen({
                         openEditProfileModal(p)
                       }}
                       className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition cursor-pointer"
-                      title="Изменить настройки сервера"
+                      title={L("Изменить настройки сервера", "Edit server settings")}
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
@@ -765,7 +783,7 @@ export function ConnectScreen({
                         onDeleteProfile(p.id)
                       }}
                       className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
-                      title="Удалить профиль"
+                      title={L("Удалить профиль", "Delete profile")}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -784,13 +802,17 @@ export function ConnectScreen({
                 <Globe className="w-5 h-5 text-violet-300" />
               </div>
               <div>
-                <h2 className="text-base font-semibold text-white">Подключиться к серверу</h2>
+                <h2 className="text-base font-semibold text-white">
+                  {L("Подключиться к серверу", "Connect to Server")}
+                </h2>
               </div>
             </div>
 
             <div className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">Название профиля</label>
+                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                  {L("Название профиля", "Profile name")}
+                </label>
                 <input
                   value={profileName}
                   onChange={(e) => setProfileName(e.target.value)}
@@ -800,19 +822,21 @@ export function ConnectScreen({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">URL движка (lessgravity-engine)</label>
+                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                  {L("URL движка (lessgravity-engine)", "Engine URL (lessgravity-engine)")}
+                </label>
                 <input
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   className="w-full rounded-xl bg-[#0b0c12] border border-white/[0.09] px-3.5 py-2.5 text-sm font-mono text-zinc-100 focus:outline-none focus:border-violet-500/60"
-                  placeholder="https://your-server.example или http://127.0.0.1:8787"
+                  placeholder={L("https://your-server.example или http://127.0.0.1:8787", "https://your-server.example or http://127.0.0.1:8787")}
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1.5 flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-violet-400" />
-                  API ключ доступа
+                  {L("API ключ доступа", "API access key")}
                 </label>
                 <div className="relative">
                   <input
@@ -848,10 +872,13 @@ export function ConnectScreen({
                   />
                   <div className="min-w-0 leading-snug">
                     <div className="text-xs font-medium text-zinc-200">
-                      Подключить этот ПК к агенту (PC Bridge)
+                      {L("Подключить этот ПК к агенту (PC Bridge)", "Connect this PC to the agent (PC Bridge)")}
                     </div>
                     <div className="text-[10.5px] text-zinc-500 mt-0.5">
-                      Позволит агенту видеть этот компьютер и обращаться к его файлам/терминалу. Можно подключать несколько ПК одновременно.
+                      {L(
+                        "Позволит агенту видеть этот компьютер и обращаться к его файлам/терминалу. Можно подключать несколько ПК одновременно.",
+                        "Allows the agent to see this computer and access its files/terminal. Multiple PCs can be connected at once."
+                      )}
                     </div>
                   </div>
                 </label>
@@ -864,7 +891,7 @@ export function ConnectScreen({
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-40 py-2.5 text-sm font-semibold text-white transition cursor-pointer"
               >
                 {connecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                Подключиться к Lessgravity Engine
+                {L("Подключиться к Lessgravity Engine", "Connect to Lessgravity Engine")}
               </button>
             </div>
           </div>
@@ -878,7 +905,9 @@ export function ConnectScreen({
                   <Container className="w-5 h-5 text-cyan-300" />
                 </div>
                 <div>
-                  <h2 className="text-base font-semibold text-white">Запустить локально в Docker</h2>
+                  <h2 className="text-base font-semibold text-white">
+                    {L("Запустить локально в Docker", "Run Locally in Docker")}
+                  </h2>
                 </div>
               </div>
 
@@ -887,17 +916,17 @@ export function ConnectScreen({
                     <div className="flex justify-between">
                       <span className="text-zinc-400">Docker CLI</span>
                       <span className={dockerStatus?.installed ? "text-emerald-300 font-medium" : "text-rose-300"}>
-                        {dockerStatus?.installed ? dockerStatus.version : "Не найден"}
+                        {dockerStatus?.installed ? dockerStatus.version : L("Не найден", "Not found")}
                       </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-zinc-400">Docker Daemon</span>
                       <span className={dockerStatus?.daemonRunning ? "text-emerald-300 font-medium" : "text-amber-300"}>
-                        {dockerStatus?.daemonRunning ? "Запущен" : "Остановлен"}
+                        {dockerStatus?.daemonRunning ? L("Запущен", "Running") : L("Остановлен", "Stopped")}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-zinc-400">Контейнер</span>
+                      <span className="text-zinc-400">{L("Контейнер", "Container")}</span>
                       <span className="font-mono text-zinc-200">{dockerStatus?.containerStatus || "not_created"}</span>
                     </div>
                   </div>
@@ -906,8 +935,8 @@ export function ConnectScreen({
                     <div className={`sm:col-span-2 ${useLocalSource && localSourceMode !== "folder" ? "opacity-45" : ""}`}>
                       <label className="block text-[11px] text-zinc-400 mb-1">
                         {useLocalSource && localSourceMode === "folder"
-                          ? "Тег собираемого образа"
-                          : "Образ сервера"}
+                          ? L("Тег собираемого образа", "Build image tag")
+                          : L("Образ сервера", "Server image")}
                       </label>
                       <input
                         value={dockerImage}
@@ -917,7 +946,7 @@ export function ConnectScreen({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">Порт</label>
+                      <label className="block text-[11px] text-zinc-400 mb-1">{L("Порт", "Port")}</label>
                       <input
                         type="number"
                         value={dockerPort}
@@ -934,7 +963,7 @@ export function ConnectScreen({
                       onChange={(e) => setDockerExposeLan(e.target.checked)}
                       className="accent-zinc-200"
                     />
-                    Проброс порта API в локальную сеть (0.0.0.0)
+                    {L("Проброс порта API в локальную сеть (0.0.0.0)", "Expose API port to LAN (0.0.0.0)")}
                   </label>
 
                   <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
@@ -944,7 +973,7 @@ export function ConnectScreen({
                       onChange={(e) => setUseLocalSource(e.target.checked)}
                       className="accent-cyan-500"
                     />
-                    Свой образ, архив .tar или Dockerfile
+                    {L("Свой образ, архив .tar или Dockerfile", "Custom image, .tar archive, or Dockerfile")}
                   </label>
 
                   {useLocalSource && (
@@ -952,9 +981,9 @@ export function ConnectScreen({
                       <div className="flex rounded-lg border border-white/[0.07] bg-[#090a10] p-0.5 text-[11px]">
                         {(
                           [
-                            ["folder", "Папка (Dockerfile)", FolderOpen],
-                            ["image", "Образ Docker", Layers],
-                            ["tar", "Файл .tar", FileArchive],
+                            ["folder", L("Папка (Dockerfile)", "Folder (Dockerfile)"), FolderOpen],
+                            ["image", L("Образ Docker", "Docker Image"), Layers],
+                            ["tar", L("Файл .tar", ".tar File"), FileArchive],
                           ] as const
                         ).map(([modeId, lbl, Icon]) => (
                           <button
@@ -987,7 +1016,7 @@ export function ConnectScreen({
                             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs text-zinc-200 whitespace-nowrap cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
-                            Выбрать...
+                            {L("Выбрать...", "Browse...")}
                           </button>
                         </div>
                       )}
@@ -1008,10 +1037,10 @@ export function ConnectScreen({
                             >
                               <option value="">
                                 {loadingImages
-                                  ? "Загрузка образов Docker..."
+                                  ? L("Загрузка образов Docker...", "Loading Docker images...")
                                   : localImages.length === 0
-                                    ? "Локальные образы не найдены"
-                                    : "Выберите локальный образ..."}
+                                    ? L("Локальные образы не найдены", "No local images found")
+                                    : L("Выберите локальный образ...", "Select a local image...")}
                               </option>
                               {localImages.map((img) => (
                                 <option key={img.fullName} value={img.fullName}>
@@ -1024,7 +1053,7 @@ export function ConnectScreen({
                               onClick={refreshLocalDockerImages}
                               disabled={loadingImages}
                               className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-zinc-300 cursor-pointer"
-                              title="Обновить список образов"
+                              title={L("Обновить список образов", "Refresh image list")}
                             >
                               <RefreshCw className={`w-3.5 h-3.5 ${loadingImages ? "animate-spin" : ""}`} />
                             </button>
@@ -1032,7 +1061,7 @@ export function ConnectScreen({
                           <input
                             value={selectedLocalImage}
                             onChange={(e) => setSelectedLocalImage(e.target.value)}
-                            placeholder="Или введите имя образа:tag вручную"
+                            placeholder={L("Или введите имя образа:tag вручную", "Or enter image:tag manually")}
                             className="w-full rounded-lg bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-cyan-500/50"
                           />
                         </div>
@@ -1052,7 +1081,7 @@ export function ConnectScreen({
                             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs text-zinc-200 whitespace-nowrap cursor-pointer"
                           >
                             <FileArchive className="w-3.5 h-3.5 text-cyan-400" />
-                            Выбрать...
+                            {L("Выбрать...", "Browse...")}
                           </button>
                         </div>
                       )}
@@ -1067,7 +1096,7 @@ export function ConnectScreen({
                       className="flex-1 flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:opacity-40 py-2.5 text-sm font-semibold text-white transition cursor-pointer"
                     >
                       {deploying ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                      Развернуть и открыть админку
+                      {L("Развернуть и открыть админку", "Deploy & Open Console")}
                     </button>
                     {dockerStatus?.containerRunning && dockerStatus?.hasLocalAdminKey && (
                       <button
@@ -1075,7 +1104,7 @@ export function ConnectScreen({
                         onClick={handleConnectExistingLocalDocker}
                         className="px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                       >
-                        <Play className="w-3.5 h-3.5" /> Войти
+                        <Play className="w-3.5 h-3.5" /> {L("Войти", "Connect")}
                       </button>
                     )}
                   </div>

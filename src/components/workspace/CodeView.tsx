@@ -1,4 +1,5 @@
 import { useMemo } from "react"
+import { useI18n } from "../../i18n"
 
 /**
  * Lightweight, dependency-free syntax highlighting + line diff rendering.
@@ -153,7 +154,7 @@ export function CodeLines({
   path,
   maxHeight,
   fill = false,
-  emptyLabel = "Пусто",
+  emptyLabel,
 }: {
   code: string
   lang?: CodeLang
@@ -163,11 +164,12 @@ export function CodeLines({
   fill?: boolean
   emptyLabel?: string
 }) {
+  const { L } = useI18n()
   const resolvedLang = lang || detectLang(path)
   const lines = useMemo(() => (code || "").split("\n"), [code])
   const visible = lines.slice(0, MAX_RENDER_LINES)
   if (!code?.trim()) {
-    return <div className="p-3 text-[11px] text-zinc-500 italic">{emptyLabel}</div>
+    return <div className="p-3 text-[11px] text-zinc-500 italic">{emptyLabel ?? L("Пусто", "Empty")}</div>
   }
   return (
     <div
@@ -192,7 +194,10 @@ export function CodeLines({
       </table>
       {lines.length > MAX_RENDER_LINES && (
         <div className="px-3 py-2 text-[10px] text-zinc-500">
-          Показаны первые {MAX_RENDER_LINES} строк из {lines.length}
+          {L(
+            `Показаны первые ${MAX_RENDER_LINES} строк из ${lines.length}`,
+            `Showing first ${MAX_RENDER_LINES} of ${lines.length} lines`
+          )}
         </div>
       )}
     </div>
@@ -280,6 +285,7 @@ export function DiffLines({
   maxHeight?: number | string
   contextLines?: number
 }) {
+  const { L } = useI18n()
   const resolvedLang = lang || detectLang(path)
   const lines = useMemo(() => computeLineDiff(oldText, newText), [oldText, newText])
 
@@ -327,7 +333,7 @@ export function DiffLines({
                 return (
                   <tr key={`s${idx}`} className="bg-white/[0.02]">
                     <td colSpan={3} className="text-center text-[10px] text-zinc-600 py-0.5">
-                      ··· {row.count} строк без изменений ···
+                      ··· {L(`${row.count} строк без изменений`, `${row.count} unchanged ${row.count === 1 ? "line" : "lines"}`)} ···
                     </td>
                   </tr>
                 )

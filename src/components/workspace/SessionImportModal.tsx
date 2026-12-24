@@ -19,6 +19,7 @@ import {
 import type { EngineApiClient } from "../../api"
 import { toast } from "../../toast"
 import { BootSplash } from "../BootSplash"
+import { useI18n } from "../../i18n"
 import type {
   DiscoveredAiAppSummary,
   DiscoveredExternalSession,
@@ -125,6 +126,7 @@ export function SessionImportPanel({
   onClose,
   onImported,
 }: SessionImportPanelProps) {
+  const { L, locale } = useI18n()
   const [scanning, setScanning] = useState(false)
   const [importing, setImporting] = useState(false)
   const [apps, setApps] = useState<DiscoveredAiAppSummary[]>([])
@@ -177,7 +179,7 @@ export function SessionImportPanel({
       }
       setSelectedKeys(selectable)
     } catch (err) {
-      toast.error(err, "Не удалось просканировать ИИ-приложения на ПК")
+      toast.error(err, L("Не удалось просканировать ИИ-приложения на ПК", "Failed to scan AI apps on this PC"))
     } finally {
       setScanning(false)
     }
@@ -268,11 +270,11 @@ export function SessionImportPanel({
           })
         }
       } catch (err) {
-        toast.error(err, `Ошибка чтения ${file.name}`)
+        toast.error(err, L(`Ошибка чтения ${file.name}`, `Failed to read ${file.name}`))
       }
     }
     if (added.length === 0) {
-      toast.info("В выбранном файле не найдены сессии для импорта")
+      toast.info(L("В выбранном файле не найдены сессии для импорта", "No importable sessions found in selected file"))
       return
     }
     setLoadedBundles((prev) => [...prev, ...added])
@@ -281,7 +283,7 @@ export function SessionImportPanel({
       for (const b of added) next.add(b.id)
       return next
     })
-    toast.success(`Загружено файлов сессий: ${added.length}`)
+    toast.success(L(`Загружено файлов сессий: ${added.length}`, `Loaded session files: ${added.length}`))
   }
 
   async function uploadSessionChunked(
@@ -372,7 +374,7 @@ export function SessionImportPanel({
       }
     }
 
-    setProgressText(`${labelPrefix} (создание...)`)
+    setProgressText(`${labelPrefix} (${L("создание...", "creating...")})`)
     const initRes = await client.post<{
       importedSessions: number
       updatedSessions?: number
@@ -453,7 +455,7 @@ export function SessionImportPanel({
       }
 
       if (Object.keys(body).length === 0) break
-      setProgressText(`${labelPrefix} (часть ${partIdx++})`)
+      setProgressText(`${labelPrefix} (${L("часть", "part")} ${partIdx++})`)
       const appRes = await client.post<{
         appendedMessages: number
         appendedSubagents: number
@@ -481,13 +483,18 @@ export function SessionImportPanel({
     const chosenBundles = loadedBundles.filter((b) => selectedBundleIds.has(b.id))
     const totalCount = chosenPc.length + chosenBundles.length
     if (totalCount === 0) {
-      toast.info("Выберите хотя бы одну сессию или файл для импорта")
+      toast.info(L("Выберите хотя бы одну сессию или файл для импорта", "Select at least one session or file to import"))
       return
     }
 
     setImporting(true)
     setLastResult(null)
-    const tid = toast.loading(`Импорт ${totalCount} сессий...`)
+    const tid = toast.loading(
+      L(
+        `Импорт ${totalCount} сессий...`,
+        `Importing ${totalCount} ${totalCount === 1 ? "session" : "sessions"}...`
+      )
+    )
     try {
       let importedSessions = 0
       let updatedSessions = 0
@@ -505,7 +512,7 @@ export function SessionImportPanel({
         curIdx++
         if (!window.lessgravityDesktop?.importerReadSessions) continue
         try {
-          setProgressText(`Чтение ${curIdx}/${totalCount}: ${s.title}`)
+          setProgressText(`${L("Чтение", "Reading")} ${curIdx}/${totalCount}: ${s.title}`)
           const payloads = await window.lessgravityDesktop.importerReadSessions([
             {
               externalKey: s.externalKey,
@@ -517,7 +524,10 @@ export function SessionImportPanel({
             },
           ])
           for (const item of payloads) {
-            const r = await uploadSessionChunked(item, `Сессия ${curIdx}/${totalCount}: ${item.title.slice(0, 32)}`)
+            const r = await uploadSessionChunked(
+              item,
+              `${L("Сессия", "Session")} ${curIdx}/${totalCount}: ${item.title.slice(0, 32)}`
+            )
             importedSessions += r.importedSessions
             updatedSessions += r.updatedSessions
             skippedDuplicates += r.skippedDuplicates
@@ -536,7 +546,10 @@ export function SessionImportPanel({
       for (const b of chosenBundles) {
         curIdx++
         try {
-          const r = await uploadSessionChunked(b.item, `Файл ${curIdx}/${totalCount}: ${b.item.title.slice(0, 32)}`)
+          const r = await uploadSessionChunked(
+            b.item,
+            `${L("Файл", "File")} ${curIdx}/${totalCount}: ${b.item.title.slice(0, 32)}`
+          )
           importedSessions += r.importedSessions
           updatedSessions += r.updatedSessions
           skippedDuplicates += r.skippedDuplicates
@@ -575,10 +588,15 @@ export function SessionImportPanel({
       setLastResult(summary)
       setProgressText("")
       if (failedItems.length > 0 && importedSessions + updatedSessions === 0) {
-        toast.error(`Не удалось импортировать: ${failedItems[0]}`, { id: tid })
+        toast.error(L(`Не удалось импортировать: ${failedItems[0]}`, `Import failed: ${failedItems[0]}`), {
+          id: tid,
+        })
       } else if (failedItems.length > 0) {
         toast.warning(
-          `Импортировано: ${importedSessions + updatedSessions}, ошибок: ${failedItems.length}`,
+          L(
+            `Импортировано: ${importedSessions + updatedSessions}, ошибок: ${failedItems.length}`,
+            `Imported: ${importedSessions + updatedSessions}, errors: ${failedItems.length}`
+          ),
           {
             id: tid,
             description: failedItems.slice(0, 2).join(" · "),
@@ -586,11 +604,14 @@ export function SessionImportPanel({
         )
       } else {
         toast.success(
-          `Новых: ${importedSessions}, обновлено: ${updatedSessions}, проектов: ${createdProjects}`,
+          L(
+            `Новых: ${importedSessions}, обновлено: ${updatedSessions}, проектов: ${createdProjects}`,
+            `New: ${importedSessions}, updated: ${updatedSessions}, projects: ${createdProjects}`
+          ),
           {
             id: tid,
-            description: `Сообщений: ${importedMessages} · Файлов: ${importedFiles} · Субагентов: ${importedSubagents}${
-              skippedDuplicates > 0 ? ` · Пропущено: ${skippedDuplicates}` : ""
+            description: `${L("Сообщений:", "Messages:")} ${importedMessages} · ${L("Файлов:", "Files:")} ${importedFiles} · ${L("Субагентов:", "Subagents:")} ${importedSubagents}${
+              skippedDuplicates > 0 ? ` · ${L("Пропущено:", "Skipped:")} ${skippedDuplicates}` : ""
             }`,
           }
         )
@@ -630,10 +651,13 @@ export function SessionImportPanel({
           </div>
           <div className="min-w-0">
             <h2 className="text-xs font-semibold text-white truncate">
-              Импорт сессий и проектов
+              {L("Импорт сессий и проектов", "Import sessions & projects")}
             </h2>
             <p className="text-[11px] text-zinc-500 truncate">
-              История, шаги, субагенты, планы, статистика и файлы
+              {L(
+                "История, шаги, субагенты, планы, статистика и файлы",
+                "History, steps, subagents, plans, stats, and files"
+              )}
             </p>
           </div>
         </div>
@@ -643,10 +667,10 @@ export function SessionImportPanel({
             onClick={() => fileInputRef.current?.click()}
             disabled={importing}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-            title="Импортировать файл формата .lg-session.json"
+            title={L("Импортировать файл формата .lg-session.json", "Import a .lg-session.json file")}
           >
             <Upload className="w-3.5 h-3.5 shrink-0" />
-            <span>Из файла</span>
+            <span>{L("Из файла", "From file")}</span>
           </button>
           {isElectron && (
             <button
@@ -656,7 +680,7 @@ export function SessionImportPanel({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${scanning ? "animate-spin" : ""}`} />
-              <span>Сканировать</span>
+              <span>{L("Сканировать", "Scan")}</span>
             </button>
           )}
           {!embedded && onClose && (
@@ -675,7 +699,7 @@ export function SessionImportPanel({
         {loadedBundles.length > 0 && (
           <div className="px-5 py-2.5 border-b border-white/[0.07] bg-white/[0.02] space-y-1.5 max-h-40 overflow-y-auto">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-              Загруженные файлы (.lg-session.json)
+              {L("Загруженные файлы (.lg-session.json)", "Loaded files (.lg-session.json)")}
             </div>
             {loadedBundles.map((b) => {
               const checked = selectedBundleIds.has(b.id)
@@ -703,9 +727,14 @@ export function SessionImportPanel({
                   )}
                   <FileJson className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                   <span className="text-xs text-white truncate flex-1">{b.item.title}</span>
-                  <span className="text-[10px] text-zinc-400">{b.item.messages.length} сообщ.</span>
+                  <span className="text-[10px] text-zinc-400">
+                    {b.item.messages.length} {L("сообщ.", b.item.messages.length === 1 ? "msg" : "msgs")}
+                  </span>
                   {(b.item.subagents?.length || 0) > 0 && (
-                    <span className="text-[10px] text-zinc-400">{b.item.subagents?.length} субаг.</span>
+                    <span className="text-[10px] text-zinc-400">
+                      {b.item.subagents?.length}{" "}
+                      {L("субаг.", b.item.subagents?.length === 1 ? "subagent" : "subagents")}
+                    </span>
                   )}
                 </div>
               )
@@ -719,11 +748,13 @@ export function SessionImportPanel({
               <FileJson className="w-6 h-6" />
             </div>
             <div className="text-sm font-semibold text-white">
-              Импорт из файла (.lg-session.json)
+              {L("Импорт из файла (.lg-session.json)", "Import from file (.lg-session.json)")}
             </div>
             <p className="text-xs text-zinc-400 max-w-md">
-              В Web-режиме вы можете импортировать экспортированные файлы сессий (.lg-session.json).
-              Для автоматического сканирования локальных ИИ-приложений откройте Desktop-версию Lessgravity.
+              {L(
+                "В Web-режиме вы можете импортировать экспортированные файлы сессий (.lg-session.json). Для автоматического сканирования локальных ИИ-приложений откройте Desktop-версию Lessgravity.",
+                "In Web mode you can import exported session files (.lg-session.json). To automatically scan local AI apps, open the Lessgravity Desktop app."
+              )}
             </p>
             <button
               type="button"
@@ -731,7 +762,7 @@ export function SessionImportPanel({
               className="mt-1 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold cursor-pointer transition"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Выбрать .lg-session.json</span>
+              <span>{L("Выбрать .lg-session.json", "Choose .lg-session.json")}</span>
             </button>
           </div>
         ) : (
@@ -747,7 +778,7 @@ export function SessionImportPanel({
                     : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                Все ({appVisibleCounts.total})
+                {L("Все", "All")} ({appVisibleCounts.total})
               </button>
               {apps.map((app) => {
                 const count = appVisibleCounts.map.get(app.id) ?? 0
@@ -778,7 +809,7 @@ export function SessionImportPanel({
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Фильтр по названию, проекту или пути..."
+                  placeholder={L("Фильтр по названию, проекту или пути...", "Filter by title, project, or path...")}
                   className="w-full rounded-lg bg-[#050609] border border-white/[0.09] pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
                 />
               </div>
@@ -790,14 +821,17 @@ export function SessionImportPanel({
                     ? "bg-white/[0.1] border-white/[0.22] text-white"
                     : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200"
                 }`}
-                title="Обновлять ранее импортированные сессии (дозаписывать полную историю, шаги, субагентов и статистику)"
+                title={L(
+                  "Обновлять ранее импортированные сессии (дозаписывать полную историю, шаги, субагентов и статистику)",
+                  "Update previously imported sessions (append full history, steps, subagents, and stats)"
+                )}
               >
                 {overwriteExisting ? (
                   <CheckSquare className="w-3.5 h-3.5 text-white" />
                 ) : (
                   <Square className="w-3.5 h-3.5 text-zinc-500" />
                 )}
-                <span>Обновлять повторные</span>
+                <span>{L("Обновлять повторные", "Update existing")}</span>
               </button>
               {alreadyImportedCount > 0 && (
                 <button
@@ -808,9 +842,12 @@ export function SessionImportPanel({
                       ? "bg-white/[0.08] border-white/[0.16] text-zinc-100"
                       : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200"
                   }`}
-                  title="Скрывать или показывать сессии, которые уже перенесены в Lessgravity"
+                  title={L(
+                    "Скрывать или показывать сессии, которые уже перенесены в Lessgravity",
+                    "Hide or show sessions already imported into Lessgravity"
+                  )}
                 >
-                  <span>Скрыть импорт. ({alreadyImportedCount})</span>
+                  <span>{L("Скрыть импорт.", "Hide imported")} ({alreadyImportedCount})</span>
                 </button>
               )}
               <button
@@ -823,7 +860,7 @@ export function SessionImportPanel({
                 ) : (
                   <Square className="w-3.5 h-3.5 text-zinc-500" />
                 )}
-                <span>{allVisibleSelected ? "Снять все" : "Выбрать все"}</span>
+                <span>{allVisibleSelected ? L("Снять все", "Deselect all") : L("Выбрать все", "Select all")}</span>
               </button>
             </div>
 
@@ -832,13 +869,15 @@ export function SessionImportPanel({
               {scanning ? (
                 <BootSplash
                   variant="panel"
-                  title="Импорт сессий"
-                  subtitle="Сканирование установленных ИИ-приложений..."
+                  title={L("Импорт сессий", "Session import")}
+                  subtitle={L("Сканирование установленных ИИ-приложений...", "Scanning installed AI apps...")}
                 />
               ) : flatSessions.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center gap-2 text-zinc-500">
                   <MessageSquare className="w-7 h-7 text-zinc-600" />
-                  <span className="text-xs">Сессии не найдены для выбранного фильтра.</span>
+                  <span className="text-xs">
+                    {L("Сессии не найдены для выбранного фильтра.", "No sessions found for the selected filter.")}
+                  </span>
                 </div>
               ) : (
                 flatSessions.map((s) => {
@@ -871,7 +910,7 @@ export function SessionImportPanel({
                           </span>
                           {alreadyImported && (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-[10px] text-emerald-300">
-                              Импортировано
+                              {L("Импортировано", "Imported")}
                             </span>
                           )}
                           {s.runtime && (
@@ -892,26 +931,28 @@ export function SessionImportPanel({
                               <span className="truncate">{s.projectRootPath}</span>
                             </span>
                           )}
-                          <span>{s.messageCount} сообщ.</span>
+                          <span>
+                            {s.messageCount} {L("сообщ.", s.messageCount === 1 ? "msg" : "msgs")}
+                          </span>
                           {(s.subagentCount || 0) > 0 && (
                             <span className="inline-flex items-center gap-1 text-zinc-400">
                               <Bot className="w-3 h-3" />
-                              {s.subagentCount} субаг.
+                              {s.subagentCount} {L("субаг.", s.subagentCount === 1 ? "subagent" : "subagents")}
                             </span>
                           )}
                           {s.hasPlan && (
                             <span className="inline-flex items-center gap-1 text-zinc-400">
                               <ListChecks className="w-3 h-3" />
-                              План
+                              {L("План", "Plan")}
                             </span>
                           )}
                           {(s.fileCount || 0) > 0 && (
                             <span className="inline-flex items-center gap-1 text-zinc-400">
                               <FileText className="w-3 h-3" />
-                              {s.fileCount} файл.
+                              {s.fileCount} {L("файл.", s.fileCount === 1 ? "file" : "files")}
                             </span>
                           )}
-                          <span>{new Date(s.updatedAt).toLocaleDateString()}</span>
+                          <span>{new Date(s.updatedAt).toLocaleDateString(locale)}</span>
                         </div>
                       </div>
                     </div>
@@ -934,15 +975,18 @@ export function SessionImportPanel({
               <span className="inline-flex items-center gap-1.5 text-emerald-300">
                 <Check className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  Новых: {lastResult.importedSessions}, обновлено: {lastResult.updatedSessions},
-                  сообщений: {lastResult.importedMessages}, файлов: {lastResult.importedFiles},
-                  субагентов: {lastResult.importedSubagents}
+                  {L(
+                    `Новых: ${lastResult.importedSessions}, обновлено: ${lastResult.updatedSessions}, сообщений: ${lastResult.importedMessages}, файлов: ${lastResult.importedFiles}, субагентов: ${lastResult.importedSubagents}`,
+                    `New: ${lastResult.importedSessions}, updated: ${lastResult.updatedSessions}, messages: ${lastResult.importedMessages}, files: ${lastResult.importedFiles}, subagents: ${lastResult.importedSubagents}`
+                  )}
                 </span>
               </span>
             ) : (
               <span>
-                Выбрано: <strong className="text-white">{totalSelectedCount}</strong>
-                {overwriteExisting ? " (с дозаписью шагов и субагентов)" : " (дубликаты пропускаются)"}
+                {L("Выбрано:", "Selected:")} <strong className="text-white">{totalSelectedCount}</strong>
+                {overwriteExisting
+                  ? L(" (с дозаписью шагов и субагентов)", " (updating steps & subagents)")
+                  : L(" (дубликаты пропускаются)", " (skipping duplicates)")}
               </span>
             )}
           </div>
@@ -953,7 +997,7 @@ export function SessionImportPanel({
                 onClick={onClose}
                 className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
               >
-                Закрыть
+                {L("Закрыть", "Close")}
               </button>
             )}
             <button
@@ -963,7 +1007,7 @@ export function SessionImportPanel({
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black cursor-pointer disabled:opacity-40 transition"
             >
               {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              <span>Импортировать ({totalSelectedCount})</span>
+              <span>{L("Импортировать", "Import")} ({totalSelectedCount})</span>
             </button>
           </div>
         </div>

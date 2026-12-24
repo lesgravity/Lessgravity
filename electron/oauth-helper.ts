@@ -1,4 +1,5 @@
 import { clipboard, shell } from "electron"
+import { etr, getElectronLang } from "./i18n"
 import http from "node:http"
 
 export interface LocalOAuthFlowOptions {
@@ -171,10 +172,19 @@ export async function runLocalOAuthHelper(
       return closing
     }
 
-    activeCancelFn = () => finish({ ok: false, error: "Авторизация отменена" }, 0)
+    activeCancelFn = () => finish({ ok: false, error: etr("Авторизация отменена", "Authorization cancelled") }, 0)
 
     timeoutTimer = setTimeout(() => {
-      void finish({ ok: false, error: "Истекло время ожидания ответа из браузера (5 мин)" }, 0)
+      void finish(
+        {
+          ok: false,
+          error: etr(
+            "Истекло время ожидания ответа из браузера (5 мин)",
+            "Timed out waiting for browser response (5 min)"
+          ),
+        },
+        0
+      )
     }, 5 * 60 * 1000)
 
     const startClipboardCodeWatcher = () => {
@@ -240,11 +250,11 @@ export async function runLocalOAuthHelper(
             "Content-Type": "text/html; charset=utf-8",
             Connection: "close",
           })
-          res.end(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Lessgravity OAuth</title></head><body style="background:#09090d;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+          res.end(`<!doctype html><html lang="${getElectronLang()}"><head><meta charset="utf-8"><title>Lessgravity OAuth</title></head><body style="background:#09090d;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
             <div style="text-align:center;max-width:440px;padding:32px;border-radius:20px;border:1px solid rgba(255,255,255,0.1);background:#12131f;box-shadow:0 20px 50px rgba(0,0,0,0.5)">
               <div style="font-size:38px;margin-bottom:12px">${error ? "⚠️" : "✅"}</div>
-              <h2 style="margin:0 0 8px;font-size:18px;font-weight:600">${error ? "Ошибка авторизации" : "Аккаунт подключён к Lessgravity!"}</h2>
-              <p style="color:#a1a1aa;font-size:13px;line-height:1.5;margin:0">${error ? safeError : "Можете закрыть вкладку."}</p>
+              <h2 style="margin:0 0 8px;font-size:18px;font-weight:600">${error ? etr("Ошибка авторизации", "Authorization failed") : etr("Аккаунт подключён к Lessgravity!", "Account connected to Lessgravity!")}</h2>
+              <p style="color:#a1a1aa;font-size:13px;line-height:1.5;margin:0">${error ? safeError : etr("Можете закрыть вкладку.", "You can close this tab.")}</p>
             </div>
           </body></html>`)
 
@@ -252,7 +262,10 @@ export async function runLocalOAuthHelper(
           if (error) {
             void finish({ ok: false, error }, 180)
           } else if (!code) {
-            void finish({ ok: false, error: "Callback пришёл без параметра code" }, 180)
+            void finish(
+              { ok: false, error: etr("Callback пришёл без параметра code", "Callback received without code parameter") },
+              180
+            )
           } else {
             void finish({ ok: true, code, state, fullCallbackUrl: parsed.toString() }, 180)
           }
@@ -340,8 +353,14 @@ export async function runLocalOAuthHelper(
       void finish({
         ok: false,
         error: isPortBusy
-          ? `Не удалось занять порт ${callbackPort} для OAuth callback (${msg}). Закройте другие CLI/менеджеры на этом порту или вставьте URL вручную.`
-          : `Не удалось запустить авторизацию в браузере: ${msg}`,
+          ? etr(
+              `Не удалось занять порт ${callbackPort} для OAuth callback (${msg}). Закройте другие CLI/менеджеры на этом порту или вставьте URL вручную.`,
+              `Could not bind port ${callbackPort} for OAuth callback (${msg}). Close other CLIs/tools using this port or paste the callback URL manually.`
+            )
+          : etr(
+              `Не удалось запустить авторизацию в браузере: ${msg}`,
+              `Failed to launch browser authorization: ${msg}`
+            ),
       })
     })
   })

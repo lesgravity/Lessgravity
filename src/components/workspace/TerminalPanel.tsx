@@ -23,6 +23,7 @@ import {
 import type { EngineApiClient } from "../../api"
 import { toast } from "../../toast"
 import type { SessionTerminalInfo, TerminalCommandEntry } from "../../types"
+import { getLocale, useI18n } from "../../i18n"
 
 const SANDBOX_ANSI_BASE: Record<number, string> = {
   30: "#52525b",
@@ -196,7 +197,7 @@ function formatDurationMs(ms: number | null): string {
 
 function formatShortTime(iso: string): string {
   try {
-    return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    return new Date(iso).toLocaleTimeString(getLocale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" })
   } catch {
     return ""
   }
@@ -217,6 +218,7 @@ export function TerminalPanel({
   pcOnline,
   onTerminalsChange,
 }: TerminalPanelProps) {
+  const { L } = useI18n()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [rawBuffer, setRawBuffer] = useState("")
   const [commands, setCommands] = useState<TerminalCommandEntry[]>([])
@@ -329,7 +331,7 @@ export function TerminalPanel({
       setCommands([])
       setTimeout(() => inputRef.current?.focus(), 40)
     } catch (err) {
-      toast.error(err, "Не удалось открыть терминал")
+      toast.error(err, L("Не удалось открыть терминал", "Failed to open terminal"))
     } finally {
       setOpening(false)
     }
@@ -372,7 +374,7 @@ export function TerminalPanel({
       )
       onTerminalsChange(listRes.terminals || [])
     } catch (err) {
-      toast.error(err, "Ошибка выполнения команды")
+      toast.error(err, L("Ошибка выполнения команды", "Command execution error"))
       await refreshOutput(selected.id)
     } finally {
       setBusy(false)
@@ -388,7 +390,7 @@ export function TerminalPanel({
       })
       await refreshOutput(selected.id)
     } catch (err) {
-      toast.error(err, "Не удалось отправить Ctrl+C")
+      toast.error(err, L("Не удалось отправить Ctrl+C", "Failed to send Ctrl+C"))
     }
   }
 
@@ -398,7 +400,7 @@ export function TerminalPanel({
       await client.del(`/api/sessions/${sessionId}/terminals/${tid}`)
       onTerminalsChange(activeList.filter((t) => t.id !== tid))
     } catch (err) {
-      toast.error(err, "Не удалось закрыть терминал")
+      toast.error(err, L("Не удалось закрыть терминал", "Failed to close terminal"))
     }
   }
 
@@ -412,7 +414,7 @@ export function TerminalPanel({
   if (!sessionId) {
     return (
       <div className="flex-1 flex items-center justify-center p-4 text-center text-xs text-zinc-500">
-        Выберите сессию для работы с терминалами.
+        {L("Выберите сессию для работы с терминалами.", "Select a session to use terminals.")}
       </div>
     )
   }
@@ -425,27 +427,39 @@ export function TerminalPanel({
       ? {
           label: "jail:bwrap",
           cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-          title: "Изоляция ядра Linux (bubblewrap: mount + user + PID namespace)",
+          title: L(
+            "Изоляция ядра Linux (bubblewrap: mount + user + PID namespace)",
+            "Linux kernel isolation (bubblewrap: mount + user + PID namespace)"
+          ),
           icon: <ShieldCheck className="w-2.5 h-2.5 shrink-0" />,
         }
       : selected.isolationMode === "uid_jail"
         ? {
             label: "jail:uid",
             cls: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
-            title: "Изоляция ядра Linux (уникальный non-root UID + права 0700/0711)",
+            title: L(
+              "Изоляция ядра Linux (уникальный non-root UID + права 0700/0711)",
+              "Linux kernel isolation (unique non-root UID + 0700/0711 permissions)"
+            ),
             icon: <ShieldCheck className="w-2.5 h-2.5 shrink-0" />,
           }
         : selected.isolationMode === "pc_bridge"
           ? {
               label: "PC",
               cls: "bg-cyan-500/15 text-cyan-200 border-cyan-500/30",
-              title: "Локальный терминал на вашем ПК через PC Bridge",
+              title: L(
+                "Локальный терминал на вашем ПК через PC Bridge",
+                "Local terminal on your PC via PC Bridge"
+              ),
               icon: <Laptop className="w-2.5 h-2.5 shrink-0" />,
             }
           : {
               label: "restricted",
               cls: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-              title: "Ограниченный shell (без Linux namespace; активна проверка команд и cd-jail)",
+              title: L(
+                "Ограниченный shell (без Linux namespace; активна проверка команд и cd-jail)",
+                "Restricted shell (no Linux namespace; command checks and cd-jail active)"
+              ),
               icon: <ShieldAlert className="w-2.5 h-2.5 shrink-0" />,
             }
     : null
@@ -459,11 +473,14 @@ export function TerminalPanel({
           disabled={opening}
           onClick={() => handleOpen("sandbox")}
           className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-[11px] font-medium text-violet-200 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          title="Открыть изолированный терминал в песочнице сервера"
+          title={L(
+            "Открыть изолированный терминал в песочнице сервера",
+            "Open an isolated terminal in the server sandbox"
+          )}
         >
           <Plus className="w-3 h-3 shrink-0" />
           <Server className="w-3 h-3 shrink-0" />
-          <span>Песочница</span>
+          <span>{L("Песочница", "Sandbox")}</span>
         </button>
         {showPcTerminalBtn && (
           <button
@@ -473,13 +490,13 @@ export function TerminalPanel({
             className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-[11px] font-medium text-cyan-200 transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
             title={
               pcOnline
-                ? "Открыть терминал на вашем ПК (через PC Bridge)"
-                : "Подключите PC Bridge для локальных терминалов на ПК"
+                ? L("Открыть терминал на вашем ПК (через PC Bridge)", "Open a terminal on your PC (via PC Bridge)")
+                : L("Подключите PC Bridge для локальных терминалов на ПК", "Connect PC Bridge for local PC terminals")
             }
           >
             <Plus className="w-3 h-3 shrink-0" />
             <Laptop className="w-3 h-3 shrink-0" />
-            <span>ПК</span>
+            <span>{L("ПК", "PC")}</span>
           </button>
         )}
       </div>
@@ -522,7 +539,7 @@ export function TerminalPanel({
                       handleClose(t.id)
                     }}
                     className="p-0.5 rounded hover:bg-white/[0.1] text-zinc-500 hover:text-rose-300 cursor-pointer"
-                    title="Закрыть терминал"
+                    title={L("Закрыть терминал", "Close terminal")}
                   >
                     <Trash2 className="w-2.5 h-2.5" />
                   </button>
@@ -559,7 +576,17 @@ export function TerminalPanel({
                         ? "bg-white/[0.1] text-zinc-100"
                         : "hover:bg-white/[0.08] text-zinc-500 hover:text-zinc-200"
                     }`}
-                    title={wrapLines ? "Перенос строк включён (нажмите для горизонтальной прокрутки)" : "Горизонтальная прокрутка (нажмите для переноса строк)"}
+                    title={
+                      wrapLines
+                        ? L(
+                            "Перенос строк включён (нажмите для горизонтальной прокрутки)",
+                            "Line wrap enabled (click for horizontal scroll)"
+                          )
+                        : L(
+                            "Горизонтальная прокрутка (нажмите для переноса строк)",
+                            "Horizontal scroll (click to wrap lines)"
+                          )
+                    }
                   >
                     <WrapText className="w-3 h-3" />
                   </button>
@@ -567,7 +594,7 @@ export function TerminalPanel({
                     type="button"
                     onClick={() => refreshOutput(selected.id, false)}
                     className="p-1 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer"
-                    title="Обновить вывод"
+                    title={L("Обновить вывод", "Refresh output")}
                   >
                     <RefreshCw className="w-3 h-3" />
                   </button>
@@ -576,7 +603,7 @@ export function TerminalPanel({
                       type="button"
                       onClick={handleInterrupt}
                       className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 inline-flex items-center gap-1 cursor-pointer font-mono"
-                      title="Отправить Ctrl+C (SIGINT)"
+                      title={L("Отправить Ctrl+C (SIGINT)", "Send Ctrl+C (SIGINT)")}
                     >
                       <Square className="w-2.5 h-2.5" />
                       <span>^C</span>
@@ -599,7 +626,11 @@ export function TerminalPanel({
                   {commands.length === 0 && !rawBuffer ? (
                     <div className="py-8 px-2 text-center select-none">
                       <div className="text-zinc-500 text-xs font-sans">
-                        Терминал <span className="font-mono text-zinc-300">«{selected.name}»</span> готов
+                        {L("Терминал", "Terminal")}{" "}
+                        <span className="font-mono text-zinc-300">
+                          {L(`«${selected.name}»`, `"${selected.name}"`)}
+                        </span>{" "}
+                        {L("готов", "ready")}
                       </div>
                     </div>
                   ) : commands.length > 0 ? (
@@ -633,14 +664,18 @@ export function TerminalPanel({
                                     ? "bg-white/[0.06] text-zinc-300"
                                     : "bg-cyan-500/15 text-cyan-300"
                                 }`}
-                                title={entry.source === "agent" ? "Запущено агентом" : "Запущено пользователем"}
+                                title={
+                                  entry.source === "agent"
+                                    ? L("Запущено агентом", "Run by agent")
+                                    : L("Запущено пользователем", "Run by user")
+                                }
                               >
                                 {entry.source === "agent" ? (
                                   <Bot className="w-2.5 h-2.5" />
                                 ) : (
                                   <User className="w-2.5 h-2.5" />
                                 )}
-                                <span>{entry.source === "agent" ? "Агент" : "Вы"}</span>
+                                <span>{entry.source === "agent" ? L("Агент", "Agent") : L("Вы", "You")}</span>
                               </span>
                               <span className="text-zinc-600">{formatShortTime(entry.startedAt)}</span>
                             </div>
@@ -677,7 +712,7 @@ export function TerminalPanel({
                                   handleCopyCommand(entry)
                                 }}
                                 className="opacity-50 group-hover:opacity-100 p-0.5 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
-                                title="Копировать команду и вывод"
+                                title={L("Копировать команду и вывод", "Copy command and output")}
                               >
                                 {copiedCmdIdx === entry.index ? (
                                   <Check className="w-2.5 h-2.5 text-emerald-400" />
@@ -711,7 +746,7 @@ export function TerminalPanel({
                             </pre>
                           ) : !isRunning ? (
                             <div className="mt-1 px-1 text-[10px] text-zinc-600 italic select-none">
-                              (нет вывода)
+                              {L("(нет вывода)", "(no output)")}
                             </div>
                           ) : null}
                         </div>
@@ -735,10 +770,10 @@ export function TerminalPanel({
                     type="button"
                     onClick={() => scrollToBottom(true)}
                     className="absolute bottom-2.5 right-3 z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#151722]/95 hover:bg-[#1d2030] border border-white/[0.16] text-[10px] font-sans font-medium text-zinc-200 shadow-lg shadow-black/70 cursor-pointer transition"
-                    title="Прокрутить в конец терминала"
+                    title={L("Прокрутить в конец терминала", "Scroll to bottom of terminal")}
                   >
                     <ArrowDown className="w-3 h-3" />
-                    <span>Вниз</span>
+                    <span>{L("Вниз", "Bottom")}</span>
                   </button>
                 )}
               </div>
@@ -790,14 +825,14 @@ export function TerminalPanel({
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
-                  placeholder="Введите команду (↑↓ история)..."
+                  placeholder={L("Введите команду (↑↓ история)...", "Enter a command (↑↓ history)...")}
                   className="flex-1 min-w-0 bg-transparent text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={busy || !cmdInput.trim()}
                   className="p-1.5 rounded-md bg-violet-600/30 hover:bg-violet-600/50 text-violet-200 disabled:opacity-40 cursor-pointer shrink-0"
-                  title="Выполнить команду (Enter)"
+                  title={L("Выполнить команду (Enter)", "Run command (Enter)")}
                 >
                   <CornerDownLeft className="w-3 h-3" />
                 </button>
@@ -808,7 +843,7 @@ export function TerminalPanel({
       ) : (
         <div className="flex-1 flex flex-col items-center justify-center p-5 text-center gap-2 text-zinc-500">
           <Terminal className="w-7 h-7 text-zinc-600" />
-          <div className="text-xs font-medium text-zinc-400">Нет активных терминалов</div>
+          <div className="text-xs font-medium text-zinc-400">{L("Нет активных терминалов", "No active terminals")}</div>
         </div>
       )}
     </div>

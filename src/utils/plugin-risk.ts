@@ -1,4 +1,5 @@
 import type { InstalledPlugin } from "../types"
+import { tr } from "../i18n"
 
 /** Required plugins (e.g. antigravity-fix) must not be switched off or removed by accident. */
 export function isRequiredPlugin(plugin: Pick<InstalledPlugin, "manifest">): boolean {
@@ -16,8 +17,15 @@ export function confirmRequiredPluginRisk(
   if (!isRequiredPlugin(plugin)) return true
   const warning =
     plugin.manifest?.riskWarning ||
-    `Плагин «${plugin.name}» обязателен для безопасной работы. Его ${action === "delete" ? "удаление" : "отключение"} может сделать работу небезопасной.`
+    tr(
+      `Плагин «${plugin.name}» обязателен для безопасной работы. Его ${action === "delete" ? "удаление" : "отключение"} может сделать работу небезопасной.`,
+      `Plugin "${plugin.name}" is required for safe operation. ${action === "delete" ? "Deleting" : "Disabling"} it may make your setup unsafe.`
+    )
   return window.confirm(
-    `⚠ ${warning}\n\n${action === "delete" ? "Всё равно удалить плагин?" : "Всё равно отключить плагин?"}`
+    `⚠ ${warning}\n\n${
+      action === "delete"
+        ? tr("Всё равно удалить плагин?", "Delete this plugin anyway?")
+        : tr("Всё равно отключить плагин?", "Disable this plugin anyway?")
+    }`
   )
 }

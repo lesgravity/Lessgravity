@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron"
 
 contextBridge.exposeInMainWorld("lessgravityDesktop", {
   platform: process.platform,
+  setAppLanguage: (lang: "ru" | "en") => ipcRenderer.invoke("app:set-language", lang),
   getInfo: () => ipcRenderer.invoke("desktop:info"),
   listProfiles: () => ipcRenderer.invoke("profiles:list"),
   saveProfiles: (profiles: unknown[]) => ipcRenderer.invoke("profiles:save", profiles),

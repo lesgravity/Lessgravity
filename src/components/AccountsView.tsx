@@ -26,6 +26,7 @@ import {
   useDisplayCurrency,
   type EngineApiClient,
 } from "../api"
+import { useI18n } from "../i18n"
 import { toast } from "../toast"
 import { BootSplash } from "./BootSplash"
 import { downloadBlob } from "../utils/format"
@@ -81,6 +82,7 @@ export function AccountsView({
   const canModifyAccount = (acc: SanitizedAccount) =>
     isAdmin || (Boolean(currentUserId) && acc.ownerUserId === currentUserId)
   useDisplayCurrency()
+  const { L, locale } = useI18n()
   const [accounts, setAccounts] = useState<SanitizedAccount[]>([])
   const [recommendedId, setRecommendedId] = useState<string | null>(null)
   const [proxies, setProxies] = useState<SanitizedProxy[]>([])
@@ -197,9 +199,9 @@ export function AccountsView({
       const res = await client.get<unknown>("/api/accounts/export")
       const blob = new Blob([JSON.stringify(res, null, 2)], { type: "application/json" })
       downloadBlob(blob, `lessgravity-accounts-${Date.now()}.json`)
-      toast.success("Экспорт аккаунтов сохранён")
+      toast.success(L("Экспорт аккаунтов сохранён", "Accounts export saved"))
     } catch (err) {
-      toast.error(err, "Ошибка экспорта аккаунтов")
+      toast.error(err, L("Ошибка экспорта аккаунтов", "Failed to export accounts"))
     }
   }
 
@@ -216,18 +218,24 @@ export function AccountsView({
       const refreshedBilling = res.account?.billing || res.account?.quota?.billing
       const balanceHint =
         res.account && isApiKeyAccount(res.account) && typeof refreshedBilling?.balanceAmount === "number"
-          ? ` · баланс ${formatAmountInDisplayCurrency(refreshedBilling.balanceAmount, refreshedBilling.balanceCurrency || "USD")}`
+          ? ` · ${L("баланс", "balance")} ${formatAmountInDisplayCurrency(refreshedBilling.balanceAmount, refreshedBilling.balanceCurrency || "USD")}`
           : ""
       if (res.ok) {
+        const usable = res.account ? countUsableModels(res.account) : countUniqueBaseModels(res.discoveredModels || [])
+        const total = countUniqueBaseModels(res.discoveredModels || [])
+        const subSuffix = res.account?.subscriptionName && !isApiKeyAccount(res.account) ? ` (${res.account.subscriptionName})` : ""
         toast.success(
-          `Обновлено${res.account?.subscriptionName && !isApiKeyAccount(res.account) ? ` (${res.account.subscriptionName})` : ""}${balanceHint}. Доступно моделей: ${res.account ? countUsableModels(res.account) : countUniqueBaseModels(res.discoveredModels || [])} из ${countUniqueBaseModels(res.discoveredModels || [])}`
+          L(
+            `Обновлено${subSuffix}${balanceHint}. Доступно моделей: ${usable} из ${total}`,
+            `Refreshed${subSuffix}${balanceHint}. Usable models: ${usable} of ${total}`
+          )
         )
       } else {
-        toast.error(res.error || `HTTP ${res.statusCode}`, "Ошибка обновления аккаунта")
+        toast.error(res.error || `HTTP ${res.statusCode}`, L("Ошибка обновления аккаунта", "Failed to refresh account"))
       }
       await load()
     } catch (err) {
-      toast.error(err, "Ошибка обновления аккаунта")
+      toast.error(err, L("Ошибка обновления аккаунта", "Failed to refresh account"))
     } finally {
       setRefreshingId(null)
     }
@@ -237,9 +245,13 @@ export function AccountsView({
     try {
       await client.patch(`/api/accounts/${acc.id}`, { enabled: !acc.enabled })
       await load()
-      toast.info(acc.enabled ? `Аккаунт «${acc.label}» выключен` : `Аккаунт «${acc.label}» включён`)
+      toast.info(
+        acc.enabled
+          ? L(`Аккаунт «${acc.label}» выключен`, `Account "${acc.label}" disabled`)
+          : L(`Аккаунт «${acc.label}» включён`, `Account "${acc.label}" enabled`)
+      )
     } catch (err) {
-      toast.error(err, "Не удалось изменить статус аккаунта")
+      toast.error(err, L("Не удалось изменить статус аккаунта", "Failed to update account status"))
     }
   }
 
@@ -249,11 +261,11 @@ export function AccountsView({
       await load()
       toast.info(
         acc.isShared
-          ? `Аккаунт «${acc.label}» переведён в личный доступ`
-          : `Аккаунт «${acc.label}» открыт для публичного доступа`
+          ? L(`Аккаунт «${acc.label}» переведён в личный доступ`, `Account "${acc.label}" set to personal`)
+          : L(`Аккаунт «${acc.label}» открыт для публичного доступа`, `Account "${acc.label}" shared with all users`)
       )
     } catch (err) {
-      toast.error(err, "Не удалось изменить публичный доступ")
+      toast.error(err, L("Не удалось изменить публичный доступ", "Failed to update sharing status"))
     }
   }
 
@@ -290,9 +302,9 @@ export function AccountsView({
         },
       })
       await load()
-      toast.success(`Маршрут прокси для «${acc.label}» обновлён`)
+      toast.success(L(`Маршрут прокси для «${acc.label}» обновлён`, `Proxy route updated for "${acc.label}"`))
     } catch (err) {
-      toast.error(err, "Не удалось изменить прокси аккаунта")
+      toast.error(err, L("Не удалось изменить прокси аккаунта", "Failed to change account proxy"))
     }
   }
 
@@ -310,16 +322,21 @@ export function AccountsView({
         },
       })
       await load()
-      toast.success(`Прикрепление прокси и страны для «${acc.label}» сброшено`)
+      toast.success(
+        L(
+          `Прикрепление прокси и страны для «${acc.label}» сброшено`,
+          `Cleared sticky proxy & country for "${acc.label}"`
+        )
+      )
     } catch (err) {
-      toast.error(err, "Не удалось сбросить прикрепление прокси")
+      toast.error(err, L("Не удалось сбросить прикрепление прокси", "Failed to clear sticky proxy"))
     }
   }
 
   async function handleRefreshAll() {
     if (refreshingAll) return
     setRefreshingAll(true)
-    const tid = toast.loading("Обновление всех аккаунтов...")
+    const tid = toast.loading(L("Обновление всех аккаунтов...", "Refreshing all accounts..."))
     try {
       const res = await client.post<{
         results?: Array<{ id: string; ok: boolean; error?: string }>
@@ -327,7 +344,9 @@ export function AccountsView({
       const list = res?.results || []
       const okCount = list.filter((r) => r.ok).length
       toast.success(
-        list.length > 0 ? `Обновлено аккаунтов: ${okCount}/${list.length}` : "Аккаунты обновлены",
+        list.length > 0
+          ? L(`Обновлено аккаунтов: ${okCount}/${list.length}`, `Refreshed accounts: ${okCount}/${list.length}`)
+          : L("Аккаунты обновлены", "Accounts refreshed"),
         { id: tid }
       )
       await load()
@@ -342,7 +361,7 @@ export function AccountsView({
   async function handleRefreshQuotas() {
     if (refreshingQuotas) return
     setRefreshingQuotas(true)
-    const tid = toast.loading("Перечитываю квоты аккаунтов...")
+    const tid = toast.loading(L("Перечитываю квоты аккаунтов...", "Refreshing account quotas..."))
     try {
       const res = await client.post<{ refreshedIds?: string[]; failedIds?: string[] }>(
         "/api/accounts/refresh-quotas"
@@ -350,7 +369,9 @@ export function AccountsView({
       const ok = res?.refreshedIds?.length ?? 0
       const failed = res?.failedIds?.length ?? 0
       toast.success(
-        failed > 0 ? `Квоты обновлены: ${ok}, ошибок: ${failed}` : `Квоты обновлены (${ok})`,
+        failed > 0
+          ? L(`Квоты обновлены: ${ok}, ошибок: ${failed}`, `Quotas refreshed: ${ok}, failed: ${failed}`)
+          : L(`Квоты обновлены (${ok})`, `Quotas refreshed (${ok})`),
         { id: tid }
       )
       await load()
@@ -370,9 +391,13 @@ export function AccountsView({
           ? { ...prev, settings: { ...prev.settings, autoQuotaRefreshEnabled: enabled } }
           : prev
       )
-      toast.success(enabled ? "Автообновление квот включено" : "Автообновление квот выключено")
+      toast.success(
+        enabled
+          ? L("Автообновление квот включено", "Quota auto-refresh enabled")
+          : L("Автообновление квот выключено", "Quota auto-refresh disabled")
+      )
     } catch (err) {
-      toast.error(err, "Не удалось изменить автообновление")
+      toast.error(err, L("Не удалось изменить автообновление", "Failed to toggle auto-refresh"))
     }
   }
 
@@ -382,9 +407,14 @@ export function AccountsView({
       setStats((prev) =>
         prev ? { ...prev, settings: { ...prev.settings, quotaPollIntervalSec: seconds } } : prev
       )
-      toast.success(`Квоты будут обновляться каждые ${Math.round(seconds / 60)} мин`)
+      toast.success(
+        L(
+          `Квоты будут обновляться каждые ${Math.round(seconds / 60)} мин`,
+          `Quotas will refresh every ${Math.round(seconds / 60)}m`
+        )
+      )
     } catch (err) {
-      toast.error(err, "Не удалось изменить интервал")
+      toast.error(err, L("Не удалось изменить интервал", "Failed to change interval"))
     }
   }
 
@@ -392,10 +422,10 @@ export function AccountsView({
     try {
       await client.del(`/api/accounts/${id}`)
       if (editingAccount?.id === id) setEditingAccount(null)
-      toast.success("Аккаунт удалён")
+      toast.success(L("Аккаунт удалён", "Account deleted"))
       await load()
     } catch (err) {
-      toast.error(err, "Не удалось удалить аккаунт")
+      toast.error(err, L("Не удалось удалить аккаунт", "Failed to delete account"))
     }
   }
 
@@ -444,8 +474,8 @@ export function AccountsView({
     return (
       <BootSplash
         variant="panel"
-        title="Аккаунты"
-        subtitle="Загрузка подключённых аккаунтов..."
+        title={L("Аккаунты", "Accounts")}
+        subtitle={L("Загрузка подключённых аккаунтов...", "Loading connected accounts...")}
         className="h-full"
       />
     )
@@ -455,14 +485,16 @@ export function AccountsView({
     <div className="h-full overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-white tracking-tight">Аккаунты и подписки</h1>
+          <h1 className="text-xl font-bold text-white tracking-tight">
+            {L("Аккаунты и подписки", "Accounts & Subscriptions")}
+          </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-xl border border-white/[0.08] bg-[#11121b] p-0.5">
             <button
               type="button"
               onClick={() => changeViewMode("grid")}
-              title="Сетка карточек"
+              title={L("Сетка карточек", "Card grid")}
               className={`p-1.5 rounded-lg cursor-pointer ${viewMode === "grid" ? "bg-violet-600/30 text-violet-200" : "text-zinc-400"}`}
             >
               <LayoutGrid className="w-4 h-4" />
@@ -470,7 +502,7 @@ export function AccountsView({
             <button
               type="button"
               onClick={() => changeViewMode("list")}
-              title="Компактный список"
+              title={L("Компактный список", "Compact list")}
               className={`p-1.5 rounded-lg cursor-pointer ${viewMode === "list" ? "bg-violet-600/30 text-violet-200" : "text-zinc-400"}`}
             >
               <List className="w-4 h-4" />
@@ -483,17 +515,17 @@ export function AccountsView({
                 disabled={refreshingAll || accounts.length === 0}
                 onClick={handleRefreshAll}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 disabled:opacity-45 border border-violet-500/35 text-xs font-medium text-violet-200 cursor-pointer transition"
-                title="Обновить все аккаунты"
+                title={L("Обновить все аккаунты", "Refresh all accounts")}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? "animate-spin" : ""}`} />
-                {refreshingAll ? "Обновление..." : "Обновить все"}
+                {refreshingAll ? L("Обновление...", "Refreshing...") : L("Обновить все", "Refresh all")}
               </button>
               <button
                 type="button"
                 onClick={handleExport}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" /> Экспорт
+                <Download className="w-3.5 h-3.5" /> {L("Экспорт", "Export")}
               </button>
             </>
           )}
@@ -504,22 +536,25 @@ export function AccountsView({
                 onClick={() => setAddModal({ tab: "import" })}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5" /> Импорт JSON
+                <Upload className="w-3.5 h-3.5" /> {L("Импорт JSON", "Import JSON")}
               </button>
               <button
                 type="button"
                 onClick={() => setAddModal({ tab: "local" })}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-200 cursor-pointer transition"
-                title="Автоматически найти запущенные локальные API (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM и др.) и подключить в 1 клик"
+                title={L(
+                  "Автоматически найти запущенные локальные API (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM и др.) и подключить в 1 клик",
+                  "Auto-discover running local APIs (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM, etc.) and connect in 1 click"
+                )}
               >
-                <Cpu className="w-3.5 h-3.5" /> Локальные API
+                <Cpu className="w-3.5 h-3.5" /> {L("Локальные API", "Local APIs")}
               </button>
               <button
                 type="button"
                 onClick={() => setAddModal({ tab: "quick" })}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-xs font-semibold text-white cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" /> Войти в аккаунт
+                <Plus className="w-3.5 h-3.5" /> {L("Войти в аккаунт", "Add account")}
               </button>
             </>
           )}
@@ -550,7 +585,7 @@ export function AccountsView({
                   : "bg-white/[0.04] text-zinc-400 border border-white/[0.07] hover:text-zinc-200"
               }`}
             >
-              Все ({accounts.length})
+              {L("Все", "All")} ({accounts.length})
             </button>
             {PROVIDER_CARDS.map((p) => {
               const count = accounts.filter((a) => a.provider === p.id).length
@@ -578,7 +613,7 @@ export function AccountsView({
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Поиск аккаунта, модели..."
+                placeholder={L("Поиск аккаунта, модели...", "Search account, model...")}
                 className="w-48 rounded-xl bg-[#11121b] border border-white/[0.08] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
               />
             </div>
@@ -587,21 +622,21 @@ export function AccountsView({
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
                 className="bg-transparent text-xs text-zinc-300 focus:outline-none cursor-pointer"
-                title="Сортировка"
+                title={L("Сортировка", "Sort")}
               >
-                <option value="default">По умолчанию</option>
-                <option value="priority">Приоритет</option>
-                <option value="quota">Квота / Баланс</option>
-                <option value="requests">Запросы</option>
-                <option value="tokens">Токены</option>
-                <option value="name">Название</option>
+                <option value="default">{L("По умолчанию", "Default")}</option>
+                <option value="priority">{L("Приоритет", "Priority")}</option>
+                <option value="quota">{L("Квота / Баланс", "Quota / Balance")}</option>
+                <option value="requests">{L("Запросы", "Requests")}</option>
+                <option value="tokens">{L("Токены", "Tokens")}</option>
+                <option value="name">{L("Название", "Name")}</option>
               </select>
               {sortBy !== "default" && (
                 <button
                   type="button"
                   onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}
                   className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
-                  title={sortDir === "desc" ? "По убыванию" : "По возрастанию"}
+                  title={sortDir === "desc" ? L("По убыванию", "Descending") : L("По возрастанию", "Ascending")}
                 >
                   {sortDir === "desc" ? <ArrowDown className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
                 </button>
@@ -615,11 +650,11 @@ export function AccountsView({
       {accountsLoading && accounts.length === 0 ? (
         <BootSplash
           variant="panel"
-          title="Аккаунты"
-          subtitle="Загрузка подключённых аккаунтов..."
+          title={L("Аккаунты", "Accounts")}
+          subtitle={L("Загрузка подключённых аккаунтов...", "Loading connected accounts...")}
         />
       ) : accounts.length === 0 ? (
-        <PanelCard title="Подписки">
+        <PanelCard title={L("Подписки", "Subscriptions")}>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-5">
             {PROVIDER_CARDS.filter((c) => c.category === "subscription").map((card) => (
               <button
@@ -634,14 +669,14 @@ export function AccountsView({
                 </div>
                 <p className="text-[11px] text-zinc-400 mt-1">{card.subtitle}</p>
                 <div className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-violet-200">
-                  <Globe className="w-3.5 h-3.5" /> Войти через браузер →
+                  <Globe className="w-3.5 h-3.5" /> {L("Войти через браузер →", "Sign in via browser →")}
                 </div>
               </button>
             ))}
           </div>
 
           <div className="pt-4 border-t border-white/[0.07]">
-            <div className="text-xs font-medium text-zinc-400 mb-2.5">API-ключи и релеи</div>
+            <div className="text-xs font-medium text-zinc-400 mb-2.5">{L("API-ключи и релеи", "API keys & relays")}</div>
             <div className="flex flex-wrap gap-2">
               {PROVIDER_CARDS.filter((c) => c.category !== "subscription").map((card) => (
                 <button
@@ -659,7 +694,7 @@ export function AccountsView({
         </PanelCard>
       ) : visibleAccounts.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.08] bg-[#11121b] py-10 text-center space-y-2">
-          <div className="text-xs text-zinc-400">По фильтру ничего не найдено</div>
+          <div className="text-xs text-zinc-400">{L("По фильтру ничего не найдено", "No matching accounts")}</div>
           <button
             type="button"
             onClick={() => {
@@ -668,7 +703,7 @@ export function AccountsView({
             }}
             className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs text-zinc-200 cursor-pointer"
           >
-            Сбросить фильтры
+            {L("Сбросить фильтры", "Reset filters")}
           </button>
         </div>
       ) : viewMode === "list" ? (
@@ -683,19 +718,19 @@ export function AccountsView({
                       onClick={() => toggleAccountSort("name")}
                       className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                     >
-                      Аккаунт
+                      {L("Аккаунт", "Account")}
                       {sortBy === "name" && (sortDir === "asc" ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 font-medium">Провайдер / Тип</th>
-                  <th className="py-2.5 px-3 font-medium">Статус</th>
+                  <th className="py-2.5 px-3 font-medium">{L("Провайдер / Тип", "Provider / Type")}</th>
+                  <th className="py-2.5 px-3 font-medium">{L("Статус", "Status")}</th>
                   <th className="py-2.5 px-3 font-medium">
                     <button
                       type="button"
                       onClick={() => toggleAccountSort("quota")}
                       className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                     >
-                      Квота / Баланс
+                      {L("Квота / Баланс", "Quota / Balance")}
                       {sortBy === "quota" && (sortDir === "asc" ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
                     </button>
                   </th>
@@ -705,22 +740,22 @@ export function AccountsView({
                       onClick={() => toggleAccountSort("priority")}
                       className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                     >
-                      Приор.
+                      {L("Приор.", "Prio")}
                       {sortBy === "priority" && (sortDir === "asc" ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 font-medium">Прокси</th>
+                  <th className="py-2.5 px-3 font-medium">{L("Прокси", "Proxy")}</th>
                   <th className="py-2.5 px-3 font-medium">
                     <button
                       type="button"
                       onClick={() => toggleAccountSort("tokens")}
                       className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                     >
-                      Трафик
+                      {L("Трафик", "Usage")}
                       {sortBy === "tokens" && (sortDir === "asc" ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
                     </button>
                   </th>
-                  <th className="py-2.5 pl-3 pr-4 font-medium text-right">Действия</th>
+                  <th className="py-2.5 pl-3 pr-4 font-medium text-right">{L("Действия", "Actions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06]">
@@ -763,13 +798,16 @@ export function AccountsView({
                           <span className="truncate">{subtitleText}</span>
                           <span
                             className={`shrink-0 ${countUsableModels(acc) === 0 && acc.models.length > 0 ? "text-rose-400/80" : "text-emerald-400/80"}`}
-                            title={`Реально доступно ${countUsableModels(acc)} из ${countUniqueBaseModels(acc.models)} моделей (учитываются отказы провайдера и остаток кредитов)`}
+                            title={L(
+                              `Реально доступно ${countUsableModels(acc)} из ${countUniqueBaseModels(acc.models)} моделей (учитываются отказы провайдера и остаток кредитов)`,
+                              `Currently usable: ${countUsableModels(acc)} of ${countUniqueBaseModels(acc.models)} models (accounting for cooldowns & remaining credits)`
+                            )}
                           >
                             {countUsableModels(acc)}
                             {countUsableModels(acc) !== countUniqueBaseModels(acc.models)
                               ? ` / ${countUniqueBaseModels(acc.models)}`
                               : ""}{" "}
-                            мод.
+                            {L("мод.", "mod.")}
                           </span>
                         </div>
                       </td>
@@ -788,8 +826,8 @@ export function AccountsView({
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         {isLocal ? (
                           <div className="font-mono">
-                            <div className="text-xs font-semibold text-emerald-300">Локальный · ∞</div>
-                            <div className="text-[10px] text-zinc-500">Бесплатно</div>
+                            <div className="text-xs font-semibold text-emerald-300">{L("Локальный · ∞", "Local · ∞")}</div>
+                            <div className="text-[10px] text-zinc-500">{L("Бесплатно", "Free")}</div>
                           </div>
                         ) : isApi ? (
                           <div className="font-mono">
@@ -803,7 +841,7 @@ export function AccountsView({
                               }`}
                               title={
                                 hasBalance
-                                  ? `Исходный баланс: ${formatCurrencyBalance(billing!.balanceAmount as number, billing?.balanceCurrency)}`
+                                  ? `${L("Исходный баланс", "Native balance")}: ${formatCurrencyBalance(billing!.balanceAmount as number, billing?.balanceCurrency)}`
                                   : undefined
                               }
                             >
@@ -811,7 +849,7 @@ export function AccountsView({
                                 ? formatAmountInDisplayCurrency(billing!.balanceAmount as number, billing?.balanceCurrency || "USD")
                                 : "PAYG"}
                             </div>
-                            <div className="text-[10px] text-zinc-500">{formatUsd(billing?.spentUsd ?? 0)} всего</div>
+                            <div className="text-[10px] text-zinc-500">{formatUsd(billing?.spentUsd ?? 0)} {L("всего", "total")}</div>
                           </div>
                         ) : (
                           <div className="flex items-center gap-2">
@@ -858,14 +896,14 @@ export function AccountsView({
                             {acc.proxyMode !== "direct" && (acc.stickyProxyName || acc.stickyCountry) && (
                               <div className="flex items-center gap-1 text-[10px] text-cyan-300/80 mt-0.5 min-w-0">
                                 <span className="truncate">
-                                  {acc.stickyProxyName || `Страна: ${acc.stickyCountry}`}
+                                  {acc.stickyProxyName || `${L("Страна", "Country")}: ${acc.stickyCountry}`}
                                   {acc.stickyProxyName && acc.stickyCountry ? ` (${acc.stickyCountry})` : ""}
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => handleResetSticky(acc)}
                                   className="p-0.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white shrink-0 cursor-pointer"
-                                  title="Сбросить прикрепление прокси и страны"
+                                  title={L("Сбросить прикрепление прокси и страны", "Reset sticky proxy & country")}
                                 >
                                   <X className="w-2.5 h-2.5" />
                                 </button>
@@ -874,7 +912,7 @@ export function AccountsView({
                           </>
                         ) : (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[10px] text-zinc-400">
-                            {acc.proxyMode === "direct" ? "Прямо" : acc.stickyCountry || "Общий пул"}
+                            {acc.proxyMode === "direct" ? L("Прямо", "Direct") : acc.stickyCountry || L("Общий пул", "Shared pool")}
                           </span>
                         )}
                       </td>
@@ -891,7 +929,7 @@ export function AccountsView({
                               type="button"
                               onClick={() => setEditingAccount(acc)}
                               className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                              title="Настройки"
+                              title={L("Настройки", "Settings")}
                             >
                               <Settings2 className="w-3.5 h-3.5" />
                             </button>
@@ -902,10 +940,10 @@ export function AccountsView({
                               className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
                               title={
                                 isLocal
-                                  ? "Проверить сервер и модели"
+                                  ? L("Проверить сервер и модели", "Check server & models")
                                   : isApi
-                                    ? "Обновить баланс и модели"
-                                    : "Обновить квоты и модели"
+                                    ? L("Обновить баланс и модели", "Refresh balance & models")
+                                    : L("Обновить квоты и модели", "Refresh quotas & models")
                               }
                             >
                               <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
@@ -917,8 +955,14 @@ export function AccountsView({
                                 aria-pressed={Boolean(acc.isShared)}
                                 title={
                                   acc.isShared
-                                    ? "Публичный доступ ВКЛ (общий для всех пользователей) — нажмите, чтобы сделать личным"
-                                    : "Публичный доступ ВЫКЛ (только личный) — нажмите, чтобы открыть для всех"
+                                    ? L(
+                                        "Публичный доступ ВКЛ (общий для всех пользователей) — нажмите, чтобы сделать личным",
+                                        "Public sharing ON (shared with all users) — click to make personal"
+                                      )
+                                    : L(
+                                        "Публичный доступ ВЫКЛ (только личный) — нажмите, чтобы открыть для всех",
+                                        "Public sharing OFF (personal only) — click to share with all users"
+                                      )
                                 }
                                 className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer transition active:scale-95 ${
                                   acc.isShared
@@ -942,8 +986,8 @@ export function AccountsView({
                               aria-pressed={Boolean(acc.enabled)}
                               title={
                                 acc.enabled
-                                  ? "Аккаунт ВКЛЮЧЁН — нажмите, чтобы отключить"
-                                  : "Аккаунт ВЫКЛЮЧЕН — нажмите, чтобы включить"
+                                  ? L("Аккаунт ВКЛЮЧЁН — нажмите, чтобы отключить", "Account ENABLED — click to disable")
+                                  : L("Аккаунт ВЫКЛЮЧЕН — нажмите, чтобы включить", "Account DISABLED — click to enable")
                               }
                               className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer transition active:scale-95 ${
                                 acc.enabled
@@ -964,14 +1008,14 @@ export function AccountsView({
                               type="button"
                               onClick={() => handleDelete(acc.id)}
                               className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                              title="Удалить"
+                              title={L("Удалить", "Delete")}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         ) : (
                           <span className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-[10px] text-zinc-500">
-                            Общий · {acc.enabled ? "ON" : "OFF"}
+                            {L("Общий", "Shared")} · {acc.enabled ? "ON" : "OFF"}
                           </span>
                         )}
                       </td>
@@ -1073,7 +1117,7 @@ export function AccountsView({
                               pct={acc.quota.overallRemainingPct ?? 100}
                               size={52}
                               showValue
-                              title={`Общая квота аккаунта: ${Math.round(acc.quota.overallRemainingPct ?? 100)}%`}
+                              title={`${L("Общая квота аккаунта", "Overall account quota")}: ${Math.round(acc.quota.overallRemainingPct ?? 100)}%`}
                             />
                           ) : (
                             <ProviderBadge provider={acc.provider} />
@@ -1088,41 +1132,44 @@ export function AccountsView({
                             </>
                           )}
                           <span className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400">
-                            {acc.isShared ? "Общий пул" : "Личный"}
+                            {acc.isShared ? L("Общий пул", "Shared pool") : L("Личный", "Personal")}
                           </span>
                           <span
                             className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400"
                             title={
                               acc.quota.lastCheckedAt
-                                ? `${isLocal ? "Сервер проверен" : "Квота проверена"}: ${new Date(acc.quota.lastCheckedAt).toLocaleString("ru-RU")}`
+                                ? `${isLocal ? L("Сервер проверен", "Server checked") : L("Квота проверена", "Quota checked")}: ${new Date(acc.quota.lastCheckedAt).toLocaleString(locale)}`
                                 : isLocal
-                                  ? "Сервер ещё не проверялся"
-                                  : "Квота ещё не проверялась"
+                                  ? L("Сервер ещё не проверялся", "Server not checked yet")
+                                  : L("Квота ещё не проверялась", "Quota not checked yet")
                             }
                           >
-                            {isLocal ? "проверка" : "квота"}: {formatRelativeTime(acc.quota.lastCheckedAt)}
+                            {isLocal ? L("проверка", "check") : L("квота", "quota")}: {formatRelativeTime(acc.quota.lastCheckedAt)}
                           </span>
                           <span
                             className="text-[10px] px-2 py-0.5 rounded bg-white/[0.04] text-zinc-400"
                             title={
                               acc.lastUsedAt
-                                ? `Последний запрос: ${new Date(acc.lastUsedAt).toLocaleString("ru-RU")}`
-                                : "Аккаунт ещё не использовался"
+                                ? `${L("Последний запрос", "Last request")}: ${new Date(acc.lastUsedAt).toLocaleString(locale)}`
+                                : L("Аккаунт ещё не использовался", "Account has not been used yet")
                             }
                           >
-                            запрос: {formatRelativeTime(acc.lastUsedAt)}
+                            {L("запрос", "used")}: {formatRelativeTime(acc.lastUsedAt)}
                           </span>
                           <span
                             className={`text-[10px] font-mono ${
                               countUsableModels(acc) === 0 && acc.models.length > 0 ? "text-rose-300" : "text-emerald-300"
                             }`}
-                            title={`Реально доступно ${countUsableModels(acc)} из ${countUniqueBaseModels(acc.models)} моделей`}
+                            title={L(
+                              `Реально доступно ${countUsableModels(acc)} из ${countUniqueBaseModels(acc.models)} моделей`,
+                              `Currently usable: ${countUsableModels(acc)} of ${countUniqueBaseModels(acc.models)} models`
+                            )}
                           >
                             {countUsableModels(acc)}
                             {countUsableModels(acc) !== countUniqueBaseModels(acc.models)
                               ? ` / ${countUniqueBaseModels(acc.models)}`
                               : ""}{" "}
-                            мод.
+                            {L("мод.", "mod.")}
                           </span>
                         </div>
 
@@ -1167,7 +1214,7 @@ export function AccountsView({
                                   }}
                                   className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-white underline decoration-rose-300/60 hover:text-rose-100 cursor-pointer"
                                 >
-                                  Подать апелляцию в Google →
+                                  {L("Подать апелляцию в Google →", "Submit Google appeal →")}
                                 </button>
                               )}
                             </div>
@@ -1178,11 +1225,11 @@ export function AccountsView({
                           <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-violet-500/25 bg-violet-500/[0.08] px-2.5 py-1 text-[10px] text-violet-200">
                             <Shield className="w-3 h-3 text-violet-400 shrink-0" />
                             <span className="truncate">
-                              Лок пула:{" "}
+                              {L("Лок пула:", "Pool lock:")}{" "}
                               <strong className="text-white font-medium">
                                 {getLockedPoolLabel(acc.proxyId, subscriptions)}
                               </strong>{" "}
-                              <span className="text-violet-300/75">· fallback по стране</span>
+                              <span className="text-violet-300/75">{L("· fallback по стране", "· same-country fallback")}</span>
                             </span>
                           </div>
                         )}
@@ -1193,11 +1240,11 @@ export function AccountsView({
                               <Globe className="w-3 h-3 text-cyan-400 shrink-0" />
                               <span
                                 className="truncate"
-                                title={`Закреплённый маршрут (sticky IP): ${acc.stickyProxyName || acc.stickyCountry}`}
+                                title={`${L("Закреплённый маршрут (sticky IP)", "Sticky route (sticky IP)")}: ${acc.stickyProxyName || acc.stickyCountry}`}
                               >
-                                Закреплён:{" "}
+                                {L("Закреплён:", "Sticky:")}{" "}
                                 <strong className="text-white font-medium">
-                                  {acc.stickyProxyName || `Страна ${acc.stickyCountry}`}
+                                  {acc.stickyProxyName || `${L("Страна", "Country")} ${acc.stickyCountry}`}
                                 </strong>
                                 {acc.stickyProxyName && acc.stickyCountry ? ` (${acc.stickyCountry})` : ""}
                               </span>
@@ -1209,7 +1256,7 @@ export function AccountsView({
                                 handleResetSticky(acc)
                               }}
                               className="p-0.5 rounded hover:bg-white/10 text-cyan-300/80 hover:text-white shrink-0 cursor-pointer"
-                              title="Сбросить прикрепление прокси и страны"
+                              title={L("Сбросить прикрепление прокси и страны", "Reset sticky proxy & country")}
                             >
                               <X className="w-3 h-3" />
                             </button>
@@ -1233,7 +1280,9 @@ export function AccountsView({
                               />
                             ) : (
                               <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[10px] text-zinc-400 truncate">
-                                {acc.proxyMode === "direct" ? "Прямой маршрут" : acc.stickyCountry || "Общий пул прокси"}
+                                {acc.proxyMode === "direct"
+                                  ? L("Прямой маршрут", "Direct route")
+                                  : acc.stickyCountry || L("Общий пул прокси", "Shared proxy pool")}
                               </span>
                             )}
                           </div>
@@ -1244,7 +1293,7 @@ export function AccountsView({
                                 type="button"
                                 onClick={() => setEditingAccount(acc)}
                                 className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                                title="Настройки аккаунта / API"
+                                title={L("Настройки аккаунта / API", "Account / API settings")}
                               >
                                 <Settings2 className="w-3.5 h-3.5" />
                               </button>
@@ -1254,12 +1303,12 @@ export function AccountsView({
                                 onClick={() => handleRefresh(acc.id)}
                                 className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
                                 title={
-                                isLocal
-                                  ? "Проверить сервер и модели"
-                                  : isApi
-                                    ? "Обновить баланс и модели"
-                                    : "Обновить квоты и модели"
-                              }
+                                  isLocal
+                                    ? L("Проверить сервер и модели", "Check server & models")
+                                    : isApi
+                                      ? L("Обновить баланс и модели", "Refresh balance & models")
+                                      : L("Обновить квоты и модели", "Refresh quotas & models")
+                                }
                               >
                                 <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === acc.id ? "animate-spin" : ""}`} />
                               </button>
@@ -1270,8 +1319,14 @@ export function AccountsView({
                                   aria-pressed={Boolean(acc.isShared)}
                                   title={
                                     acc.isShared
-                                      ? "Публичный доступ ВКЛ (общий для всех пользователей) — нажмите, чтобы сделать личным"
-                                      : "Публичный доступ ВЫКЛ (только личный) — нажмите, чтобы открыть для всех"
+                                      ? L(
+                                          "Публичный доступ ВКЛ (общий для всех пользователей) — нажмите, чтобы сделать личным",
+                                          "Public sharing ON (shared with all users) — click to make personal"
+                                        )
+                                      : L(
+                                          "Публичный доступ ВЫКЛ (только личный) — нажмите, чтобы открыть для всех",
+                                          "Public sharing OFF (personal only) — click to share with all users"
+                                        )
                                   }
                                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition active:scale-95 ${
                                     acc.isShared
@@ -1295,8 +1350,8 @@ export function AccountsView({
                                 aria-pressed={Boolean(acc.enabled)}
                                 title={
                                   acc.enabled
-                                    ? "Аккаунт ВКЛЮЧЁН — нажмите, чтобы отключить"
-                                    : "Аккаунт ВЫКЛЮЧЕН — нажмите, чтобы включить"
+                                    ? L("Аккаунт ВКЛЮЧЁН — нажмите, чтобы отключить", "Account ENABLED — click to disable")
+                                    : L("Аккаунт ВЫКЛЮЧЕН — нажмите, чтобы включить", "Account DISABLED — click to enable")
                                 }
                                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition active:scale-95 ${
                                   acc.enabled
@@ -1317,14 +1372,14 @@ export function AccountsView({
                                 type="button"
                                 onClick={() => handleDelete(acc.id)}
                                 className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                                title="Удалить аккаунт"
+                                title={L("Удалить аккаунт", "Delete account")}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           ) : (
                             <span className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-[10px] text-zinc-500 shrink-0">
-                              Общий · {acc.enabled ? "ON" : "OFF"}
+                              {L("Общий", "Shared")} · {acc.enabled ? "ON" : "OFF"}
                             </span>
                           )}
                         </div>

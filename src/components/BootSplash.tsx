@@ -1,4 +1,5 @@
 import { LessgravityLogo } from "./Logo"
+import { useI18n } from "../i18n"
 
 export interface BootSplashProps {
   title?: string
@@ -13,13 +14,15 @@ export interface BootSplashProps {
 
 export function BootSplash({
   title = "Lessgravity",
-  subtitle = "Загрузка...",
+  subtitle,
   variant,
   fading = false,
   overlay = false,
   className = "",
   onCancelAutoConnect,
 }: BootSplashProps) {
+  const { L } = useI18n()
+  const resolvedSubtitle = subtitle !== undefined ? subtitle : L("Загрузка...", "Loading...")
   const effectiveVariant: "fullscreen" | "overlay" | "panel" | "compact" =
     variant ?? (overlay ? "overlay" : "fullscreen")
 
@@ -56,9 +59,9 @@ export function BootSplash({
         >
           {title}
         </div>
-        {subtitle && (
+        {resolvedSubtitle && (
           <div className={`${isCompact ? "text-[11px]" : "text-xs"} text-zinc-500`}>
-            {subtitle}
+            {resolvedSubtitle}
           </div>
         )}
       </div>
@@ -71,7 +74,7 @@ export function BootSplash({
           onClick={onCancelAutoConnect}
           className="mt-1 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer"
         >
-          Выбрать другой сервер
+          {L("Выбрать другой сервер", "Choose another server")}
         </button>
       )}
     </div>

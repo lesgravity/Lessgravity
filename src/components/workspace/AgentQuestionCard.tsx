@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { Check, HelpCircle, Loader2, Send, SkipForward } from "lucide-react"
 import type { AgentQuestionPrompt } from "../../types"
+import { useI18n } from "../../i18n"
 
 interface AgentQuestionCardProps {
   prompt: AgentQuestionPrompt
@@ -12,6 +13,7 @@ interface AgentQuestionCardProps {
 }
 
 export function AgentQuestionCard({ prompt, onSubmit }: AgentQuestionCardProps) {
+  const { L } = useI18n()
   const [selected, setSelected] = useState<Record<string, string[]>>({})
   const [customText, setCustomText] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
@@ -84,12 +86,12 @@ export function AgentQuestionCard({ prompt, onSubmit }: AgentQuestionCardProps) 
           </span>
           <div className="min-w-0">
             <div className="text-xs font-semibold text-cyan-100 truncate">
-              {prompt.title || "Уточнение агента"}
+              {prompt.title || L("Уточнение агента", "Agent clarification")}
             </div>
           </div>
         </div>
         <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shrink-0">
-          Ждёт ответа
+          {L("Ждёт ответа", "Awaiting reply")}
         </span>
       </div>
 
@@ -107,7 +109,7 @@ export function AgentQuestionCard({ prompt, onSubmit }: AgentQuestionCardProps) 
                   {q.question}
                 </div>
                 {q.multiSelect && (
-                  <span className="text-[10px] text-zinc-400 shrink-0">можно несколько</span>
+                  <span className="text-[10px] text-zinc-400 shrink-0">{L("можно несколько", "select multiple")}</span>
                 )}
               </div>
 
@@ -165,7 +167,7 @@ export function AgentQuestionCard({ prompt, onSubmit }: AgentQuestionCardProps) 
                       handleConfirm()
                     }
                   }}
-                  placeholder="Или введите свой вариант / уточнение..."
+                  placeholder={L("Или введите свой вариант / уточнение...", "Or enter your own option / clarification...")}
                   className="w-full px-3 py-1.5 rounded-xl bg-[#090b14] border border-white/[0.09] focus:border-cyan-500/50 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none transition"
                 />
               )}
@@ -182,7 +184,7 @@ export function AgentQuestionCard({ prompt, onSubmit }: AgentQuestionCardProps) 
           onClick={handleSkip}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] disabled:opacity-40 text-xs text-zinc-300 cursor-pointer transition"
         >
-          <SkipForward className="w-3.5 h-3.5" /> На усмотрение агента
+          <SkipForward className="w-3.5 h-3.5" /> {L("На усмотрение агента", "Let agent decide")}
         </button>
 
         <button
@@ -196,7 +198,7 @@ export function AgentQuestionCard({ prompt, onSubmit }: AgentQuestionCardProps) 
           ) : (
             <Send className="w-3.5 h-3.5" />
           )}
-          Отправить ответ
+          {L("Отправить ответ", "Submit answer")}
         </button>
       </div>
     </div>

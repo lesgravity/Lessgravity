@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { shell } from "electron"
+import { etr } from "./i18n"
 
 const execFileAsync = promisify(execFile)
 
@@ -85,7 +86,12 @@ export class DesktopPluginRuntime {
     try {
       for (const spec of assets || []) {
         if (!spec || !/^https?:\/\//i.test(String(spec.url || ""))) {
-          throw new Error(`Некорректный URL ассета: ${spec?.id || "unknown"}`)
+          throw new Error(
+            etr(
+              `Некорректный URL ассета: ${spec?.id || "unknown"}`,
+              `Invalid asset URL: ${spec?.id || "unknown"}`
+            )
+          )
         }
         const rawName = String(
           spec.filename ||
@@ -100,16 +106,28 @@ export class DesktopPluginRuntime {
           signal: AbortSignal.timeout(90_000),
         })
         if (!res.ok) {
-          throw new Error(`Не удалось скачать ${safeName}: HTTP ${res.status}`)
+          throw new Error(
+            etr(`Не удалось скачать ${safeName}: HTTP ${res.status}`, `Failed to download ${safeName}: HTTP ${res.status}`)
+          )
         }
         const buf = Buffer.from(await res.arrayBuffer())
         if (buf.byteLength > 200 * 1024 * 1024) {
-          throw new Error(`Файл ${safeName} превышает лимит безопасности 200 МБ`)
+          throw new Error(
+            etr(
+              `Файл ${safeName} превышает лимит безопасности 200 МБ`,
+              `File ${safeName} exceeds the 200 MB safety limit`
+            )
+          )
         }
         const digest = createHash("sha256").update(buf).digest("hex")
         const expected = String(spec.sha256 || "").trim().toLowerCase()
         if (expected && digest !== expected) {
-          throw new Error(`Контрольная сумма SHA-256 не совпала для ${safeName}`)
+          throw new Error(
+            etr(
+              `Контрольная сумма SHA-256 не совпала для ${safeName}`,
+              `SHA-256 checksum mismatch for ${safeName}`
+            )
+          )
         }
         writeFileSync(destPath, buf)
 

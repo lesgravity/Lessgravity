@@ -64,20 +64,21 @@ import { SessionResourcesModal } from "./workspace/SessionResourcesModal"
 import { BootSplash } from "./BootSplash"
 import type { SubagentLiveBuffer } from "./workspace/SubagentsPanel"
 import {
-  EFFORT_META,
+  getEffortMeta,
   exportSessionToMarkdown,
   formatAttachmentSize,
   MAX_CHAT_ATTACHMENTS,
   normalizeClientHarnessId,
   readFilesAsAttachments,
   resolveEffectiveEffort,
-  SAMPLE_PROMPTS,
-  SLASH_COMMANDS,
+  getSamplePrompts,
+  getSlashCommands,
   formatTokenCount,
   type ComposerPicker,
   type SandboxFileItem,
   type SessionContextStatus,
 } from "./workspace/workspace-utils"
+import { tr, useI18n } from "../i18n"
 import type {
   AgentProject,
   AgentQuestionPrompt,
@@ -130,7 +131,9 @@ export function WorkspaceView({
   onGoToPlugins,
   onInitialReady,
 }: WorkspaceViewProps) {
+  const { L, lang, locale } = useI18n()
   useDisplayCurrency()
+  const samplePrompts = useMemo(() => getSamplePrompts(), [lang])
   const canUsePcBridge = isAdmin || (quotas ? quotas.canUsePcBridge : true)
   const canUseSandbox = isAdmin || (quotas ? quotas.canUseSandbox : true)
   const [allowUserHarnesses, setAllowUserHarnesses] = useState(false)
@@ -206,7 +209,7 @@ export function WorkspaceView({
   const [selectedHarnessTarget, setSelectedHarnessTarget] = useState<HarnessExecutionTarget>("sandbox")
   const [selectedEffort, setSelectedEffort] = useState<EffortLevel>(() => {
     const saved = (localStorage.getItem("lg:reasoningEffort") || readLocalUiPreferences().defaultReasoningEffort) as EffortLevel | ""
-    return saved && saved in EFFORT_META ? (saved as EffortLevel) : "medium"
+    return saved && saved in getEffortMeta() ? (saved as EffortLevel) : "medium"
   })
   const [queuedMessages, setQueuedMessages] = useState<QueuedSessionMessage[]>([])
   const [pendingQuestion, setPendingQuestion] = useState<AgentQuestionPrompt | null>(null)
@@ -442,6 +445,7 @@ export function WorkspaceView({
       selectedHarness,
       activeEffectiveEffort,
       runStartedAt,
+      lang,
     ]
   )
 
@@ -533,7 +537,9 @@ export function WorkspaceView({
       }
     } catch (err) {
       if (opts?.isInitialBoot) {
-        setLoadError(err instanceof Error ? err.message : "Не удалось загрузить сессии")
+        setLoadError(
+          err instanceof Error ? err.message : tr("Не удалось загрузить сессии", "Failed to load sessions")
+        )
       }
       throw err
     } finally {
@@ -649,7 +655,7 @@ export function WorkspaceView({
       setSandboxFiles(filesRes.files || [])
     } catch (err) {
       if (sessionLoadSeqRef.current === loadSeq) {
-        toast.error(err, "Не удалось загрузить сессию")
+        toast.error(err, tr("Не удалось загрузить сессию", "Failed to load session"))
       }
     } finally {
       if (sessionLoadSeqRef.current === loadSeq) {
@@ -729,7 +735,7 @@ export function WorkspaceView({
         if (targetDownTo === null) break
       }
     } catch (err) {
-      toast.error(err, "Не удалось загрузить предыдущие сообщения")
+      toast.error(err, tr("Не удалось загрузить предыдущие сообщения", "Failed to load earlier messages"))
     } finally {
       loadingOlderRef.current = false
       setLoadingOlderMessages(false)
@@ -962,7 +968,7 @@ export function WorkspaceView({
         if (phase === "retrying") {
           resetStreamingBuffers()
         }
-        const label = String(event.payload?.label || "Выполняется...")
+        const label = String(event.payload?.label || tr("Выполняется...", "Running..."))
         const detail =
           typeof event.payload?.detail === "string" && event.payload.detail.trim()
             ? event.payload.detail.trim()
@@ -1360,7 +1366,7 @@ export function WorkspaceView({
     try {
       await client.post(`/api/sessions/${activeSessionId}/subagents/${subagentId}/stop`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Не удалось остановить сабагента")
+      toast.error(err instanceof Error ? err.message : tr("Не удалось остановить сабагента", "Failed to stop subagent"))
     }
   }
 
@@ -1431,7 +1437,7 @@ export function WorkspaceView({
       setActiveSessionId(res.session.id)
       setMessages([])
     } catch (err) {
-      toast.error(err, "Не удалось создать сессию")
+      toast.error(err, tr("Не удалось создать сессию", "Failed to create session"))
     }
   }
 
@@ -1449,14 +1455,14 @@ export function WorkspaceView({
     if (payload.id) {
       if (localFolder !== null) setLocalProjectFolder(client.baseUrl, payload.id, localFolder)
       await client.patch(`/api/projects/${payload.id}`, serverFields)
-      toast.success(`Проект «${payload.name}» обновлён`)
+      toast.success(tr(`Проект «${payload.name}» обновлён`, `Project "${payload.name}" updated`))
       await loadSessionsAndModels()
       return
     }
 
     const created = await client.post<{ project: AgentProject }>("/api/projects", serverFields)
     if (localFolder !== null) setLocalProjectFolder(client.baseUrl, created.project.id, localFolder)
-    toast.success(`Проект «${payload.name}» создан`)
+    toast.success(tr(`Проект «${payload.name}» создан`, `Project "${payload.name}" created`))
     await loadSessionsAndModels()
 
     // Auto-create the first session so a freshly created project opens straight into a ready chat.
@@ -1471,17 +1477,20 @@ export function WorkspaceView({
       setActiveSessionId(res.session.id)
       setMessages([])
     } catch (err) {
-      toast.error(err, "Проект создан, но первую сессию создать не удалось")
+      toast.error(
+        err,
+        tr("Проект создан, но первую сессию создать не удалось", "Project created, but failed to create the first session")
+      )
     }
   }
 
   async function handleDeleteProject(id: string) {
     try {
       await client.del(`/api/projects/${id}`)
-      toast.success("Проект удалён")
+      toast.success(tr("Проект удалён", "Project deleted"))
       await loadSessionsAndModels()
     } catch (err) {
-      toast.error(err, "Не удалось удалить проект")
+      toast.error(err, tr("Не удалось удалить проект", "Failed to delete project"))
     }
   }
 
@@ -1501,7 +1510,7 @@ export function WorkspaceView({
     const { localFolder, ...serverFields } = payload
     if (localFolder !== null) setLocalSessionFolder(client.baseUrl, sessionId, localFolder)
     await client.patch(`/api/sessions/${sessionId}`, serverFields)
-    toast.success("Настройки сессии сохранены")
+    toast.success(tr("Настройки сессии сохранены", "Session settings saved"))
     await loadSessionsAndModels()
     if (sessionId === activeSessionId) {
       await loadSessionDetails(sessionId)
@@ -1524,9 +1533,9 @@ export function WorkspaceView({
         setQueuedMessages([])
         setSandboxFiles([])
       }
-      toast.success("Сессия удалена")
+      toast.success(tr("Сессия удалена", "Session deleted"))
     } catch (err) {
-      toast.error(err, "Не удалось удалить сессию")
+      toast.error(err, tr("Не удалось удалить сессию", "Failed to delete session"))
     }
   }
 
@@ -1554,9 +1563,14 @@ export function WorkspaceView({
         setSandboxFiles([])
       }
       scheduleSessionsRefresh(150)
-      toast.success(`Удалено сессий: ${res.deletedCount ?? deletedSet.size}`)
+      toast.success(
+        tr(
+          `Удалено сессий: ${res.deletedCount ?? deletedSet.size}`,
+          `Deleted sessions: ${res.deletedCount ?? deletedSet.size}`
+        )
+      )
     } catch (err) {
-      toast.error(err, "Не удалось удалить выбранные сессии")
+      toast.error(err, tr("Не удалось удалить выбранные сессии", "Failed to delete selected sessions"))
     }
   }
 
@@ -1588,11 +1602,17 @@ export function WorkspaceView({
       }
       toast.success(
         targetProj
-          ? `Перемещено в проект «${targetProj.name}»: ${res.movedCount ?? movedSet.size}`
-          : `Перемещено в общие сессии: ${res.movedCount ?? movedSet.size}`
+          ? tr(
+              `Перемещено в проект «${targetProj.name}»: ${res.movedCount ?? movedSet.size}`,
+              `Moved to "${targetProj.name}": ${res.movedCount ?? movedSet.size}`
+            )
+          : tr(
+              `Перемещено в общие сессии: ${res.movedCount ?? movedSet.size}`,
+              `Moved to General sessions: ${res.movedCount ?? movedSet.size}`
+            )
       )
     } catch (err) {
-      toast.error(err, "Не удалось переместить выбранные сессии")
+      toast.error(err, tr("Не удалось переместить выбранные сессии", "Failed to move selected sessions"))
     }
   }
 
@@ -1611,9 +1631,9 @@ export function WorkspaceView({
         .slice(0, 64)
       const filename = `${rawTitle || "session"}.lg-session.json`
       downloadTextFile(JSON.stringify(bundle, null, 2), filename, "application/json;charset=utf-8")
-      toast.success(`Экспортировано: ${filename}`)
+      toast.success(tr(`Экспортировано: ${filename}`, `Exported: ${filename}`))
     } catch (err) {
-      toast.error(err, "Не удалось экспортировать сессию")
+      toast.error(err, tr("Не удалось экспортировать сессию", "Failed to export session"))
     }
   }
 
@@ -1655,7 +1675,11 @@ export function WorkspaceView({
     if (!isCurrentlyBusy) {
       const now = Date.now()
       setRunStartedAt(now)
-      setLiveStage({ phase: "sending", label: "Отправка запроса на сервер...", startedAt: now })
+      setLiveStage({
+        phase: "sending",
+        label: tr("Отправка запроса на сервер...", "Sending request to server..."),
+        startedAt: now,
+      })
     }
     try {
       let sid = activeSessionId
@@ -1691,7 +1715,12 @@ export function WorkspaceView({
       })
       if (res?.queued) {
         if (Array.isArray(res.queue)) setQueuedMessages(res.queue)
-        toast.info(`Добавлено в очередь (#${res.queue?.length || queuedMessages.length + 1})`)
+        toast.info(
+          tr(
+            `Добавлено в очередь (#${res.queue?.length || queuedMessages.length + 1})`,
+            `Added to queue (#${res.queue?.length || queuedMessages.length + 1})`
+          )
+        )
       } else {
         await loadSessionDetails(sid)
       }
@@ -1703,7 +1732,7 @@ export function WorkspaceView({
       if (!overrideAttachments && attachmentsToSend.length > 0) {
         setPendingAttachments(attachmentsToSend)
       }
-      toast.error(err, "Не удалось отправить сообщение")
+      toast.error(err, tr("Не удалось отправить сообщение", "Failed to send message"))
     } finally {
       setSending(false)
     }
@@ -1718,7 +1747,7 @@ export function WorkspaceView({
       )
       if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
     } catch (err) {
-      toast.error(err, "Не удалось обновить сообщение в очереди")
+      toast.error(err, tr("Не удалось обновить сообщение в очереди", "Failed to update queued message"))
     }
   }
 
@@ -1733,7 +1762,7 @@ export function WorkspaceView({
       if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
     } catch (err) {
       setQueuedMessages(prevQueue)
-      toast.error(err, "Не удалось удалить сообщение из очереди")
+      toast.error(err, tr("Не удалось удалить сообщение из очереди", "Failed to remove queued message"))
     }
   }
 
@@ -1753,7 +1782,7 @@ export function WorkspaceView({
       if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
     } catch (err) {
       setQueuedMessages(prevQueue)
-      toast.error(err, "Не удалось изменить порядок очереди")
+      toast.error(err, tr("Не удалось изменить порядок очереди", "Failed to reorder queue"))
     }
   }
 
@@ -1762,7 +1791,11 @@ export function WorkspaceView({
     setSending(true)
     const now = Date.now()
     setRunStartedAt(now)
-    setLiveStage({ phase: "sending", label: "Запуск следующего сообщения из очереди...", startedAt: now })
+    setLiveStage({
+      phase: "sending",
+      label: tr("Запуск следующего сообщения из очереди...", "Starting next queued message..."),
+      startedAt: now,
+    })
     try {
       const res = await client.post<{ queue: QueuedSessionMessage[] }>(
         `/api/sessions/${activeSessionId}/queue/run-next`,
@@ -1773,7 +1806,7 @@ export function WorkspaceView({
     } catch (err) {
       setLiveStage(null)
       setRunStartedAt(null)
-      toast.error(err, "Не удалось запустить сообщение из очереди")
+      toast.error(err, tr("Не удалось запустить сообщение из очереди", "Failed to start queued message"))
     } finally {
       setSending(false)
     }
@@ -1792,7 +1825,7 @@ export function WorkspaceView({
       )
       setPendingQuestion(null)
     } catch (err) {
-      toast.error(err, "Не удалось отправить ответ агенту")
+      toast.error(err, tr("Не удалось отправить ответ агенту", "Failed to submit answer to agent"))
     }
   }
 
@@ -1800,7 +1833,7 @@ export function WorkspaceView({
     const trimmed = prompt.trim()
     if (!trimmed && pendingAttachments.length === 0) return
     if (trimmed && pendingAttachments.length === 0) {
-      const exactSlash = SLASH_COMMANDS.find((c) => c.cmd === trimmed.toLowerCase())
+      const exactSlash = getSlashCommands().find((c) => c.cmd === trimmed.toLowerCase())
       if (exactSlash) {
         await runSlashCommand(exactSlash.cmd)
         return
@@ -1829,12 +1862,12 @@ export function WorkspaceView({
       if (res?.enhancedPrompt && res.enhancedPrompt.trim()) {
         setUndoEnhancePrompt(prompt)
         setPrompt(res.enhancedPrompt.trim())
-        toast.success("Промпт улучшен", {
-          description: res.model ? `Модель: ${res.model}` : undefined,
+        toast.success(tr("Промпт улучшен", "Prompt enhanced"), {
+          description: res.model ? `${tr("Модель:", "Model:")} ${res.model}` : undefined,
         })
       }
     } catch (err) {
-      toast.error(err, "Не удалось улучшить промпт")
+      toast.error(err, tr("Не удалось улучшить промпт", "Failed to enhance prompt"))
     } finally {
       setEnhancing(false)
     }
@@ -1866,7 +1899,11 @@ export function WorkspaceView({
     )
     try {
       const res = await client.post<{ stopped: boolean }>(`/api/sessions/${sid}/stop`)
-      toast.info(res?.stopped ? "Выполнение агента остановлено" : "Сессия освобождена")
+      toast.info(
+        res?.stopped
+          ? tr("Выполнение агента остановлено", "Agent execution stopped")
+          : tr("Сессия освобождена", "Session released")
+      )
       await loadSessionsAndModels()
       // Watchdog: if the run is still alive a few seconds later (stuck tool / lost abort),
       // send one more stop so the session can never stay "running" forever.
@@ -1877,7 +1914,7 @@ export function WorkspaceView({
         loadSessionsAndModels().catch(() => {})
       }, 5000)
     } catch (err) {
-      toast.error(err, "Не удалось остановить агента")
+      toast.error(err, tr("Не удалось остановить агента", "Failed to stop agent"))
       loadSessionsAndModels().catch(() => {})
     }
   }
@@ -1895,13 +1932,18 @@ export function WorkspaceView({
       const c = res?.compaction
       toast.success(
         c
-          ? `Контекст сжат: ${c.coveredMessages} сообщений → сводка (${formatTokenCount(c.tokensBefore)} → ${formatTokenCount(
-              c.tokensAfter
-            )} токенов)`
-          : "Контекст сжат"
+          ? tr(
+              `Контекст сжат: ${c.coveredMessages} сообщений → сводка (${formatTokenCount(c.tokensBefore)} → ${formatTokenCount(
+                c.tokensAfter
+              )} токенов)`,
+              `Context compacted: ${c.coveredMessages} messages → summary (${formatTokenCount(c.tokensBefore)} → ${formatTokenCount(
+                c.tokensAfter
+              )} tokens)`
+            )
+          : tr("Контекст сжат", "Context compacted")
       )
     } catch (err) {
-      toast.error(err, "Не удалось сжать контекст")
+      toast.error(err, tr("Не удалось сжать контекст", "Failed to compact context"))
     } finally {
       setCompacting(false)
     }
@@ -1914,7 +1956,11 @@ export function WorkspaceView({
     setActiveTools({})
     const now = Date.now()
     setRunStartedAt(now)
-    setLiveStage({ phase: "sending", label: "Возобновление задачи...", startedAt: now })
+    setLiveStage({
+      phase: "sending",
+      label: tr("Возобновление задачи...", "Resuming task..."),
+      startedAt: now,
+    })
     try {
       isNearBottomRef.current = true
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
@@ -1930,7 +1976,7 @@ export function WorkspaceView({
     } catch (err) {
       setLiveStage(null)
       setRunStartedAt(null)
-      toast.error(err, "Не удалось продолжить выполнение")
+      toast.error(err, tr("Не удалось продолжить выполнение", "Failed to continue execution"))
     } finally {
       setSending(false)
     }
@@ -1970,7 +2016,7 @@ export function WorkspaceView({
       setStreamingThinking("")
       const now = Date.now()
       setRunStartedAt(now)
-      setLiveStage({ phase: "sending", label: "Перезапуск запроса...", startedAt: now })
+      setLiveStage({ phase: "sending", label: tr("Перезапуск запроса...", "Restarting request..."), startedAt: now })
       await client.post(`/api/sessions/${activeSessionId}/messages/${msgId}/edit`, {
         content: editingText.trim(),
         attachments: editingAttachments,
@@ -1985,7 +2031,7 @@ export function WorkspaceView({
     } catch (err) {
       setLiveStage(null)
       setRunStartedAt(null)
-      toast.error(err, "Не удалось перезапустить запрос")
+      toast.error(err, tr("Не удалось перезапустить запрос", "Failed to restart request"))
     } finally {
       setActionBusyId(null)
     }
@@ -2003,10 +2049,10 @@ export function WorkspaceView({
       )
       if (res.restoredPrompt) setPrompt(res.restoredPrompt)
       setEditingMsgId(null)
-      toast.info("Откат выполнен")
+      toast.info(tr("Откат выполнен", "Reverted"))
       await loadSessionDetails(activeSessionId)
     } catch (err) {
-      toast.error(err, "Не удалось выполнить откат")
+      toast.error(err, tr("Не удалось выполнить откат", "Failed to revert"))
     } finally {
       setActionBusyId(null)
     }
@@ -2021,7 +2067,11 @@ export function WorkspaceView({
       setStreamingThinking("")
       const now = Date.now()
       setRunStartedAt(now)
-      setLiveStage({ phase: "sending", label: "Повторная генерация ответа...", startedAt: now })
+      setLiveStage({
+        phase: "sending",
+        label: tr("Повторная генерация ответа...", "Regenerating response..."),
+        startedAt: now,
+      })
       await client.post(`/api/sessions/${activeSessionId}/messages/${msg.id}/regenerate`, {
         model: selectedModel,
         permissionMode,
@@ -2032,7 +2082,7 @@ export function WorkspaceView({
     } catch (err) {
       setLiveStage(null)
       setRunStartedAt(null)
-      toast.error(err, "Не удалось перегенерировать ответ")
+      toast.error(err, tr("Не удалось перегенерировать ответ", "Failed to regenerate response"))
     } finally {
       setActionBusyId(null)
     }
@@ -2043,7 +2093,7 @@ export function WorkspaceView({
       await client.post(`/api/pc-approvals/${approvalId}/decision`, { approved })
       setApprovals((prev) => prev.filter((a) => a.id !== approvalId))
     } catch (err) {
-      toast.error(err, "Ошибка отправки решения")
+      toast.error(err, tr("Ошибка отправки решения", "Failed to submit decision"))
     }
   }
 
@@ -2128,7 +2178,7 @@ export function WorkspaceView({
             path,
             kind,
             size,
-            error: err instanceof Error ? err.message : "Не удалось загрузить файл",
+            error: err instanceof Error ? err.message : tr("Не удалось загрузить файл", "Failed to load file"),
           })
         } else {
           replacePreviewFile(null)
@@ -2154,7 +2204,7 @@ export function WorkspaceView({
     } catch (err) {
       if (await tryOpenLocalPcFile(path, path)) return true
       if (!opts?.silent) {
-        toast.error(err, `Не удалось открыть файл ${path}`)
+        toast.error(err, tr(`Не удалось открыть файл ${path}`, `Failed to open file ${path}`))
       }
       return false
     }
@@ -2168,7 +2218,7 @@ export function WorkspaceView({
       )
       downloadBlob(blob, path.split("/").pop() || "file")
     } catch (err) {
-      toast.error(err, `Не удалось скачать ${path}`)
+      toast.error(err, tr(`Не удалось скачать ${path}`, `Failed to download ${path}`))
     }
   }
 
@@ -2183,9 +2233,9 @@ export function WorkspaceView({
         type: contentType || blob.type || "application/octet-stream",
       })
       await handleAddFiles([file])
-      toast.success(`Прикреплено в чат: ${fileName}`)
+      toast.success(tr(`Прикреплено в чат: ${fileName}`, `Attached to chat: ${fileName}`))
     } catch (err) {
-      toast.error(err, `Не удалось прикрепить ${path}`)
+      toast.error(err, tr(`Не удалось прикрепить ${path}`, `Failed to attach ${path}`))
     }
   }
 
@@ -2262,7 +2312,7 @@ export function WorkspaceView({
       return
     }
 
-    toast.error(`Файл не найден: ${restoredRaw}`)
+    toast.error(tr(`Файл не найден: ${restoredRaw}`, `File not found: ${restoredRaw}`))
   }
 
   // Open clickable `[name](file:///...)` Markdown links inside chat messages right in the File Preview inspector
@@ -2281,7 +2331,10 @@ export function WorkspaceView({
 
   async function handleOpenOrCreateFollowg() {
     if (!activeSessionId) return
-    const starter = "# Пути к файлам для синхронизации с ПК (по одному на строку, папки игнорируются)\n"
+    const starter = tr(
+      "# Пути к файлам для синхронизации с ПК (по одному на строку, папки игнорируются)\n",
+      "# File paths to sync with PC (one per line, folders are ignored)\n"
+    )
     if (sandboxFiles.some((f) => f.path === "temp/.followg")) {
       try {
         await openSandboxFile("temp/.followg")
@@ -2297,7 +2350,10 @@ export function WorkspaceView({
   async function handleOpenOrCreateIgnoreg() {
     if (!activeSessionId) return
     const starter =
-      "# Шаблоны игнорируемых папок и файлов (как .gitignore)\nnode_modules/\n.git/\ndist/\nbuild/\nrelease/\n*.log\n"
+      tr(
+        "# Шаблоны игнорируемых папок и файлов (как .gitignore)\n",
+        "# Ignored folder and file patterns (like .gitignore)\n"
+      ) + "node_modules/\n.git/\ndist/\nbuild/\nrelease/\n*.log\n"
     if (sandboxFiles.some((f) => f.path === "temp/.ignoreg")) {
       try {
         await openSandboxFile("temp/.ignoreg")
@@ -2320,7 +2376,7 @@ export function WorkspaceView({
         path: targetPath,
         content: editableDraft,
       })
-      toast.success(`${targetPath} сохранён`)
+      toast.success(tr(`${targetPath} сохранён`, `${targetPath} saved`))
       await refreshSandboxFiles(activeSessionId)
       try {
         await openSandboxFile(targetPath)
@@ -2328,7 +2384,7 @@ export function WorkspaceView({
         replacePreviewFile({ path: targetPath, kind: "text", content: editableDraft })
       }
     } catch (err) {
-      toast.error(err, `Не удалось сохранить ${targetPath}`)
+      toast.error(err, tr(`Не удалось сохранить ${targetPath}`, `Failed to save ${targetPath}`))
     } finally {
       setSavingDraft(false)
     }
@@ -2338,7 +2394,7 @@ export function WorkspaceView({
     if (!activeSessionId || syncingFollowg) return
     setSyncingFollowg(true)
     const tid = `followg:${activeSessionId}`
-    toast.loading("Синхронизация файлов...", { id: tid })
+    toast.loading(tr("Синхронизация файлов...", "Syncing files..."), { id: tid })
     try {
       const summary = await client.post<{
         ok?: boolean
@@ -2357,23 +2413,23 @@ export function WorkspaceView({
       const pending = summary?.pendingDeletes || []
       const changed = toPc.length + toSb.length + del.length
       if (summary && summary.pcOnline === false) {
-        toast.warning("ПК не подключён", {
+        toast.warning(tr("ПК не подключён", "PC not connected"), {
           id: tid,
           description:
             pending.length > 0
-              ? `Ожидают удаления на ПК: ${pending.length}`
-              : "Синхронизация выполнится после подключения ПК",
+              ? tr(`Ожидают удаления на ПК: ${pending.length}`, `Pending deletion on PC: ${pending.length}`)
+              : tr("Синхронизация выполнится после подключения ПК", "Sync will run once your PC connects"),
         })
       } else if (changed > 0) {
         const parts: string[] = []
-        if (toPc.length > 0) parts.push(`на ПК: ${toPc.length === 1 ? toPc[0] : toPc.length}`)
-        if (toSb.length > 0) parts.push(`с ПК: ${toSb.length === 1 ? toSb[0] : toSb.length}`)
-        if (del.length > 0) parts.push(`удалено: ${del.length === 1 ? del[0] : del.length}`)
-        toast.success("Файлы синхронизированы", { id: tid, description: parts.join(" · ") })
+        if (toPc.length > 0) parts.push(`${tr("на ПК:", "to PC:")} ${toPc.length === 1 ? toPc[0] : toPc.length}`)
+        if (toSb.length > 0) parts.push(`${tr("с ПК:", "from PC:")} ${toSb.length === 1 ? toSb[0] : toSb.length}`)
+        if (del.length > 0) parts.push(`${tr("удалено:", "deleted:")} ${del.length === 1 ? del[0] : del.length}`)
+        toast.success(tr("Файлы синхронизированы", "Files synced"), { id: tid, description: parts.join(" · ") })
       } else {
-        toast.info("Файлы уже синхронизированы", {
+        toast.info(tr("Файлы уже синхронизированы", "Files already synced"), {
           id: tid,
-          description: "Изменений не обнаружено",
+          description: tr("Изменений не обнаружено", "No changes detected"),
         })
       }
     } catch (err) {
@@ -2391,10 +2447,10 @@ export function WorkspaceView({
         replacePreviewFile(null)
         setEditableDraft(null)
       }
-      toast.success(`Удалено: ${path}`)
+      toast.success(tr(`Удалено: ${path}`, `Deleted: ${path}`))
       await refreshSandboxFiles(activeSessionId)
     } catch (err) {
-      toast.error(err, `Не удалось удалить ${path}`)
+      toast.error(err, tr(`Не удалось удалить ${path}`, `Failed to delete ${path}`))
     }
   }
 
@@ -2514,26 +2570,26 @@ export function WorkspaceView({
     if (activeSession.status === "error" || metaInt?.reason === "error" || lastIsError) {
       return {
         reason: "error" as const,
-        label: "Выполнение прервалось из-за ошибки",
+        label: L("Выполнение прервалось из-за ошибки", "Execution interrupted by an error"),
         detail: metaInt?.error || (lastIsError ? lastMsg.content.replace(/^Error during agent execution:\s*/i, "") : ""),
       }
     }
     if (metaInt?.reason === "stopped") {
       return {
         reason: "stopped" as const,
-        label: "Задача остановлена",
+        label: L("Задача остановлена", "Task stopped"),
         detail: "",
       }
     }
     if (lastIsIncomplete) {
       return {
         reason: "stopped" as const,
-        label: "Задача не завершена",
+        label: L("Задача не завершена", "Task incomplete"),
         detail: "",
       }
     }
     return null
-  }, [activeSession, messages, sending, liveStage, streamingText, activeToolCount, pendingQuestion])
+  }, [activeSession, messages, sending, liveStage, streamingText, activeToolCount, pendingQuestion, lang])
 
   const effectiveContextStatus = useMemo<SessionContextStatus | null>(() => {
     if (!contextStatus) return null
@@ -2687,9 +2743,11 @@ export function WorkspaceView({
             </div>
             <div>
               <div className="text-sm font-semibold text-white">
-                Перетащите файлы или изображения сюда
+                {L("Перетащите файлы или изображения сюда", "Drop files or images here")}
               </div>
-              <div className="text-xs text-zinc-400 mt-1">Файлы и изображения до 15 МБ</div>
+              <div className="text-xs text-zinc-400 mt-1">
+                {L("Файлы и изображения до 15 МБ", "Files and images up to 15 MB")}
+              </div>
             </div>
           </div>
         )}
@@ -2702,10 +2760,10 @@ export function WorkspaceView({
                 type="button"
                 onClick={() => setShowSessionsPane(true)}
                 className="inline-flex items-center gap-1 sm:gap-1.5 px-2 py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer shrink-0"
-                title="Открыть панель сессий"
+                title={L("Открыть панель сессий", "Open sessions sidebar")}
               >
                 <PanelLeftOpen className="w-3.5 h-3.5 text-violet-400" />
-                <span className="hidden sm:inline">Сессии</span>
+                <span className="hidden sm:inline">{L("Сессии", "Sessions")}</span>
                 {sessions.length > 0 && (
                   <span className="px-1 rounded bg-violet-500/20 text-violet-300 font-mono text-[10px]">
                     {sessions.length}
@@ -2726,9 +2784,9 @@ export function WorkspaceView({
                 )}
               </div>
             ) : initialLoading ? (
-              <span className="text-xs text-zinc-500">Загрузка...</span>
+              <span className="text-xs text-zinc-500">{L("Загрузка...", "Loading...")}</span>
             ) : (
-              <span className="text-xs text-zinc-500">Новая сессия</span>
+              <span className="text-xs text-zinc-500">{L("Новая сессия", "New session")}</span>
             )}
           </div>
 
@@ -2738,7 +2796,10 @@ export function WorkspaceView({
                 type="button"
                 onClick={() => setResourcesOpen(true)}
                 className="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.09] hover:border-violet-500/40 font-mono text-[10px] text-zinc-300 transition cursor-pointer"
-                title="Потраченные ресурсы сессии: токены, стоимость, модели, инструменты"
+                title={L(
+                  "Потраченные ресурсы сессии: токены, стоимость, модели, инструменты",
+                  "Session resource usage: tokens, cost, models, tools"
+                )}
               >
                 <Activity className="w-3 h-3 text-violet-300" />
                 <span className="hidden sm:inline">{formatTokens(sessionTotals.tokens)} tok</span>
@@ -2753,7 +2814,7 @@ export function WorkspaceView({
                   type="button"
                   onClick={() => exportSessionToMarkdown(activeSession, activeProject, messages)}
                   className="hidden sm:inline-flex p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition cursor-pointer"
-                  title="Экспорт диалога в Markdown (.md)"
+                  title={L("Экспорт диалога в Markdown (.md)", "Export conversation to Markdown (.md)")}
                 >
                   <Download className="w-3.5 h-3.5" />
                 </button>
@@ -2763,7 +2824,7 @@ export function WorkspaceView({
                     handleExportSessionJson(activeSession.id).catch(() => {})
                   }}
                   className="hidden sm:inline-flex p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition cursor-pointer"
-                  title="Экспорт полной сессии (.lg-session.json)"
+                  title={L("Экспорт полной сессии (.lg-session.json)", "Export full session (.lg-session.json)")}
                 >
                   <FileJson className="w-3.5 h-3.5" />
                 </button>
@@ -2774,7 +2835,7 @@ export function WorkspaceView({
                 type="button"
                 onClick={() => setSettingsSession(activeSession)}
                 className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition cursor-pointer"
-                title="Настройки сессии"
+                title={L("Настройки сессии", "Session settings")}
               >
                 <Settings2 className="w-3.5 h-3.5" />
               </button>
@@ -2784,14 +2845,20 @@ export function WorkspaceView({
                 type="button"
                 onClick={() => toggleSandboxPane(true)}
                 className="inline-flex items-center gap-1 sm:gap-1.5 px-2 py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer"
-                title={canUseSandbox ? "Открыть песочницу и сабагентов" : "Открыть панель сабагентов"}
+                title={
+                  canUseSandbox
+                    ? L("Открыть песочницу и сабагентов", "Open sandbox & subagents")
+                    : L("Открыть панель сабагентов", "Open subagents panel")
+                }
               >
                 {canUseSandbox ? (
                   <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
                 ) : (
                   <Bot className="w-3.5 h-3.5 text-zinc-300" />
                 )}
-                <span className="hidden sm:inline">{canUseSandbox ? "Песочница" : "Сабагенты"}</span>
+                <span className="hidden sm:inline">
+                  {canUseSandbox ? L("Песочница", "Sandbox") : L("Сабагенты", "Subagents")}
+                </span>
                 {canUseSandbox && sandboxFileCount > 0 && (
                   <span className="px-1 rounded bg-cyan-500/20 text-cyan-300 font-mono text-[10px]">
                     {sandboxFileCount}
@@ -2820,7 +2887,8 @@ export function WorkspaceView({
                   <div className="flex items-center gap-2">
                     <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
                     <span className="text-xs font-semibold text-amber-200">
-                      Запрос доступа к вашему ПК: <code className="text-white">{ap.toolName}</code>
+                      {L("Запрос доступа к вашему ПК:", "PC access request:")}{" "}
+                      <code className="text-white">{ap.toolName}</code>
                     </span>
                     <span
                       className={`text-[10px] uppercase px-1.5 py-0.5 rounded font-semibold ${
@@ -2845,14 +2913,14 @@ export function WorkspaceView({
                     onClick={() => handlePcDecision(ap.id, true)}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
                   >
-                    <Check className="w-3.5 h-3.5" /> Разрешить 1 раз
+                    <Check className="w-3.5 h-3.5" /> {L("Разрешить 1 раз", "Allow once")}
                   </button>
                   <button
                     type="button"
                     onClick={() => handlePcDecision(ap.id, false)}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-xs font-semibold text-rose-200 cursor-pointer"
                   >
-                    <X className="w-3.5 h-3.5" /> Отклонить
+                    <X className="w-3.5 h-3.5" /> {L("Отклонить", "Deny")}
                   </button>
                 </div>
               </div>
@@ -2904,7 +2972,7 @@ export function WorkspaceView({
             <BootSplash
               variant="panel"
               title="Lessgravity"
-              subtitle="Загрузка диалога..."
+              subtitle={L("Загрузка диалога...", "Loading conversation...")}
               className="h-full"
             />
           ) : timelineEntries.length === 0 ? (
@@ -2912,9 +2980,9 @@ export function WorkspaceView({
               <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-600/25 to-cyan-500/20 border border-violet-500/30 flex items-center justify-center shadow-lg shadow-violet-950/30">
                 <Bot className="w-7 h-7 text-violet-300" />
               </div>
-              <h2 className="text-lg font-semibold text-white">Агент готов к работе</h2>
+              <h2 className="text-lg font-semibold text-white">{L("Агент готов к работе", "Agent is ready")}</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full text-left pt-2">
-                {SAMPLE_PROMPTS.map((sample) => (
+                {samplePrompts.map((sample) => (
                   <button
                     key={sample}
                     type="button"
@@ -2939,11 +3007,14 @@ export function WorkspaceView({
                     {loadingOlderMessages ? (
                       <>
                         <Loader2 className="w-3 h-3 animate-spin text-zinc-300" />
-                        <span>Загрузка предыдущих запросов...</span>
+                        <span>{L("Загрузка предыдущих запросов...", "Loading earlier messages...")}</span>
                       </>
                     ) : (
                       <span>
-                        Загрузить выше ({messages.length} из {totalMessages})
+                        {L(
+                          `Загрузить выше (${messages.length} из ${totalMessages})`,
+                          `Load earlier (${messages.length} of ${totalMessages})`
+                        )}
                       </span>
                     )}
                   </button>
@@ -2961,6 +3032,7 @@ export function WorkspaceView({
                 const imgCount = (m.attachments || []).filter((a) => a.kind === "image").length
                 const fileCount = (m.attachments || []).filter((a) => a.kind !== "image").length
                 const pluralFilesCount = (n: number) => {
+                  if (lang === "en") return `${n} ${n === 1 ? "file" : "files"}`
                   const mod100 = n % 100
                   const mod10 = n % 10
                   if (mod100 >= 11 && mod100 <= 14) return `${n} файлов`
@@ -2996,14 +3068,14 @@ export function WorkspaceView({
                     key: "chars",
                     node: (
                       <span className="text-zinc-500">
-                        {charCount.toLocaleString("ru-RU")} симв.
+                        {charCount.toLocaleString(locale)} {L("симв.", "chars")}
                       </span>
                     ),
                   })
                   userMetaItems.push({
                     key: "est_tok",
                     node: (
-                      <span className="text-zinc-500" title="Примерный объём запроса в токенах">
+                      <span className="text-zinc-500" title={L("Примерный объём запроса в токенах", "Estimated prompt token count")}>
                         ~{formatTokens(estTokens)} tok
                       </span>
                     ),
@@ -3012,7 +3084,11 @@ export function WorkspaceView({
                 if (imgCount > 0) {
                   userMetaItems.push({
                     key: "imgs",
-                    node: <span className="text-cyan-400/80">{imgCount} фото</span>,
+                    node: (
+                      <span className="text-cyan-400/80">
+                        {imgCount} {L("фото", imgCount === 1 ? "image" : "images")}
+                      </span>
+                    ),
                   })
                 }
                 if (fileCount > 0) {
@@ -3027,7 +3103,10 @@ export function WorkspaceView({
                     node: (
                       <span className="inline-flex items-center gap-1 text-zinc-400">
                         {pairedModelParsed && (
-                          <span className="truncate max-w-[160px]" title={`Модель ответа: ${pairedModelRaw}`}>
+                          <span
+                            className="truncate max-w-[160px]"
+                            title={`${L("Модель ответа:", "Response model:")} ${pairedModelRaw}`}
+                          >
                             → {pairedModelParsed.baseId}
                           </span>
                         )}
@@ -3065,30 +3144,33 @@ export function WorkspaceView({
                                   event,
                                   [
                                     {
-                                      label: "Копировать сообщение",
+                                      label: L("Копировать сообщение", "Copy message"),
                                       hint: "⌘C",
                                       icon: <Copy className="w-3.5 h-3.5" />,
-                                      onSelect: () => copyText(m.content, "Сообщение скопировано"),
+                                      onSelect: () => copyText(m.content, L("Сообщение скопировано", "Message copied")),
                                     },
                                     {
-                                      label: "Копировать как цитату",
+                                      label: L("Копировать как цитату", "Copy as quote"),
                                       onSelect: () =>
                                         copyText(
                                           m.content
                                             .split("\n")
                                             .map((line) => `> ${line}`)
                                             .join("\n"),
-                                          "Цитата скопирована"
+                                          L("Цитата скопирована", "Quote copied")
                                         ),
                                     },
                                     {
-                                      label: "Редактировать и перезапустить",
+                                      label: L("Редактировать и перезапустить", "Edit & re-run"),
                                       separatorBefore: true,
                                       icon: <Pencil className="w-3.5 h-3.5" />,
                                       onSelect: () => startEditingMessage(m),
                                     },
                                   ],
-                                  { title: "Сообщение", subtitle: `${m.content.length} симв.` }
+                                  {
+                                    title: L("Сообщение", "Message"),
+                                    subtitle: `${m.content.length} ${L("симв.", "chars")}`,
+                                  }
                                 )
                         }
                         className={`lg-chat-bubble max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border px-3 py-2.5 sm:px-4 sm:py-3 text-sm text-zinc-100 space-y-2 transition ${
@@ -3114,13 +3196,13 @@ export function WorkspaceView({
                                         event,
                                         [
                                           {
-                                            label: "Копировать изображение",
+                                            label: L("Копировать изображение", "Copy image"),
                                             hint: "⌘C",
                                             icon: <Copy className="w-3.5 h-3.5" />,
                                             onSelect: () => copyImageFromSrc(att.dataUrl!),
                                           },
                                           {
-                                            label: "Сохранить изображение…",
+                                            label: L("Сохранить изображение…", "Save image…"),
                                             icon: <Download className="w-3.5 h-3.5" />,
                                             onSelect: () =>
                                               downloadFromSrc(
@@ -3129,7 +3211,7 @@ export function WorkspaceView({
                                               ),
                                           },
                                           {
-                                            label: "Открыть крупно",
+                                            label: L("Открыть крупно", "View full size"),
                                             separatorBefore: true,
                                             onSelect: () =>
                                               setLightboxImage({
@@ -3159,7 +3241,7 @@ export function WorkspaceView({
                                         )
                                       }
                                       className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#10121a] border border-white/25 hover:bg-rose-500/80 text-zinc-200 hover:text-white flex items-center justify-center shadow cursor-pointer transition"
-                                      title="Убрать вложение"
+                                      title={L("Убрать вложение", "Remove attachment")}
                                     >
                                       <X className="w-3 h-3" />
                                     </button>
@@ -3189,7 +3271,7 @@ export function WorkspaceView({
                                         )
                                       }
                                       className="ml-0.5 p-0.5 rounded hover:bg-white/[0.14] text-zinc-400 hover:text-rose-300 cursor-pointer transition shrink-0"
-                                      title="Убрать вложение"
+                                      title={L("Убрать вложение", "Remove attachment")}
                                     >
                                       <X className="w-3 h-3" />
                                     </button>
@@ -3215,10 +3297,10 @@ export function WorkspaceView({
                                   type="button"
                                   onClick={() => editFileInputRef.current?.click()}
                                   className="inline-flex items-center gap-1 rounded-xl border border-dashed border-white/[0.2] hover:border-white/[0.38] bg-black/20 hover:bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:text-white cursor-pointer transition"
-                                  title="Добавить файл или изображение"
+                                  title={L("Добавить файл или изображение", "Add file or image")}
                                 >
                                   <Paperclip className="w-3 h-3" />
-                                  <span>Вложение</span>
+                                  <span>{L("Вложение", "Attach")}</span>
                                 </button>
                               </>
                             )}
@@ -3252,7 +3334,7 @@ export function WorkspaceView({
                                 cancelEditingMessage()
                               }
                             }}
-                            placeholder="Текст сообщения..."
+                            placeholder={L("Текст сообщения...", "Message text...")}
                             className="w-full resize-none bg-transparent border-0 p-0 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none whitespace-pre-wrap break-words"
                           />
                         ) : (
@@ -3270,7 +3352,7 @@ export function WorkspaceView({
                             onClick={cancelEditingMessage}
                             className="px-3 py-1 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer whitespace-nowrap transition"
                           >
-                            Отмена
+                            {L("Отмена", "Cancel")}
                           </button>
                           <button
                             type="button"
@@ -3282,7 +3364,7 @@ export function WorkspaceView({
                             className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-xl bg-white hover:bg-zinc-200 disabled:opacity-40 text-xs font-semibold text-black cursor-pointer whitespace-nowrap shadow-sm transition"
                           >
                             <Send className="w-3 h-3" />
-                            <span>Отправить</span>
+                            <span>{L("Отправить", "Send")}</span>
                           </button>
                         </div>
                       ) : (
@@ -3303,7 +3385,7 @@ export function WorkspaceView({
                                 type="button"
                                 onClick={() => handleCopyText(m.id, m.content)}
                                 className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                                title={copiedMsgId === m.id ? "Скопировано" : "Копировать сообщение"}
+                                title={copiedMsgId === m.id ? L("Скопировано", "Copied") : L("Копировать сообщение", "Copy message")}
                               >
                                 {copiedMsgId === m.id ? (
                                   <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -3316,7 +3398,7 @@ export function WorkspaceView({
                                 disabled={actionBusyId === m.id}
                                 onClick={() => startEditingMessage(m)}
                                 className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                                title="Изменить запрос и перезапустить отсюда"
+                                title={L("Изменить запрос и перезапустить отсюда", "Edit prompt and re-run from here")}
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
@@ -3325,7 +3407,10 @@ export function WorkspaceView({
                                 disabled={actionBusyId === m.id}
                                 onClick={() => handleRevertMessage(m, true)}
                                 className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
-                                title="Отменить этот шаг и откатить изменения файлов в песочнице"
+                                title={L(
+                                  "Отменить этот шаг и откатить изменения файлов в песочнице",
+                                  "Undo this step and revert sandbox file changes"
+                                )}
                               >
                                 <Undo2 className="w-3.5 h-3.5" />
                               </button>
@@ -3393,10 +3478,10 @@ export function WorkspaceView({
                 })
               }}
               className="absolute bottom-4 right-5 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/35 bg-[#151727]/95 backdrop-blur-md hover:bg-[#1e2138] shadow-lg shadow-black/60 text-xs font-medium text-zinc-200 cursor-pointer transition lg-scale-in"
-              title="Прокрутить вниз к последнему сообщению"
+              title={L("Прокрутить вниз к последнему сообщению", "Scroll down to latest message")}
             >
               <ArrowDown className="w-3.5 h-3.5 text-violet-400" />
-              Вниз
+              {L("Вниз", "Bottom")}
             </button>
           )}
         </div>
@@ -3423,7 +3508,7 @@ export function WorkspaceView({
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-zinc-200 disabled:opacity-40 text-xs font-semibold text-black cursor-pointer shadow-md shadow-black/40 shrink-0 transition"
             >
-              <Play className="w-3.5 h-3.5 fill-current" /> Продолжить работу
+              <Play className="w-3.5 h-3.5 fill-current" /> {L("Продолжить работу", "Continue")}
             </button>
           </div>
         )}
@@ -3691,13 +3776,13 @@ export function WorkspaceView({
                   event,
                   [
                     {
-                      label: "Копировать изображение",
+                      label: L("Копировать изображение", "Copy image"),
                       hint: "⌘C",
                       icon: <Copy className="w-3.5 h-3.5" />,
                       onSelect: () => copyImageFromSrc(lightboxImage.src),
                     },
                     {
-                      label: "Сохранить изображение…",
+                      label: L("Сохранить изображение…", "Save image…"),
                       icon: <Download className="w-3.5 h-3.5" />,
                       onSelect: () =>
                         downloadFromSrc(

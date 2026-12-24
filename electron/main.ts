@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import os from "node:os"
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
+import { etr, onElectronLangChange, setElectronLang } from "./i18n"
 import { scanHostLocalApis, type ScanHostLocalApisOptions } from "./local-api-scanner"
 import {
   cancelActiveOAuthHelper,
@@ -134,18 +135,18 @@ function updateTrayMenu(): void {
   const st = pcBridge?.getState()
   const bridgeLabel = st
     ? st.connected
-      ? `PC Bridge: подключён (${st.hostname})`
+      ? etr(`PC Bridge: подключён (${st.hostname})`, `PC Bridge: connected (${st.hostname})`)
       : st.enabled
-        ? "PC Bridge: ожидание подключения"
-        : "PC Bridge: выключен"
-    : "PC Bridge: инициализация"
+        ? etr("PC Bridge: ожидание подключения", "PC Bridge: waiting to connect")
+        : etr("PC Bridge: выключен", "PC Bridge: off")
+    : etr("PC Bridge: инициализация", "PC Bridge: initializing")
   tray.setToolTip(`Lessgravity — ${bridgeLabel}`)
   const menu = Menu.buildFromTemplate([
     { label: "Lessgravity", enabled: false },
     { label: bridgeLabel, enabled: false },
     { type: "separator" },
     {
-      label: "Открыть окно",
+      label: etr("Открыть окно", "Open window"),
       click: () => showMainWindow(),
     },
     ...(st
@@ -163,7 +164,7 @@ function updateTrayMenu(): void {
       : []),
     { type: "separator" },
     {
-      label: "Закрыть",
+      label: etr("Закрыть", "Quit"),
       click: () => {
         isQuitting = true
         app.quit()
@@ -596,11 +597,18 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     await cancelActiveOAuthHelper()
     return true
   })
+  ipcMain.handle("app:set-language", (_e, lang: string) => {
+    setElectronLang(lang === "en" ? "en" : "ru")
+    return { ok: true }
+  })
+  onElectronLangChange(() => updateTrayMenu())
   ipcMain.handle("shell:open-external", (_e, url: string) => shell.openExternal(url))
   ipcMain.handle("shell:open-path", (_e, targetPath: string) => shell.openPath(targetPath))
   ipcMain.handle("shell:show-item-in-folder", (_e, targetPath: string) => {
     const clean = String(targetPath || "").trim()
-    if (!clean || !existsSync(clean)) return { ok: false, error: "Файл или папка не найдены на ПК" }
+    if (!clean || !existsSync(clean)) {
+      return { ok: false, error: etr("Файл или папка не найдены на ПК", "File or folder not found on PC") }
+    }
     shell.showItemInFolder(clean)
     return { ok: true, path: clean }
   })
@@ -628,7 +636,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }> => {
       try {
         let raw = String(payload?.rawPath || "").trim()
-        if (!raw) return { ok: false, error: "Пустой путь к файлу" }
+        if (!raw) return { ok: false, error: etr("Пустой путь к файлу", "Empty file path") }
         raw = raw.replace(/^file:\/\//i, "").replace(/#L\d+(?:-L?\d+)?$/i, "")
         try {
           raw = decodeURIComponent(raw)
@@ -708,7 +716,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         }
 
         if (!foundPath || !foundStat) {
-          return { ok: false, error: "Файл не найден на ПК" }
+          return { ok: false, error: etr("Файл не найден на ПК", "File not found on PC") }
         }
 
         const ext = extname(foundPath).toLowerCase()
@@ -872,7 +880,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
             }
           }
         }
-        return { ok: false, error: "Не удалось найти локальный путь к файлу" }
+        return { ok: false, error: etr("Не удалось найти локальный путь к файлу", "Could not locate file on disk") }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
@@ -880,7 +888,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   )
   ipcMain.handle("dialog:pick-folder", async (_e, defaultPath?: string, title?: string) => {
     const opts: Electron.OpenDialogOptions = {
-      title: title || "Выберите папку",
+      title: title || etr("Выберите папку", "Select folder"),
       properties: ["openDirectory", "createDirectory"],
       ...(defaultPath && existsSync(defaultPath) ? { defaultPath } : {}),
     }
@@ -901,7 +909,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       }
     ) => {
       const opts: Electron.OpenDialogOptions = {
-        title: options?.title || "Выберите файл",
+        title: options?.title || etr("Выберите файл", "Select file"),
         properties: ["openFile"],
         ...(options?.filters?.length ? { filters: options.filters } : {}),
         ...(options?.defaultPath && existsSync(options.defaultPath)

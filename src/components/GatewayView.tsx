@@ -25,6 +25,7 @@ import {
   Zap,
 } from "lucide-react"
 import type { EngineApiClient } from "../api"
+import { tr, useI18n } from "../i18n"
 import { toast } from "../toast"
 import { BootSplash } from "./BootSplash"
 import type {
@@ -52,33 +53,35 @@ const PATTERN_PRESETS = [
   { label: "fast", pattern: "fast", matchType: "exact" as const },
 ]
 
-const MODE_OPTIONS: Array<{
+function getModeOptions(): Array<{
   id: OrchestratorMode
   title: string
   short: string
   desc: string
-}> = [
-  {
-    id: "smart_stages",
-    title: "Умный пайплайн",
-    short: "Умный",
-    desc: "Чат → Быстрый; задача → Пайплайн",
-  },
-  {
-    id: "always_pipeline",
-    title: "Полный пайплайн",
-    short: "Полный",
-    desc: "Планировщик → Исполнитель → Проверяющий",
-  },
-  {
-    id: "single_chain",
-    title: "Единая цепочка",
-    short: "Цепочка",
-    desc: "Исполнитель + пул резервных моделей",
-  },
-]
+}> {
+  return [
+    {
+      id: "smart_stages",
+      title: tr("Умный пайплайн", "Smart pipeline"),
+      short: tr("Умный", "Smart"),
+      desc: tr("Чат → Быстрый; задача → Пайплайн", "Chat → Fast; task → Pipeline"),
+    },
+    {
+      id: "always_pipeline",
+      title: tr("Полный пайплайн", "Full pipeline"),
+      short: tr("Полный", "Full"),
+      desc: tr("Планировщик → Исполнитель → Проверяющий", "Planner → Worker → Reviewer"),
+    },
+    {
+      id: "single_chain",
+      title: tr("Единая цепочка", "Single chain"),
+      short: tr("Цепочка", "Chain"),
+      desc: tr("Исполнитель + пул резервных моделей", "Worker + fallback model pool"),
+    },
+  ]
+}
 
-const ROLE_META: Record<
+function getRoleMeta(): Record<
   OrchestratorRoleId,
   {
     label: string
@@ -90,60 +93,73 @@ const ROLE_META: Record<
     badgeClass: string
     defaultInstruction: string
   }
-> = {
-  planner: {
-    label: "Планировщик",
-    subtitle: "План (шаг 1)",
-    accentBorder: "border-violet-500/35",
-    accentBg: "bg-violet-500/[0.07]",
-    accentText: "text-violet-300",
-    badgeClass: "bg-violet-500/15 text-violet-200 border-violet-500/35",
-    defaultInstruction:
-      "Проанализируй задачу и вызови session_update_plan с чётким планом из 3–8 шагов, не выполняя крупные правки на этом этапе.",
-  },
-  worker: {
-    label: "Исполнитель",
-    subtitle: "Код и инструменты",
-    required: true,
-    accentBorder: "border-emerald-500/35",
-    accentBg: "bg-emerald-500/[0.07]",
-    accentText: "text-emerald-300",
-    badgeClass: "bg-emerald-500/15 text-emerald-200 border-emerald-500/35",
-    defaultInstruction:
-      "Выполняй текущий план шаг за шагом с помощью инструментов, обновляй статусы через session_update_plan и проверяй результат.",
-  },
-  reviewer: {
-    label: "Проверяющий",
-    subtitle: "Финальный аудит",
-    accentBorder: "border-cyan-500/35",
-    accentBg: "bg-cyan-500/[0.07]",
-    accentText: "text-cyan-300",
-    badgeClass: "bg-cyan-500/15 text-cyan-200 border-cyan-500/35",
-    defaultInstruction:
-      "Критически проверь выполненную работу (корректность, упущенные требования, ошибки), при необходимости исправь и дай итоговый ответ.",
-  },
-  fast: {
-    label: "Быстрый чат",
-    subtitle: "Простые вопросы",
-    accentBorder: "border-amber-500/35",
-    accentBg: "bg-amber-500/[0.07]",
-    accentText: "text-amber-300",
-    badgeClass: "bg-amber-500/15 text-amber-200 border-amber-500/35",
-    defaultInstruction: "Отвечай кратко и по делу на простой разговорный вопрос.",
-  },
+> {
+  return {
+    planner: {
+      label: tr("Планировщик", "Planner"),
+      subtitle: tr("План (шаг 1)", "Plan (step 1)"),
+      accentBorder: "border-violet-500/35",
+      accentBg: "bg-violet-500/[0.07]",
+      accentText: "text-violet-300",
+      badgeClass: "bg-violet-500/15 text-violet-200 border-violet-500/35",
+      defaultInstruction: tr(
+        "Проанализируй задачу и вызови session_update_plan с чётким планом из 3–8 шагов, не выполняя крупные правки на этом этапе.",
+        "Analyze the task and call session_update_plan with a clear 3–8 step plan without making large edits at this stage."
+      ),
+    },
+    worker: {
+      label: tr("Исполнитель", "Worker"),
+      subtitle: tr("Код и инструменты", "Code & tools"),
+      required: true,
+      accentBorder: "border-emerald-500/35",
+      accentBg: "bg-emerald-500/[0.07]",
+      accentText: "text-emerald-300",
+      badgeClass: "bg-emerald-500/15 text-emerald-200 border-emerald-500/35",
+      defaultInstruction: tr(
+        "Выполняй текущий план шаг за шагом с помощью инструментов, обновляй статусы через session_update_plan и проверяй результат.",
+        "Execute the current plan step by step using tools, update progress via session_update_plan, and verify the result."
+      ),
+    },
+    reviewer: {
+      label: tr("Проверяющий", "Reviewer"),
+      subtitle: tr("Финальный аудит", "Final audit"),
+      accentBorder: "border-cyan-500/35",
+      accentBg: "bg-cyan-500/[0.07]",
+      accentText: "text-cyan-300",
+      badgeClass: "bg-cyan-500/15 text-cyan-200 border-cyan-500/35",
+      defaultInstruction: tr(
+        "Критически проверь выполненную работу (корректность, упущенные требования, ошибки), при необходимости исправь и дай итоговый ответ.",
+        "Critically review the completed work (correctness, missed requirements, bugs), fix any issues if needed, and deliver the final answer."
+      ),
+    },
+    fast: {
+      label: tr("Быстрый чат", "Fast chat"),
+      subtitle: tr("Простые вопросы", "Simple questions"),
+      accentBorder: "border-amber-500/35",
+      accentBg: "bg-amber-500/[0.07]",
+      accentText: "text-amber-300",
+      badgeClass: "bg-amber-500/15 text-amber-200 border-amber-500/35",
+      defaultInstruction: tr(
+        "Отвечай кратко и по делу на простой разговорный вопрос.",
+        "Answer simple conversational questions concisely and directly."
+      ),
+    },
+  }
 }
 
 const ROLE_ORDER: OrchestratorRoleId[] = ["planner", "worker", "reviewer", "fast"]
 
-const EFFORT_OPTIONS: Array<{ value: EffortLevel | ""; label: string }> = [
-  { value: "", label: "По умолчанию" },
-  { value: "minimal", label: "Minimal" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "Extra High" },
-  { value: "max", label: "Max" },
-]
+function getEffortOptions(): Array<{ value: EffortLevel | ""; label: string }> {
+  return [
+    { value: "", label: tr("По умолчанию", "Default") },
+    { value: "minimal", label: "Minimal" },
+    { value: "low", label: "Low" },
+    { value: "medium", label: "Medium" },
+    { value: "high", label: "High" },
+    { value: "xhigh", label: "Extra High" },
+    { value: "max", label: "Max" },
+  ]
+}
 
 function RoleIcon({ role, className }: { role: OrchestratorRoleId; className?: string }) {
   switch (role) {
@@ -260,19 +276,19 @@ function routeToRolesDraft(r: ModelRouteRule, fallbackModel: string): RolesDraft
 }
 
 function rolesDraftToGraph(roles: RolesDraftMap, mode: OrchestratorMode): OrchestratorGraph {
-  const nodes: OrchestratorGraph["nodes"] = [{ id: "in", kind: "input", label: "Запрос", x: 20, y: 140 }]
+  const nodes: OrchestratorGraph["nodes"] = [{ id: "in", kind: "input", label: tr("Запрос", "Request"), x: 20, y: 140 }]
   const edges: OrchestratorGraph["edges"] = []
   let prevId = "in"
   let col = 1
 
   if (mode !== "single_chain" && roles.fast.enabled && roles.fast.model) {
-    nodes.push({ id: "rt", kind: "router", label: "Роутер", x: 24 + col * 240, y: 140 })
+    nodes.push({ id: "rt", kind: "router", label: tr("Роутер", "Router"), x: 24 + col * 240, y: 140 })
     edges.push({ id: "e_in_rt", source: "in", target: "rt" })
     col++
     nodes.push({
       id: "fast",
       kind: "model",
-      label: "Быстрый чат",
+      label: tr("Быстрый чат", "Fast chat"),
       roleHint: "fast",
       model: roles.fast.model,
       provider: roles.fast.provider || undefined,
@@ -282,7 +298,7 @@ function rolesDraftToGraph(roles: RolesDraftMap, mode: OrchestratorMode): Orches
       x: 24 + col * 240,
       y: 28,
     })
-    edges.push({ id: "e_rt_fast", source: "rt", target: "fast", conditionType: "simple_chat", label: "Простой чат" })
+    edges.push({ id: "e_rt_fast", source: "rt", target: "fast", conditionType: "simple_chat", label: tr("Простой чат", "Simple chat") })
     prevId = "rt"
   }
 
@@ -290,7 +306,7 @@ function rolesDraftToGraph(roles: RolesDraftMap, mode: OrchestratorMode): Orches
     nodes.push({
       id: "planner",
       kind: "model",
-      label: "Планировщик",
+      label: tr("Планировщик", "Planner"),
       roleHint: "planner",
       model: roles.planner.model,
       provider: roles.planner.provider || undefined,
@@ -304,7 +320,7 @@ function rolesDraftToGraph(roles: RolesDraftMap, mode: OrchestratorMode): Orches
       id: "e_prev_plan",
       source: prevId,
       target: "planner",
-      ...(prevId === "rt" ? { conditionType: "default" as const, label: "Сложные" } : {}),
+      ...(prevId === "rt" ? { conditionType: "default" as const, label: tr("Сложные", "Complex") } : {}),
     })
     prevId = "planner"
     col++
@@ -313,7 +329,7 @@ function rolesDraftToGraph(roles: RolesDraftMap, mode: OrchestratorMode): Orches
   nodes.push({
     id: "worker",
     kind: "model",
-    label: "Исполнитель",
+    label: tr("Исполнитель", "Worker"),
     roleHint: "worker",
     model: roles.worker.model,
     provider: roles.worker.provider || undefined,
@@ -327,7 +343,7 @@ function rolesDraftToGraph(roles: RolesDraftMap, mode: OrchestratorMode): Orches
     id: "e_prev_work",
     source: prevId,
     target: "worker",
-    ...(prevId === "rt" ? { conditionType: "default" as const, label: "Задачи" } : {}),
+    ...(prevId === "rt" ? { conditionType: "default" as const, label: tr("Задачи", "Tasks") } : {}),
   })
   prevId = "worker"
   col++
@@ -336,7 +352,7 @@ function rolesDraftToGraph(roles: RolesDraftMap, mode: OrchestratorMode): Orches
     nodes.push({
       id: "reviewer",
       kind: "model",
-      label: "Проверяющий",
+      label: tr("Проверяющий", "Reviewer"),
       roleHint: "reviewer",
       model: roles.reviewer.model,
       provider: roles.reviewer.provider || undefined,
@@ -346,7 +362,7 @@ function rolesDraftToGraph(roles: RolesDraftMap, mode: OrchestratorMode): Orches
       x: 24 + col * 240,
       y: 210,
     })
-    edges.push({ id: "e_work_rev", source: prevId, target: "reviewer", label: "Аудит" })
+    edges.push({ id: "e_work_rev", source: prevId, target: "reviewer", label: tr("Аудит", "Audit") })
   }
 
   return { nodes, edges }
@@ -363,6 +379,10 @@ export function GatewayView({
   currentUserId: string
   onGoToAccounts?: () => void
 }) {
+  const { L } = useI18n()
+  const modeOptions = getModeOptions()
+  const roleMeta = getRoleMeta()
+  const effortOptions = getEffortOptions()
   const [routes, setRoutes] = useState<ModelRouteRule[]>([])
   const [liveModels, setLiveModels] = useState<UnifiedModel[]>([])
   const [loading, setLoading] = useState(true)
@@ -453,21 +473,23 @@ export function GatewayView({
     const nextExpose = !dockerStatus.lanExposed
     setTogglingLan(true)
     const tid = toast.loading(
-      nextExpose ? "Открытие порта API в локальную сеть..." : "Закрытие внешнего порта (только localhost)..."
+      nextExpose
+        ? L("Открытие порта API в локальную сеть...", "Exposing API port on LAN...")
+        : L("Закрытие внешнего порта (только localhost)...", "Restricting API port to localhost...")
     )
     try {
       const res = await window.lessgravityDesktop.dockerSetNetworkExposure({ exposeLan: nextExpose })
       if (res.status) setDockerStatus(res.status)
       if (!res.ok) {
-        toast.error(res.error || "Не удалось изменить проброс порта", { id: tid })
+        toast.error(res.error || L("Не удалось изменить проброс порта", "Failed to change port binding"), { id: tid })
         return
       }
       if (nextExpose && res.status.lanUrls?.[0]) {
         setSnippetScope("lan")
-        toast.success(`API доступен по сети: ${res.status.lanUrls[0]}`, { id: tid })
+        toast.success(L(`API доступен по сети: ${res.status.lanUrls[0]}`, `API reachable on LAN: ${res.status.lanUrls[0]}`), { id: tid })
       } else {
         setSnippetScope("local")
-        toast.success("API доступен только локально (127.0.0.1)", { id: tid })
+        toast.success(L("API доступен только локально (127.0.0.1)", "API restricted to localhost (127.0.0.1)"), { id: tid })
       }
     } catch (err) {
       toast.error(err, { id: tid })
@@ -506,10 +528,15 @@ export function GatewayView({
     if (kind === "full") {
       setMode("smart_stages")
       if (!name && !editingId) {
-        setName("Полный оркестратор")
+        setName(L("Полный оркестратор", "Full orchestrator"))
         if (!patternTouched) setPattern("orchestrator")
       }
-      setDescription("Планировщик проектирует шаги, Исполнитель реализует, Проверяющий делает аудит")
+      setDescription(
+        L(
+          "Планировщик проектирует шаги, Исполнитель реализует, Проверяющий делает аудит",
+          "Planner designs steps, Worker implements, Reviewer audits"
+        )
+      )
       setRoles({
         planner: {
           enabled: true,
@@ -547,10 +574,10 @@ export function GatewayView({
     } else if (kind === "plan_work") {
       setMode("smart_stages")
       if (!name && !editingId) {
-        setName("Планировщик + Кодер")
+        setName(L("Планировщик + Кодер", "Planner + Coder"))
         if (!patternTouched) setPattern("coding")
       }
-      setDescription("Сильная модель строит план, быстрая рабочая модель реализует")
+      setDescription(L("Сильная модель строит план, быстрая рабочая модель реализует", "Strong model plans, fast worker model implements"))
       setRoles({
         planner: { enabled: true, model: flagship, provider: "", fallbackModels: [], effort: "high", instruction: "" },
         worker: {
@@ -567,10 +594,10 @@ export function GatewayView({
     } else if (kind === "work_review") {
       setMode("smart_stages")
       if (!name && !editingId) {
-        setName("Кодер + Ревьюер")
+        setName(L("Кодер + Ревьюер", "Coder + Reviewer"))
         if (!patternTouched) setPattern("deep")
       }
-      setDescription("Исполнитель делает задачу, затем Проверяющий аудирует результат")
+      setDescription(L("Исполнитель делает задачу, затем Проверяющий аудирует результат", "Worker executes the task, then Reviewer audits the result"))
       setRoles({
         planner: { enabled: false, model: flagship, provider: "", fallbackModels: [], effort: "high", instruction: "" },
         worker: { enabled: true, model: coder, provider: "", fallbackModels: [], effort: "medium", instruction: "" },
@@ -580,10 +607,10 @@ export function GatewayView({
     } else {
       setMode("single_chain")
       if (!name && !editingId) {
-        setName("Резервный пул")
+        setName(L("Резервный пул", "Fallback pool"))
         if (!patternTouched) setPattern("auto")
       }
-      setDescription("Единая цепочка с автоматическим переключением на резервные модели")
+      setDescription(L("Единая цепочка с автоматическим переключением на резервные модели", "Single chain with automatic failover to fallback models"))
       const extras = realModels
         .map((m) => m.id)
         .filter((id) => id !== flagship)
@@ -777,10 +804,14 @@ export function GatewayView({
         isBackgroundDowngrade,
       })
       resetConstructor()
-      toast.success(editingId ? "Схема оркестратора обновлена" : "Схема оркестратора создана")
+      toast.success(
+        editingId
+          ? L("Схема оркестратора обновлена", "Orchestrator schema updated")
+          : L("Схема оркестратора создана", "Orchestrator schema created")
+      )
       await load()
     } catch (err) {
-      toast.error(err, "Не удалось сохранить схему оркестратора")
+      toast.error(err, L("Не удалось сохранить схему оркестратора", "Failed to save orchestrator schema"))
     } finally {
       setSaving(false)
     }
@@ -806,7 +837,7 @@ export function GatewayView({
     },
     {
       id: "curl",
-      title: "Быстрый тест cURL",
+      title: L("Быстрый тест cURL", "Quick cURL test"),
       code: `curl ${base}/v1/models \\\n  -H "Authorization: Bearer <YOUR_API_KEY>"`,
     },
   ]
@@ -844,8 +875,8 @@ export function GatewayView({
     return (
       <BootSplash
         variant="panel"
-        title="API Шлюз и оркестраторы"
-        subtitle="Загрузка моделей и маршрутов..."
+        title={L("API Шлюз и оркестраторы", "API Gateway & Orchestrators")}
+        subtitle={L("Загрузка моделей и маршрутов...", "Loading models and routes...")}
         className="h-full"
       />
     )
@@ -854,7 +885,9 @@ export function GatewayView({
   return (
     <div className="h-full overflow-y-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">API Шлюз и оркестраторы</h1>
+        <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+          {L("API Шлюз и оркестраторы", "API Gateway & Orchestrators")}
+        </h1>
         {dockerStatus?.lanExposed && primaryLanUrl && (
           <div className="inline-flex rounded-xl border border-white/[0.08] bg-[#0b0c12] p-0.5 text-[11px]">
             <button
@@ -888,7 +921,9 @@ export function GatewayView({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-semibold text-white">Проброс порта API в сеть</span>
+                <span className="text-xs font-semibold text-white">
+                  {L("Проброс порта API в сеть", "Expose API port on LAN")}
+                </span>
                 <span
                   className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md border ${
                     dockerStatus.lanExposed
@@ -909,7 +944,7 @@ export function GatewayView({
                       type="button"
                       onClick={() => copy(`lan:${u}`, u)}
                       className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-[#090a10] border border-white/[0.08] hover:border-white/[0.18] text-[11px] font-mono text-zinc-200 transition cursor-pointer"
-                      title="Скопировать сетевой адрес"
+                      title={L("Скопировать сетевой адрес", "Copy network address")}
                     >
                       <span>{u}</span>
                       {copiedId === `lan:${u}` ? (
@@ -935,7 +970,7 @@ export function GatewayView({
             }`}
           >
             {togglingLan && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            {dockerStatus.lanExposed ? "Открыт в LAN" : "Открыть в LAN"}
+            {dockerStatus.lanExposed ? L("Открыт в LAN", "Exposed on LAN") : L("Открыть в LAN", "Expose on LAN")}
           </button>
         </div>
       )}
@@ -968,7 +1003,7 @@ export function GatewayView({
       </div>
 
       {/* Orchestrator Schema Builder */}
-      <PanelCard title="Схемы оркестраторов">
+      <PanelCard title={L("Схемы оркестраторов", "Orchestrator schemas")}>
         {/* Existing Orchestrator Schemas List */}
         {routes.length > 0 && (
           <div className="space-y-2.5 mb-5 max-h-[420px] overflow-y-auto pr-1">
@@ -979,8 +1014,13 @@ export function GatewayView({
               const orchMode = orch?.mode || "single_chain"
               const isGraphRoute = orchMode === "graph" && Boolean(orch?.graph?.nodes?.length)
               const modeMeta = isGraphRoute
-                ? { title: `Блоки (${orch?.graph?.nodes.length || 0} бл. · ${orch?.graph?.edges.length || 0} св.)` }
-                : MODE_OPTIONS.find((m) => m.id === orchMode) || MODE_OPTIONS[2]
+                ? {
+                    title: L(
+                      `Блоки (${orch?.graph?.nodes.length || 0} бл. · ${orch?.graph?.edges.length || 0} св.)`,
+                      `Blocks (${orch?.graph?.nodes.length || 0} nodes · ${orch?.graph?.edges.length || 0} edges)`
+                    ),
+                  }
+                : modeOptions.find((m) => m.id === orchMode) || modeOptions[2]
               const displayRoles: Array<{ role: OrchestratorRoleId; cfg: OrchestratorRoleConfig }> =
                 orch?.roles
                   ? (["fast", "planner", "worker", "reviewer"] as OrchestratorRoleId[])
@@ -1021,23 +1061,23 @@ export function GatewayView({
                         </span>
                         {r.matchType === "exact" && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/30">
-                            Оркестратор в чате
+                            {L("Оркестратор в чате", "Chat orchestrator")}
                           </span>
                         )}
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/25">
                           {modeMeta.title}
                         </span>
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400">
-                          {r.ownerUserId ? "Личный" : "Общий"}
+                          {r.ownerUserId ? L("Личный", "Personal") : L("Общий", "Shared")}
                         </span>
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
                           {r.strategy === "highest_quota"
-                            ? "Макс. квота"
+                            ? L("Макс. квота", "Highest quota")
                             : r.strategy === "tiered_priority"
-                              ? "По порядку"
+                              ? L("По порядку", "Priority order")
                               : r.strategy === "round_robin"
                                 ? "Round Robin"
-                                : "Мин. задержка"}
+                                : L("Мин. задержка", "Lowest latency")}
                         </span>
                       </div>
 
@@ -1083,7 +1123,7 @@ export function GatewayView({
                       ) : (
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         {displayRoles.map(({ role, cfg }, idx) => {
-                          const meta = ROLE_META[role]
+                          const meta = roleMeta[role]
                           const fbCount = cfg.fallbackModels?.length || 0
                           return (
                             <span key={role} className="inline-flex items-center gap-1.5">
@@ -1104,7 +1144,7 @@ export function GatewayView({
                                 )}
                                 {fbCount > 0 && (
                                   <span className="text-[9px] font-mono text-zinc-300/80">
-                                    +{fbCount} рез.
+                                    +{fbCount} {L("рез.", "fb")}
                                   </span>
                                 )}
                               </span>
@@ -1121,7 +1161,7 @@ export function GatewayView({
                           type="button"
                           onClick={() => startEditRoute(r)}
                           className="p-1.5 rounded-lg text-zinc-400 hover:text-violet-300 hover:bg-violet-500/15 cursor-pointer"
-                          title="Редактировать схему"
+                          title={L("Редактировать схему", "Edit schema")}
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
@@ -1131,14 +1171,14 @@ export function GatewayView({
                             try {
                               await client.del(`/api/model-routes/${r.id}`)
                               if (editingId === r.id) resetConstructor()
-                              toast.success("Схема оркестратора удалена")
+                              toast.success(L("Схема оркестратора удалена", "Orchestrator schema deleted"))
                               await load()
                             } catch (err) {
-                              toast.error(err, "Не удалось удалить схему")
+                              toast.error(err, L("Не удалось удалить схему", "Failed to delete schema"))
                             }
                           }}
                           className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                          title="Удалить схему"
+                          title={L("Удалить схему", "Delete schema")}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1154,20 +1194,20 @@ export function GatewayView({
         {loading && realModels.length === 0 ? (
           <BootSplash
             variant="compact"
-            title="Маршруты моделей"
-            subtitle="Загрузка моделей и профилей..."
+            title={L("Маршруты моделей", "Model routes")}
+            subtitle={L("Загрузка моделей и профилей...", "Loading models and profiles...")}
           />
         ) : realModels.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0b0c12] p-8 text-center space-y-3">
             <KeyRound className="w-7 h-7 text-zinc-500 mx-auto" />
-            <div className="text-sm font-medium text-zinc-200">Нет подключённых моделей</div>
+            <div className="text-sm font-medium text-zinc-200">{L("Нет подключённых моделей", "No connected models")}</div>
             {onGoToAccounts && (
               <button
                 type="button"
                 onClick={onGoToAccounts}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
               >
-                Перейти во вкладку «Аккаунты» →
+                {L("Перейти во вкладку «Аккаунты» →", "Go to Accounts →")}
               </button>
             )}
           </div>
@@ -1180,8 +1220,8 @@ export function GatewayView({
                   <Sparkles className="w-4 h-4 text-violet-400" />
                   <span className="text-xs font-semibold text-white">
                     {editingId
-                      ? `Редактирование оркестратора: ${name || editingId}`
-                      : "Конструктор схемы оркестратора"}
+                      ? L(`Редактирование оркестратора: ${name || editingId}`, `Editing orchestrator: ${name || editingId}`)
+                      : L("Конструктор схемы оркестратора", "Orchestrator schema builder")}
                   </span>
                 </div>
                 {/* Simple Mode vs Visual Block Graph Switcher */}
@@ -1198,7 +1238,7 @@ export function GatewayView({
                         : "text-zinc-400 hover:text-zinc-200 border border-transparent"
                     }`}
                   >
-                    Упрощённый
+                    {L("Упрощённый", "Simplified")}
                   </button>
                   <button
                     type="button"
@@ -1220,20 +1260,20 @@ export function GatewayView({
                     }`}
                   >
                     <Workflow className="w-3 h-3" />
-                    <span>Визуальные блоки</span>
+                    <span>{L("Визуальные блоки", "Visual blocks")}</span>
                   </button>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {editorMode === "simple" && (
                   <>
-                    <span className="text-[10px] text-zinc-500 mr-0.5">Шаблоны:</span>
+                    <span className="text-[10px] text-zinc-500 mr-0.5">{L("Шаблоны:", "Templates:")}</span>
                     {(
                       [
-                        ["full", "Полный (4 роли)"],
-                        ["plan_work", "План + Код"],
-                        ["work_review", "Код + Ревью"],
-                        ["chain", "Цепочка"],
+                        ["full", L("Полный (4 роли)", "Full (4 roles)")],
+                        ["plan_work", L("План + Код", "Plan + Code")],
+                        ["work_review", L("Код + Ревью", "Code + Review")],
+                        ["chain", L("Цепочка", "Chain")],
                       ] as const
                     ).map(([tplId, tplLabel]) => (
                       <button
@@ -1253,7 +1293,7 @@ export function GatewayView({
                     onClick={resetConstructor}
                     className="ml-1 text-[11px] text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <X className="w-3.5 h-3.5" /> Отмена
+                    <X className="w-3.5 h-3.5" /> {L("Отмена", "Cancel")}
                   </button>
                 )}
               </div>
@@ -1262,7 +1302,9 @@ export function GatewayView({
             {/* Metadata Row */}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">1. Название оркестратора</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">
+                  {L("1. Название оркестратора", "1. Orchestrator name")}
+                </label>
                 <input
                   value={name}
                   onChange={(e) => {
@@ -1272,13 +1314,15 @@ export function GatewayView({
                       setPattern(slugifyProfileId(nextName))
                     }
                   }}
-                  placeholder="Напр. Инженерный оркестратор"
+                  placeholder={L("Напр. Инженерный оркестратор", "e.g. Engineering orchestrator")}
                   className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-violet-500/60"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">2. ID в чате / API</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">
+                  {L("2. ID в чате / API", "2. Chat / API ID")}
+                </label>
                 <input
                   value={pattern}
                   onChange={(e) => {
@@ -1300,9 +1344,9 @@ export function GatewayView({
                         if (!name) {
                           setName(
                             pr.label === "orchestrator"
-                              ? "Оркестратор"
+                              ? L("Оркестратор", "Orchestrator")
                               : pr.label === "coding"
-                                ? "Coding Оркестратор"
+                                ? L("Coding Оркестратор", "Coding Orchestrator")
                                 : pr.label === "deep"
                                   ? "Deep Research"
                                   : pr.label === "fast"
@@ -1320,29 +1364,29 @@ export function GatewayView({
               </div>
 
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Тип совпадения</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">{L("Тип совпадения", "Match type")}</label>
                 <select
                   value={matchType}
                   onChange={(e) => setMatchType(e.target.value as "exact" | "prefix" | "regex")}
                   className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
                 >
-                  <option value="exact">exact (чат + API)</option>
+                  <option value="exact">{L("exact (чат + API)", "exact (chat + API)")}</option>
                   <option value="prefix">prefix</option>
                   <option value="regex">regex</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Балансировка пула роли</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">{L("Балансировка пула роли", "Role pool balancing")}</label>
                 <select
                   value={strategy}
                   onChange={(e) => setStrategy(e.target.value as ModelRouteRule["strategy"])}
                   className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
                 >
-                  <option value="highest_quota">Макс. квота</option>
-                  <option value="tiered_priority">По порядку</option>
+                  <option value="highest_quota">{L("Макс. квота", "Highest quota")}</option>
+                  <option value="tiered_priority">{L("По порядку", "Priority order")}</option>
                   <option value="round_robin">Round Robin</option>
-                  <option value="lowest_latency">Мин. задержка</option>
+                  <option value="lowest_latency">{L("Мин. задержка", "Lowest latency")}</option>
                 </select>
               </div>
             </div>
@@ -1352,7 +1396,7 @@ export function GatewayView({
               <input
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Краткое описание схемы (опционально)..."
+                placeholder={L("Краткое описание схемы (опционально)...", "Short schema description (optional)...")}
                 className="w-full rounded-xl bg-[#090a10] border border-white/[0.08] px-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
               />
             </div>
@@ -1368,9 +1412,9 @@ export function GatewayView({
             <>
             {/* Execution Mode Selector */}
             <div className="space-y-1.5">
-              <label className="block text-[11px] text-zinc-400">3. Режим оркестрации</label>
+              <label className="block text-[11px] text-zinc-400">{L("3. Режим оркестрации", "3. Orchestration mode")}</label>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                {MODE_OPTIONS.map((opt) => {
+                {modeOptions.map((opt) => {
                   const active = mode === opt.id
                   return (
                     <button
@@ -1398,13 +1442,13 @@ export function GatewayView({
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-[11px] text-zinc-400">
-                  4. Роли оркестратора ({realModels.length} мод.)
+                  {L("4. Роли оркестратора", "4. Orchestrator roles")} ({realModels.length} {L("мод.", "models")})
                 </label>
               </div>
 
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
                 {ROLE_ORDER.map((roleId) => {
-                  const meta = ROLE_META[roleId]
+                  const meta = roleMeta[roleId]
                   const cfg = roles[roleId]
                   const disabledByMode = mode === "single_chain" && roleId !== "worker"
                   const isActive = !disabledByMode && (meta.required || cfg.enabled)
@@ -1437,13 +1481,13 @@ export function GatewayView({
                               <span className="text-xs font-semibold text-white">{meta.label}</span>
                               {meta.required && (
                                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/30">
-                                  Обязательная
+                                  {L("Обязательная", "Required")}
                                 </span>
                               )}
                             </div>
                             <p className="text-[10px] text-zinc-400 leading-snug mt-0.5">
                               {disabledByMode
-                                ? "Не используется в режиме «Единая цепочка»"
+                                ? L("Не используется в режиме «Единая цепочка»", 'Not used in "Single chain" mode')
                                 : meta.subtitle}
                             </p>
                           </div>
@@ -1459,7 +1503,7 @@ export function GatewayView({
                                 : "bg-white/[0.04] border-white/[0.1] text-zinc-400 hover:text-zinc-200"
                             }`}
                           >
-                            {cfg.enabled ? "ВКЛ" : "ВЫКЛ"}
+                            {cfg.enabled ? L("ВКЛ", "ON") : L("ВЫКЛ", "OFF")}
                           </button>
                         )}
                       </div>
@@ -1482,7 +1526,7 @@ export function GatewayView({
                                 <div className="flex items-center gap-1.5 min-w-0">
                                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                                   <span className="font-mono text-zinc-100 truncate">
-                                    {cfg.model || "Выберите модель..."}
+                                    {cfg.model || L("Выберите модель...", "Select model...")}
                                   </span>
                                 </div>
                                 <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -1497,7 +1541,7 @@ export function GatewayView({
                                         autoFocus
                                         value={roleSearch}
                                         onChange={(e) => setRoleSearch(e.target.value)}
-                                        placeholder="Поиск модели..."
+                                        placeholder={L("Поиск модели...", "Search model...")}
                                         className="flex-1 min-w-0 bg-transparent border-0 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                                       />
                                     </div>
@@ -1552,9 +1596,9 @@ export function GatewayView({
                                 updateRole(roleId, { effort: e.target.value as EffortLevel | "" })
                               }
                               className="rounded-xl bg-[#090a10] border border-white/[0.12] px-2.5 py-2 text-xs text-zinc-200 focus:outline-none"
-                              title="Уровень размышлений (Effort) для этой роли"
+                              title={L("Уровень размышлений (Effort) для этой роли", "Reasoning effort level for this role")}
                             >
-                              {EFFORT_OPTIONS.map((eo) => (
+                              {effortOptions.map((eo) => (
                                 <option key={eo.value || "default"} value={eo.value}>
                                   {eo.value ? `⚡ ${eo.label}` : eo.label}
                                 </option>
@@ -1569,13 +1613,15 @@ export function GatewayView({
                             if (provs.length <= 1 && !cfg.provider) return null
                             return (
                               <div className="flex items-center gap-2 text-[10.5px]">
-                                <span className="text-zinc-500 shrink-0">Сервис:</span>
+                                <span className="text-zinc-500 shrink-0">{L("Сервис:", "Provider:")}</span>
                                 <select
                                   value={cfg.provider}
                                   onChange={(e) => updateRole(roleId, { provider: e.target.value })}
                                   className="rounded-lg bg-[#090a10] border border-white/[0.1] px-2 py-1 text-[11px] text-zinc-200 focus:outline-none"
                                 >
-                                  <option value="">Любой доступный ({provs.join(", ") || "авто"})</option>
+                                  <option value="">
+                                    {L("Любой доступный", "Any available")} ({provs.join(", ") || L("авто", "auto")})
+                                  </option>
                                   {Array.from(new Set([...provs, ...(cfg.provider ? [cfg.provider] : [])])).map((p) => (
                                     <option key={p} value={p}>
                                       {p}
@@ -1634,7 +1680,7 @@ export function GatewayView({
                                 }}
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-dashed border-white/[0.18] hover:border-violet-400/60 bg-white/[0.02] hover:bg-violet-500/10 text-[10px] text-zinc-300 hover:text-violet-200 cursor-pointer"
                               >
-                                <Plus className="w-3 h-3" /> Резерв
+                                <Plus className="w-3 h-3" /> {L("Резерв", "Fallback")}
                               </button>
 
                               {isFallbackOpen && (
@@ -1646,7 +1692,7 @@ export function GatewayView({
                                         autoFocus
                                         value={roleSearch}
                                         onChange={(e) => setRoleSearch(e.target.value)}
-                                        placeholder="Добавить резервную модель..."
+                                        placeholder={L("Добавить резервную модель...", "Add fallback model...")}
                                         className="flex-1 min-w-0 bg-transparent border-0 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                                       />
                                     </div>
@@ -1654,7 +1700,7 @@ export function GatewayView({
                                   <div className="max-h-48 overflow-y-auto p-1.5 space-y-1">
                                     {getFilteredRoleModels(roleId, "fallback").length === 0 ? (
                                       <div className="p-2.5 text-center text-[11px] text-zinc-500">
-                                        Все доступные модели уже добавлены
+                                        {L("Все доступные модели уже добавлены", "All available models already added")}
                                       </div>
                                     ) : (
                                       getFilteredRoleModels(roleId, "fallback").map((o) => (
@@ -1691,10 +1737,10 @@ export function GatewayView({
                                   ? "bg-violet-500/20 text-violet-200 border border-violet-500/30"
                                   : "text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05]"
                               }`}
-                              title="Системная инструкция для этой роли"
+                              title={L("Системная инструкция для этой роли", "System instruction for this role")}
                             >
                               <MessageSquareText className="w-3 h-3" />
-                              Инструкция
+                              {L("Инструкция", "Instruction")}
                               {openInstructions[roleId] ? (
                                 <ChevronUp className="w-3 h-3" />
                               ) : (
@@ -1731,7 +1777,7 @@ export function GatewayView({
                   onChange={(e) => setIsBackgroundDowngrade(e.target.checked)}
                   className="accent-violet-500"
                 />
-                Использовать для фоновых задач
+                {L("Использовать для фоновых задач", "Use for background tasks")}
               </label>
 
               <button
@@ -1748,7 +1794,9 @@ export function GatewayView({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" />
-                {editingId ? "Сохранить схему оркестратора" : "Создать схему оркестратора"}
+                {editingId
+                  ? L("Сохранить схему оркестратора", "Save orchestrator schema")
+                  : L("Создать схему оркестратора", "Create orchestrator schema")}
               </button>
             </div>
           </div>
@@ -1757,7 +1805,7 @@ export function GatewayView({
 
       {/* Unified Live Models Table */}
       <PanelCard
-        title={`Доступные модели (${sortedCatalogModels.length}${sortedCatalogModels.length !== realModels.length ? ` из ${realModels.length}` : ""})`}
+        title={`${L("Доступные модели", "Available models")} (${sortedCatalogModels.length}${sortedCatalogModels.length !== realModels.length ? ` ${L("из", "of")} ${realModels.length}` : ""})`}
         action={
           realModels.length > 0 ? (
             <div className="relative">
@@ -1765,7 +1813,7 @@ export function GatewayView({
               <input
                 value={catalogSearch}
                 onChange={(e) => setCatalogSearch(e.target.value)}
-                placeholder="Поиск модели или провайдера..."
+                placeholder={L("Поиск модели или провайдера...", "Search model or provider...")}
                 className="w-52 rounded-xl bg-[#0b0c12] border border-white/[0.08] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
               />
             </div>
@@ -1775,12 +1823,15 @@ export function GatewayView({
         {loading && realModels.length === 0 ? (
           <BootSplash
             variant="compact"
-            title="Каталог моделей"
-            subtitle="Загрузка доступных моделей..."
+            title={L("Каталог моделей", "Model catalog")}
+            subtitle={L("Загрузка доступных моделей...", "Loading available models...")}
           />
         ) : realModels.length === 0 ? (
           <div className="py-8 text-center text-xs text-zinc-500">
-            Список пуст — подключите хотя бы один аккаунт во вкладке «Аккаунты».
+            {L(
+              "Список пуст — подключите хотя бы один аккаунт во вкладке «Аккаунты».",
+              "No models yet — connect at least one account in the Accounts tab."
+            )}
           </div>
         ) : (
           <div className="overflow-auto max-h-[420px] pr-1">
@@ -1808,7 +1859,7 @@ export function GatewayView({
                       onClick={() => toggleCatalogSort("providers")}
                       className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                     >
-                      Провайдеры
+                      {L("Провайдеры", "Providers")}
                       {catalogSort === "providers" &&
                         (catalogSortDir === "asc" ? (
                           <ArrowUp className="w-3 h-3" />
@@ -1823,7 +1874,7 @@ export function GatewayView({
                       onClick={() => toggleCatalogSort("accounts")}
                       className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                     >
-                      Аккаунтов
+                      {L("Аккаунтов", "Accounts")}
                       {catalogSort === "accounts" &&
                         (catalogSortDir === "asc" ? (
                           <ArrowUp className="w-3 h-3" />
@@ -1838,7 +1889,7 @@ export function GatewayView({
                       onClick={() => toggleCatalogSort("quota")}
                       className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                     >
-                      Квота
+                      {L("Квота", "Quota")}
                       {catalogSort === "quota" &&
                         (catalogSortDir === "asc" ? (
                           <ArrowUp className="w-3 h-3" />

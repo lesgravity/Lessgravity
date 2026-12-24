@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Keyboard, Search, X } from "lucide-react"
+import { useI18n } from "../i18n"
 
 export interface CommandPaletteItem {
   id: string
@@ -21,6 +22,7 @@ export function CommandPalette({
   items: CommandPaletteItem[]
   onClose: () => void
 }) {
+  const { L } = useI18n()
   const [query, setQuery] = useState("")
   const [activeIdx, setActiveIdx] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -97,7 +99,7 @@ export function CommandPalette({
                 executeItem(filtered[safeIdx])
               }
             }}
-            placeholder="Поиск команд, разделов и действий..."
+            placeholder={L("Поиск команд, разделов и действий...", "Search commands, sections, and actions...")}
             className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
           <kbd className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.1] text-[10px] font-mono text-zinc-400">
@@ -107,7 +109,9 @@ export function CommandPalette({
 
         <div className="max-h-[65dvh] sm:max-h-[55vh] overflow-y-auto p-2 space-y-2">
           {filtered.length === 0 ? (
-            <div className="py-8 text-center text-xs text-zinc-500">Команды не найдены</div>
+            <div className="py-8 text-center text-xs text-zinc-500">
+              {L("Команды не найдены", "No commands found")}
+            </div>
           ) : (
             grouped.map((g) => (
               <div key={g.group} className="space-y-0.5">
@@ -155,6 +159,7 @@ export function CommandPalette({
 }
 
 export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { L } = useI18n()
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
@@ -170,26 +175,26 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
   const mod = isMac ? "⌘" : "Ctrl+"
 
   const shortcuts: Array<[string, string]> = [
-    [`${mod}K`, "Командная палитра"],
-    [`${mod}N`, "Новая сессия агента"],
-    [`${mod}B`, "Скрыть / показать панель сессий"],
-    [`${mod}\\`, "Скрыть / показать песочницу"],
-    [`${mod}1 – ${mod}7`, "Переключение вкладок"],
-    [`${mod}/`, "Эта справка по клавишам"],
-    ["Enter", "Отправить сообщение"],
-    ["Shift + Enter", "Перенос строки"],
-    ["↑ / ↓", "История промптов в пустом поле"],
-    ["Esc", "Остановить генерацию / закрыть окно"],
+    [`${mod}K`, L("Командная палитра", "Command palette")],
+    [`${mod}N`, L("Новая сессия агента", "New agent session")],
+    [`${mod}B`, L("Скрыть / показать панель сессий", "Toggle sessions sidebar")],
+    [`${mod}\\`, L("Скрыть / показать песочницу", "Toggle sandbox inspector")],
+    [`${mod}1 – ${mod}7`, L("Переключение вкладок", "Switch tabs")],
+    [`${mod}/`, L("Эта справка по клавишам", "Show this shortcuts guide")],
+    ["Enter", L("Отправить сообщение", "Send message")],
+    ["Shift + Enter", L("Перенос строки", "New line")],
+    ["↑ / ↓", L("История промптов в пустом поле", "Prompt history in empty input")],
+    ["Esc", L("Остановить генерацию / закрыть окно", "Stop generation / close dialog")],
   ]
 
   const slashCmds: Array<[string, string]> = [
-    ["/new", "Создать новую сессию"],
-    ["/clear", "Новая сессия в текущем проекте"],
-    ["/model", "Открыть выбор модели"],
-    ["/compact", "Сжать контекст диалога"],
-    ["/settings", "Настройки текущей сессии"],
-    ["/export", "Экспортировать чат в Markdown (.md)"],
-    ["/stop", "Остановить выполнение агента"],
+    ["/new", L("Создать новую сессию", "Create a new session")],
+    ["/clear", L("Новая сессия в текущем проекте", "New session in current project")],
+    ["/model", L("Открыть выбор модели", "Open model selector")],
+    ["/compact", L("Сжать контекст диалога", "Compact conversation context")],
+    ["/settings", L("Настройки текущей сессии", "Current session settings")],
+    ["/export", L("Экспортировать чат в Markdown (.md)", "Export chat to Markdown (.md)")],
+    ["/stop", L("Остановить выполнение агента", "Stop agent run")],
   ]
 
   return (
@@ -204,7 +209,9 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
         <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <Keyboard className="w-4 h-4 text-violet-400" />
-            <h2 className="text-sm font-semibold text-white">Горячие клавиши и команды чата</h2>
+            <h2 className="text-sm font-semibold text-white">
+              {L("Горячие клавиши и команды чата", "Keyboard Shortcuts & Chat Commands")}
+            </h2>
           </div>
           <button type="button" onClick={onClose} className="text-zinc-400 hover:text-white cursor-pointer">
             <X className="w-4 h-4" />
@@ -214,7 +221,7 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
         <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6 text-xs">
           <div className="space-y-2">
             <div className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500">
-              Горячие клавиши
+              {L("Горячие клавиши", "Keyboard Shortcuts")}
             </div>
             <div className="space-y-1.5">
               {shortcuts.map(([key, desc]) => (
@@ -233,7 +240,7 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
 
           <div className="space-y-2">
             <div className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500">
-              Slash-команды в чате
+              {L("Slash-команды в чате", "Chat Slash Commands")}
             </div>
             <div className="space-y-1.5">
               {slashCmds.map(([cmd, desc]) => (

@@ -37,6 +37,7 @@ import {
   X,
 } from "lucide-react"
 import type { EngineApiClient } from "../api"
+import { getLocale, useI18n } from "../i18n"
 import { toast } from "../toast"
 import type {
   ExternalHarnessId,
@@ -202,7 +203,7 @@ function formatShortDate(iso?: string): string {
   if (!iso) return ""
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return ""
-  return new Date(ts).toLocaleDateString("ru-RU")
+  return new Date(ts).toLocaleDateString(getLocale())
 }
 
 function extractVanillaPluginTags(p: InstalledPlugin): string[] {
@@ -229,6 +230,7 @@ export function PluginsView({
   onOpenPluginSettings,
   onOpenAgentSettings,
 }: PluginsViewProps) {
+  const { L, locale } = useI18n()
   const [allowUserServerPlugins, setAllowUserServerPlugins] = useState(false)
   const [allowUserHarnesses, setAllowUserHarnesses] = useState(false)
   const isElectron = Boolean(window.lessgravityDesktop)
@@ -327,7 +329,7 @@ export function PluginsView({
         return next
       })
     } catch (err) {
-      if (!silent) toast.error(err, "Не удалось загрузить плагины и харнессы")
+      if (!silent) toast.error(err, L("Не удалось загрузить плагины и харнессы", "Failed to load plugins and harnesses"))
     } finally {
       if (!silent) setLoading(false)
     }
@@ -409,7 +411,9 @@ export function PluginsView({
   async function handleCheckAllUpdates() {
     setCheckingUpdates(true)
     const tid = toast.loading(
-      isAdmin ? "Проверка обновлений плагинов и харнессов..." : "Проверка обновлений плагинов..."
+      isAdmin
+        ? L("Проверка обновлений плагинов и харнессов...", "Checking plugin and harness updates...")
+        : L("Проверка обновлений плагинов...", "Checking plugin updates...")
     )
     try {
       const [plgRes, harRes] = await Promise.all([
@@ -429,11 +433,14 @@ export function PluginsView({
       toast.success(
         total > 0
           ? isAdmin
-            ? `Найдено обновлений: ${total} (плагины: ${plgRes.updatesAvailable || 0}, харнессы: ${harUpdates})`
-            : `Найдено обновлений плагинов: ${total}`
+            ? L(
+                `Найдено обновлений: ${total} (плагины: ${plgRes.updatesAvailable || 0}, харнессы: ${harUpdates})`,
+                `Updates found: ${total} (plugins: ${plgRes.updatesAvailable || 0}, harnesses: ${harUpdates})`
+              )
+            : L(`Найдено обновлений плагинов: ${total}`, `Plugin updates found: ${total}`)
           : isAdmin
-            ? "Все плагины и харнессы актуальны"
-            : "Все плагины актуальны",
+            ? L("Все плагины и харнессы актуальны", "All plugins and harnesses are up to date")
+            : L("Все плагины актуальны", "All plugins are up to date"),
         { id: tid }
       )
     } catch (err) {
@@ -445,7 +452,11 @@ export function PluginsView({
 
   async function handleUpdateAll() {
     setUpdatingAll(true)
-    const tid = toast.loading(isAdmin ? "Обновление плагинов и харнессов..." : "Обновление плагинов...")
+    const tid = toast.loading(
+      isAdmin
+        ? L("Обновление плагинов и харнессов...", "Updating plugins and harnesses...")
+        : L("Обновление плагинов...", "Updating plugins...")
+    )
     try {
       let updatedCount = 0
       if (pluginUpdatesCount > 0) {
@@ -459,7 +470,7 @@ export function PluginsView({
         }
       }
       await refreshAll(true)
-      toast.success(`Обновлено компонентов: ${updatedCount}`, { id: tid })
+      toast.success(L(`Обновлено компонентов: ${updatedCount}`, `Components updated: ${updatedCount}`), { id: tid })
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
@@ -486,7 +497,7 @@ export function PluginsView({
       }
       await refreshAll(true)
     } catch (err) {
-      toast.error(err, "Не удалось переключить плагин")
+      toast.error(err, L("Не удалось переключить плагин", "Failed to toggle plugin"))
     } finally {
       setBusyPluginId(null)
     }
@@ -499,9 +510,13 @@ export function PluginsView({
     try {
       await client.patch(`/api/plugins/${plugin.id}`, { autoUpdate: next })
       setPlugins((prev) => prev.map((x) => (x.id === plugin.id ? { ...x, autoUpdate: next } : x)))
-      toast.success(next ? `Автообновление «${plugin.name}» включено` : `Автообновление «${plugin.name}» выключено`)
+      toast.success(
+        next
+          ? L(`Автообновление «${plugin.name}» включено`, `Auto-update for "${plugin.name}" enabled`)
+          : L(`Автообновление «${plugin.name}» выключено`, `Auto-update for "${plugin.name}" disabled`)
+      )
     } catch (err) {
-      toast.error(err, "Не удалось изменить автообновление")
+      toast.error(err, L("Не удалось изменить автообновление", "Failed to update auto-update setting"))
     } finally {
       setBusyPluginId(null)
     }
@@ -509,13 +524,19 @@ export function PluginsView({
 
   async function handleUpdateVanillaPlugin(plugin: InstalledPlugin) {
     setBusyPluginId(plugin.id)
-    const tid = toast.loading(`Обновление «${plugin.name}»...`)
+    const tid = toast.loading(L(`Обновление «${plugin.name}»...`, `Updating "${plugin.name}"...`))
     try {
       const res = await client.post<{ previousVersion: string; newVersion: string }>(
         `/api/plugins/${plugin.id}/update`
       )
       await refreshAll(true)
-      toast.success(`«${plugin.name}» обновлён: v${res.previousVersion} → v${res.newVersion}`, { id: tid })
+      toast.success(
+        L(
+          `«${plugin.name}» обновлён: v${res.previousVersion} → v${res.newVersion}`,
+          `"${plugin.name}" updated: v${res.previousVersion} → v${res.newVersion}`
+        ),
+        { id: tid }
+      )
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
@@ -526,7 +547,9 @@ export function PluginsView({
   async function handleDeleteVanillaPlugin(plugin: InstalledPlugin) {
     if (isRequiredPlugin(plugin)) {
       if (!confirmRequiredPluginRisk(plugin, "delete")) return
-    } else if (!window.confirm(`Удалить плагин Lessgravity «${plugin.name}»?`)) {
+    } else if (
+      !window.confirm(L(`Удалить плагин Lessgravity «${plugin.name}»?`, `Delete Lessgravity plugin "${plugin.name}"?`))
+    ) {
       return
     }
     setBusyPluginId(plugin.id)
@@ -534,9 +557,9 @@ export function PluginsView({
       await client.del(`/api/plugins/${plugin.id}${isRequiredPlugin(plugin) ? "?confirmRisk=1" : ""}`)
       await window.lessgravityDesktop?.pluginsDesktopRemoveAssets?.(plugin.id).catch(() => {})
       await refreshAll(true)
-      toast.success(`Плагин «${plugin.name}» удалён`)
+      toast.success(L(`Плагин «${plugin.name}» удалён`, `Plugin "${plugin.name}" deleted`))
     } catch (err) {
-      toast.error(err, "Не удалось удалить плагин")
+      toast.error(err, L("Не удалось удалить плагин", "Failed to delete plugin"))
     } finally {
       setBusyPluginId(null)
     }
@@ -547,7 +570,9 @@ export function PluginsView({
     if (!target) return
     setInstallingVanilla(true)
     if (repoSpec) setInstallingVanillaRepo(repoSpec)
-    const tid = toast.loading(`Установка плагина Lessgravity из ${target}...`)
+    const tid = toast.loading(
+      L(`Установка плагина Lessgravity из ${target}...`, `Installing Lessgravity plugin from ${target}...`)
+    )
     try {
       const res = await client.post<{ plugin: InstalledPlugin }>("/api/plugins/import-github", {
         repoUrl: target,
@@ -556,7 +581,13 @@ export function PluginsView({
       })
       if (!repoSpec) setVanillaRepoUrl("")
       await refreshAll(true)
-      toast.success(`Установлен плагин «${res.plugin.name}» (v${res.plugin.version})`, { id: tid })
+      toast.success(
+        L(
+          `Установлен плагин «${res.plugin.name}» (v${res.plugin.version})`,
+          `Installed plugin "${res.plugin.name}" (v${res.plugin.version})`
+        ),
+        { id: tid }
+      )
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
@@ -567,10 +598,15 @@ export function PluginsView({
 
   async function handlePickVanillaFolder() {
     if (!window.lessgravityDesktop?.pickFolder || !window.lessgravityDesktop?.pluginsReadFolder) return
-    const folder = await window.lessgravityDesktop.pickFolder(undefined, "Выберите папку нативного плагина Lessgravity")
+    const folder = await window.lessgravityDesktop.pickFolder(
+      undefined,
+      L("Выберите папку нативного плагина Lessgravity", "Select native Lessgravity plugin folder")
+    )
     if (!folder) return
     setInstallingVanilla(true)
-    const tid = toast.loading("Чтение и установка локального плагина Lessgravity...")
+    const tid = toast.loading(
+      L("Чтение и установка локального плагина Lessgravity...", "Reading and installing local Lessgravity plugin...")
+    )
     try {
       const files = await window.lessgravityDesktop.pluginsReadFolder(folder)
       const folderName = folder.split(/[\\/]/).filter(Boolean).pop() || "plugin"
@@ -582,7 +618,7 @@ export function PluginsView({
         files,
       })
       await refreshAll(true)
-      toast.success(`Установлен плагин «${res.plugin.name}»`, { id: tid })
+      toast.success(L(`Установлен плагин «${res.plugin.name}»`, `Installed plugin "${res.plugin.name}"`), { id: tid })
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
@@ -619,7 +655,7 @@ export function PluginsView({
         return [...prev, ...incoming.filter((x) => !seen.has(x.fullName.toLowerCase()))]
       })
     } catch (err) {
-      toast.error(err, "Ошибка поиска плагинов Lessgravity на GitHub")
+      toast.error(err, L("Ошибка поиска плагинов Lessgravity на GitHub", "Failed to search Lessgravity plugins on GitHub"))
     } finally {
       setVanillaGhLoading(false)
       setVanillaGhLoadingMore(false)
@@ -629,13 +665,16 @@ export function PluginsView({
   // --- Harness Install / Update / Uninstall Actions ---
   async function handleInstallHarness(h: HarnessRecord) {
     setBusyHarnessId(h.id)
-    const tid = toast.loading(`Установка «${h.name}» (${h.npmPackage})...`)
+    const tid = toast.loading(L(`Установка «${h.name}» (${h.npmPackage})...`, `Installing "${h.name}" (${h.npmPackage})...`))
     try {
       const res = await client.post<{ harness: HarnessRecord }>(`/api/harnesses/${h.id}/install`)
       await refreshAll(true)
       setExpandedHarnesses((prev) => ({ ...prev, [h.id]: true }))
       toast.success(
-        `«${h.name}» установлен${res.harness?.installedVersion ? ` (v${res.harness.installedVersion})` : ""}`,
+        L(
+          `«${h.name}» установлен${res.harness?.installedVersion ? ` (v${res.harness.installedVersion})` : ""}`,
+          `"${h.name}" installed${res.harness?.installedVersion ? ` (v${res.harness.installedVersion})` : ""}`
+        ),
         { id: tid }
       )
     } catch (err) {
@@ -648,11 +687,17 @@ export function PluginsView({
 
   async function handleUpdateHarness(h: HarnessRecord) {
     setBusyHarnessId(h.id)
-    const tid = toast.loading(`Обновление «${h.name}»...`)
+    const tid = toast.loading(L(`Обновление «${h.name}»...`, `Updating "${h.name}"...`))
     try {
       const res = await client.post<{ harness: HarnessRecord }>(`/api/harnesses/${h.id}/update`)
       await refreshAll(true)
-      toast.success(`«${h.name}» обновлён до v${res.harness?.installedVersion || "latest"}`, { id: tid })
+      toast.success(
+        L(
+          `«${h.name}» обновлён до v${res.harness?.installedVersion || "latest"}`,
+          `"${h.name}" updated to v${res.harness?.installedVersion || "latest"}`
+        ),
+        { id: tid }
+      )
     } catch (err) {
       toast.error(err, { id: tid })
       await refreshAll(true)
@@ -668,10 +713,10 @@ export function PluginsView({
     setUninstallingScope(scope)
     setBusyHarnessId(h.id)
     const labelMap: Record<typeof scope, string> = {
-      engine: `Удаление «${h.name}» с Engine...`,
-      pc: `Удаление «${h.name}» с ПК (npm uninstall -g)...`,
-      hide_pc: `Скрытие «${h.name}» (ПК) в Lessgravity...`,
-      all: `Удаление «${h.name}» с Engine и ПК...`,
+      engine: L(`Удаление «${h.name}» с Engine...`, `Removing "${h.name}" from Engine...`),
+      pc: L(`Удаление «${h.name}» с ПК (npm uninstall -g)...`, `Uninstalling "${h.name}" from PC (npm uninstall -g)...`),
+      hide_pc: L(`Скрытие «${h.name}» (ПК) в Lessgravity...`, `Hiding "${h.name}" (PC) in Lessgravity...`),
+      all: L(`Удаление «${h.name}» с Engine и ПК...`, `Removing "${h.name}" from Engine and PC...`),
     }
     const tid = toast.loading(labelMap[scope])
     try {
@@ -680,10 +725,10 @@ export function PluginsView({
       setUninstallModalHarness(null)
       await refreshAll(true)
       const doneMap: Record<typeof scope, string> = {
-        engine: `Харнесс «${h.name}» удалён с Engine`,
-        pc: `Харнесс «${h.name}» удалён с ПК`,
-        hide_pc: `Харнесс «${h.name}» скрыт с ПК в Lessgravity`,
-        all: `Харнесс «${h.name}» удалён с Engine и ПК`,
+        engine: L(`Харнесс «${h.name}» удалён с Engine`, `Harness "${h.name}" removed from Engine`),
+        pc: L(`Харнесс «${h.name}» удалён с ПК`, `Harness "${h.name}" uninstalled from PC`),
+        hide_pc: L(`Харнесс «${h.name}» скрыт с ПК в Lessgravity`, `Harness "${h.name}" hidden from PC in Lessgravity`),
+        all: L(`Харнесс «${h.name}» удалён с Engine и ПК`, `Harness "${h.name}" removed from Engine and PC`),
       }
       toast.success(doneMap[scope], { id: tid })
     } catch (err) {
@@ -728,7 +773,7 @@ export function PluginsView({
           : prev
       )
     } catch (err) {
-      toast.error(err, "Не удалось загрузить настройки харнесса")
+      toast.error(err, L("Не удалось загрузить настройки харнесса", "Failed to load harness settings"))
       setHarnessSettingsModal((prev) => (prev && prev.harness.id === h.id ? { ...prev, loading: false } : prev))
     }
   }
@@ -746,21 +791,34 @@ export function PluginsView({
         customBinaryPath: harnessSettingsModal.customBinaryPath.trim(),
       })
       await refreshAll(true)
-      toast.success(`Настройки «${harnessSettingsModal.harness.name}» сохранены`)
+      toast.success(
+        L(`Настройки «${harnessSettingsModal.harness.name}» сохранены`, `Settings for "${harnessSettingsModal.harness.name}" saved`)
+      )
       setHarnessSettingsModal(null)
     } catch (err) {
-      toast.error(err, "Не удалось сохранить настройки харнесса")
+      toast.error(err, L("Не удалось сохранить настройки харнесса", "Failed to save harness settings"))
       setHarnessSettingsModal((prev) => (prev ? { ...prev, saving: false } : null))
     }
   }
 
   async function handleInstallDefaultHarnessPlugin(harnessId: ExternalHarnessId, harnessName: string) {
     setRestoringDefaultHarnessId(harnessId)
-    const tid = toast.loading(`Установка встроенного плагина Lessgravity для ${harnessName}...`)
+    const tid = toast.loading(
+      L(
+        `Установка встроенного плагина Lessgravity для ${harnessName}...`,
+        `Installing built-in Lessgravity plugin for ${harnessName}...`
+      )
+    )
     try {
       await client.post(`/api/harnesses/${harnessId}/plugins/install-default`)
       await refreshAll(true)
-      toast.success(`Встроенный плагин Lessgravity установлен для ${harnessName}`, { id: tid })
+      toast.success(
+        L(
+          `Встроенный плагин Lessgravity установлен для ${harnessName}`,
+          `Built-in Lessgravity plugin installed for ${harnessName}`
+        ),
+        { id: tid }
+      )
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
@@ -815,7 +873,7 @@ export function PluginsView({
         return [...prev, ...incoming.filter((x) => !seen.has(x.fullName.toLowerCase()))]
       })
     } catch (err) {
-      toast.error(err, "Ошибка поиска плагинов на GitHub")
+      toast.error(err, L("Ошибка поиска плагинов на GitHub", "Failed to search plugins on GitHub"))
     } finally {
       setHarnessGhLoading(false)
       setHarnessGhLoadingMore(false)
@@ -826,7 +884,7 @@ export function PluginsView({
     const target = (repoSpec ?? harnessRepoUrl).trim()
     if (!target) return
     setInstallingHarnessPluginUrl(target)
-    const tid = toast.loading(`Установка плагина в ${harnessId}...`)
+    const tid = toast.loading(L(`Установка плагина в ${harnessId}...`, `Installing plugin into ${harnessId}...`))
     try {
       const res = await client.post<{ plugin: HarnessNativePlugin }>(
         `/api/harnesses/${harnessId}/plugins/import-github`,
@@ -834,7 +892,7 @@ export function PluginsView({
       )
       if (!repoSpec) setHarnessRepoUrl("")
       await refreshAll(true)
-      toast.success(`Плагин «${res.plugin.name}» установлен`, { id: tid })
+      toast.success(L(`Плагин «${res.plugin.name}» установлен`, `Plugin "${res.plugin.name}" installed`), { id: tid })
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
@@ -854,7 +912,7 @@ export function PluginsView({
         setInspectModal((prev) => (prev ? { ...prev, plugin: res.plugin } : null))
       }
     } catch (err) {
-      toast.error(err, "Не удалось переключить плагин")
+      toast.error(err, L("Не удалось переключить плагин", "Failed to toggle plugin"))
     } finally {
       setBusyHarnessPluginId(null)
     }
@@ -862,14 +920,14 @@ export function PluginsView({
 
   async function handleUpdateHarnessPlugin(harnessId: ExternalHarnessId, plugin: HarnessNativePlugin) {
     setBusyHarnessPluginId(plugin.id)
-    const tid = toast.loading(`Обновление «${plugin.name}»...`)
+    const tid = toast.loading(L(`Обновление «${plugin.name}»...`, `Updating "${plugin.name}"...`))
     try {
       await client.post(`/api/harnesses/${harnessId}/plugins/${plugin.id}/update`)
       await refreshAll(true)
       if (inspectModal && inspectModal.plugin.id === plugin.id) {
         await handleOpenHarnessPluginSettings(harnessId, inspectModal.harnessName, plugin)
       }
-      toast.success(`Плагин «${plugin.name}» обновлён`, { id: tid })
+      toast.success(L(`Плагин «${plugin.name}» обновлён`, `Plugin "${plugin.name}" updated`), { id: tid })
     } catch (err) {
       toast.error(err, { id: tid })
     } finally {
@@ -878,15 +936,15 @@ export function PluginsView({
   }
 
   async function handleDeleteHarnessPlugin(harnessId: ExternalHarnessId, plugin: HarnessNativePlugin) {
-    if (!window.confirm(`Удалить плагин «${plugin.name}»?`)) return
+    if (!window.confirm(L(`Удалить плагин «${plugin.name}»?`, `Delete plugin "${plugin.name}"?`))) return
     setBusyHarnessPluginId(plugin.id)
     try {
       await client.del(`/api/harnesses/${harnessId}/plugins/${plugin.id}`)
       if (inspectModal?.plugin.id === plugin.id) setInspectModal(null)
       await refreshAll(true)
-      toast.success(`Плагин «${plugin.name}» удалён`)
+      toast.success(L(`Плагин «${plugin.name}» удалён`, `Plugin "${plugin.name}" deleted`))
     } catch (err) {
-      toast.error(err, "Не удалось удалить плагин")
+      toast.error(err, L("Не удалось удалить плагин", "Failed to delete plugin"))
     } finally {
       setBusyHarnessPluginId(null)
     }
@@ -923,7 +981,7 @@ export function PluginsView({
           : prev
       )
     } catch (err) {
-      toast.error(err, "Не удалось загрузить детали плагина")
+      toast.error(err, L("Не удалось загрузить детали плагина", "Failed to load plugin details"))
       setInspectModal((prev) => (prev ? { ...prev, loading: false } : null))
     }
   }
@@ -933,7 +991,8 @@ export function PluginsView({
     try {
       JSON.parse(inspectModal.configDraft)
     } catch (err) {
-      toast.error(`Ошибка синтаксиса JSON: ${err instanceof Error ? err.message : String(err)}`)
+      const detail = err instanceof Error ? err.message : String(err)
+      toast.error(L(`Ошибка синтаксиса JSON: ${detail}`, `JSON syntax error: ${detail}`))
       return
     }
     setInspectModal((prev) => (prev ? { ...prev, saving: true } : null))
@@ -957,9 +1016,9 @@ export function PluginsView({
           : null
       )
       await refreshAll(true)
-      toast.success("Конфигурация плагина сохранена")
+      toast.success(L("Конфигурация плагина сохранена", "Plugin configuration saved"))
     } catch (err) {
-      toast.error(err, "Не удалось сохранить конфигурацию")
+      toast.error(err, L("Не удалось сохранить конфигурацию", "Failed to save configuration"))
       setInspectModal((prev) => (prev ? { ...prev, saving: false } : null))
     }
   }
@@ -996,18 +1055,27 @@ export function PluginsView({
               >
                 {repo.name}
               </button>
-              <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-300/90 shrink-0" title="Звёзды">
+              <span
+                className="inline-flex items-center gap-0.5 text-[10px] text-amber-300/90 shrink-0"
+                title={L("Звёзды", "Stars")}
+              >
                 <Star className="w-2.5 h-2.5" />
-                {repo.stars.toLocaleString("ru-RU")}
+                {repo.stars.toLocaleString(locale)}
               </span>
               {(repo.forks || 0) > 0 && (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-zinc-400 shrink-0" title="Форки">
+                <span
+                  className="inline-flex items-center gap-0.5 text-[10px] text-zinc-400 shrink-0"
+                  title={L("Форки", "Forks")}
+                >
                   <GitFork className="w-2.5 h-2.5" />
-                  {(repo.forks || 0).toLocaleString("ru-RU")}
+                  {(repo.forks || 0).toLocaleString(locale)}
                 </span>
               )}
               {updatedLabel && (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-zinc-500 shrink-0" title="Обновлён">
+                <span
+                  className="inline-flex items-center gap-0.5 text-[10px] text-zinc-500 shrink-0"
+                  title={L("Обновлён", "Updated")}
+                >
                   <Clock className="w-2.5 h-2.5" />
                   {updatedLabel}
                 </span>
@@ -1043,12 +1111,12 @@ export function PluginsView({
         >
           {opts.already ? (
             <span className="inline-flex items-center gap-1">
-              <Check className="w-3 h-3" /> Установлен
+              <Check className="w-3 h-3" /> {L("Установлен", "Installed")}
             </span>
           ) : opts.installing ? (
             <Loader2 className="w-3 h-3 animate-spin" />
           ) : (
-            "Установить"
+            L("Установить", "Install")
           )}
         </button>
       </div>
@@ -1059,8 +1127,8 @@ export function PluginsView({
     return (
       <BootSplash
         variant="panel"
-        title="Плагины и харнессы"
-        subtitle="Загрузка плагинов и оболочек..."
+        title={L("Плагины и харнессы", "Plugins & Harnesses")}
+        subtitle={L("Загрузка плагинов и оболочек...", "Loading plugins and harnesses...")}
         className="h-full"
       />
     )
@@ -1074,9 +1142,14 @@ export function PluginsView({
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500/25 via-violet-500/20 to-cyan-500/25 border border-indigo-400/30 flex items-center justify-center">
             <Puzzle className="w-4 h-4 text-indigo-200" />
           </div>
-          <h1 className="text-base font-bold text-white tracking-tight">Плагины и Харнессы</h1>
+          <h1 className="text-base font-bold text-white tracking-tight">
+            {L("Плагины и Харнессы", "Plugins & Harnesses")}
+          </h1>
           <span className="px-2 py-0.5 rounded-md bg-white/[0.05] text-[10.5px] font-mono text-zinc-400">
-            {plugins.length + installedHarnesses.reduce((acc, h) => acc + h.plugins.length, 0)} плаг.
+            {L(
+              `${plugins.length + installedHarnesses.reduce((acc, h) => acc + h.plugins.length, 0)} плаг.`,
+              `${plugins.length + installedHarnesses.reduce((acc, h) => acc + h.plugins.length, 0)} plugins`
+            )}
           </span>
         </div>
 
@@ -1086,7 +1159,7 @@ export function PluginsView({
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск по названию или тегам..."
+              placeholder={L("Поиск по названию или тегам...", "Search by name or tags...")}
               className="pl-8 pr-3 py-1.5 w-full sm:w-56 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/50"
             />
           </div>
@@ -1098,7 +1171,7 @@ export function PluginsView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-medium text-zinc-200 transition cursor-pointer disabled:opacity-50"
           >
             {checkingUpdates ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            <span>Проверить обновления</span>
+            <span>{L("Проверить обновления", "Check Updates")}</span>
           </button>
 
           {totalUpdatesCount > 0 && (
@@ -1109,7 +1182,7 @@ export function PluginsView({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-xs font-semibold text-sky-200 transition cursor-pointer disabled:opacity-50"
             >
               {updatingAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpCircle className="w-3.5 h-3.5" />}
-              <span>Обновить все ({totalUpdatesCount})</span>
+              <span>{L(`Обновить все (${totalUpdatesCount})`, `Update All (${totalUpdatesCount})`)}</span>
             </button>
           )}
         </div>
@@ -1118,8 +1191,8 @@ export function PluginsView({
       {loading ? (
         <BootSplash
           variant="panel"
-          title="Плагины и харнессы"
-          subtitle="Загрузка плагинов и оболочек..."
+          title={L("Плагины и харнессы", "Plugins & Harnesses")}
+          subtitle={L("Загрузка плагинов и оболочек...", "Loading plugins and harnesses...")}
         />
       ) : (
         <div className="space-y-5">
@@ -1134,7 +1207,7 @@ export function PluginsView({
                   type="button"
                   onClick={() => setVanillaExpanded((v) => !v)}
                   className="p-1 rounded-lg hover:bg-white/[0.07] text-zinc-400 cursor-pointer"
-                  title={vanillaExpanded ? "Свернуть" : "Развернуть"}
+                  title={vanillaExpanded ? L("Свернуть", "Collapse") : L("Развернуть", "Expand")}
                 >
                   {vanillaExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                 </button>
@@ -1142,10 +1215,10 @@ export function PluginsView({
                 <div className="flex items-center gap-2 flex-wrap min-w-0">
                   <h2 className="text-sm font-bold text-white">Lessgravity · Vanilla</h2>
                   <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-[10px] font-semibold text-indigo-200">
-                    Базовый
+                    {L("Базовый", "Built-in")}
                   </span>
                   <span className="px-2 py-0.5 rounded-md bg-white/[0.06] text-[10px] font-mono text-zinc-300">
-                    {plugins.length} плаг.
+                    {L(`${plugins.length} плаг.`, `${plugins.length} plugins`)}
                   </span>
                 </div>
               </div>
@@ -1156,10 +1229,10 @@ export function PluginsView({
                     type="button"
                     onClick={() => onOpenAgentSettings()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-xs font-medium text-zinc-200 transition cursor-pointer"
-                    title="Настройки встроенного агента Vanilla"
+                    title={L("Настройки встроенного агента Vanilla", "Built-in Vanilla agent settings")}
                   >
                     <Settings2 className="w-3.5 h-3.5 text-violet-300" />
-                    <span>Настройки</span>
+                    <span>{L("Настройки", "Settings")}</span>
                   </button>
                 )}
                 <button
@@ -1179,7 +1252,7 @@ export function PluginsView({
                   }`}
                 >
                   {showVanillaInstall ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                  <span>Установить плагин</span>
+                  <span>{L("Установить плагин", "Install Plugin")}</span>
                 </button>
               </div>
             </div>
@@ -1192,14 +1265,17 @@ export function PluginsView({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-xs font-semibold text-indigo-200 flex items-center gap-1.5">
                         <Github className="w-3.5 h-3.5" />
-                        <span>GitHub или локальная папка</span>
+                        <span>{L("GitHub или локальная папка", "GitHub or Local Folder")}</span>
                       </div>
                       {!isAdmin && !allowUserServerPlugins && (
                         <span
                           className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[10.5px] text-zinc-400"
-                          title="Администратор ограничил серверные и кроссплатформенные плагины для обычных пользователей"
+                          title={L(
+                            "Администратор ограничил серверные и кроссплатформенные плагины для обычных пользователей",
+                            "The administrator restricted server and cross-platform plugins for regular users"
+                          )}
                         >
-                          Только sandbox-плагины
+                          {L("Только sandbox-плагины", "Sandbox plugins only")}
                         </span>
                       )}
                       {isAdmin && (
@@ -1211,7 +1287,7 @@ export function PluginsView({
                               vanillaScope === "global" ? "bg-emerald-500/20 text-emerald-200" : "text-zinc-400"
                             }`}
                           >
-                            Для всех
+                            {L("Для всех", "Global")}
                           </button>
                           <button
                             type="button"
@@ -1220,7 +1296,7 @@ export function PluginsView({
                               vanillaScope === "user" ? "bg-violet-500/20 text-violet-200" : "text-zinc-400"
                             }`}
                           >
-                            Для себя
+                            {L("Для себя", "Personal")}
                           </button>
                         </div>
                       )}
@@ -1233,7 +1309,7 @@ export function PluginsView({
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && vanillaRepoUrl.trim()) handleInstallVanillaFromGitHub()
                         }}
-                        placeholder="https://github.com/owner/repo или owner/repo"
+                        placeholder={L("https://github.com/owner/repo или owner/repo", "https://github.com/owner/repo or owner/repo")}
                         className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[240px] px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.09] text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/50"
                       />
                       <button
@@ -1247,7 +1323,7 @@ export function PluginsView({
                         ) : (
                           <Download className="w-3.5 h-3.5" />
                         )}
-                        <span>Установить</span>
+                        <span>{L("Установить", "Install")}</span>
                       </button>
                       {isElectron && (
                         <button
@@ -1257,7 +1333,7 @@ export function PluginsView({
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-zinc-200 cursor-pointer disabled:opacity-50"
                         >
                           <FolderOpen className="w-3.5 h-3.5 text-cyan-300" />
-                          <span>Из папки</span>
+                          <span>{L("Из папки", "From Folder")}</span>
                         </button>
                       )}
                     </div>
@@ -1273,12 +1349,12 @@ export function PluginsView({
                               handleSearchVanillaGitHub(vanillaGhQuery, vanillaGhSort, 1, false)
                             }
                           }}
-                          placeholder="Поиск плагинов Lessgravity на GitHub..."
+                          placeholder={L("Поиск плагинов Lessgravity на GitHub...", "Search Lessgravity plugins on GitHub...")}
                           className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px] px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/40"
                         />
                         <div
                           className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-200"
-                          title="Сортировка результатов"
+                          title={L("Сортировка результатов", "Sort results")}
                         >
                           <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                           <select
@@ -1290,10 +1366,10 @@ export function PluginsView({
                             }}
                             className="bg-transparent text-xs text-zinc-100 focus:outline-none cursor-pointer"
                           >
-                            <option value="stars" className="bg-[#0e101a]">По звёздам</option>
-                            <option value="updated" className="bg-[#0e101a]">По обновлению</option>
-                            <option value="relevance" className="bg-[#0e101a]">По релевантности</option>
-                            <option value="forks" className="bg-[#0e101a]">По форкам</option>
+                            <option value="stars" className="bg-[#0e101a]">{L("По звёздам", "Most stars")}</option>
+                            <option value="updated" className="bg-[#0e101a]">{L("По обновлению", "Recently updated")}</option>
+                            <option value="relevance" className="bg-[#0e101a]">{L("По релевантности", "Most relevant")}</option>
+                            <option value="forks" className="bg-[#0e101a]">{L("По форкам", "Most forks")}</option>
                           </select>
                         </div>
                         <button
@@ -1307,7 +1383,7 @@ export function PluginsView({
                           ) : (
                             <Search className="w-3.5 h-3.5" />
                           )}
-                          <span>Найти</span>
+                          <span>{L("Найти", "Search")}</span>
                         </button>
                       </div>
 
@@ -1339,7 +1415,7 @@ export function PluginsView({
                                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer disabled:opacity-50"
                               >
                                 {vanillaGhLoadingMore && <Loader2 className="w-3 h-3 animate-spin" />}
-                                <span>Загрузить ещё</span>
+                                <span>{L("Загрузить ещё", "Load more")}</span>
                               </button>
                             </div>
                           )}
@@ -1352,19 +1428,19 @@ export function PluginsView({
                 {/* Nested Native Lessgravity Plugin Cards */}
                 {filteredVanillaPlugins.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-5 text-center text-xs text-zinc-500">
-                    Плагины не найдены
+                    {L("Плагины не найдены", "No plugins found")}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                     {filteredVanillaPlugins.map((p) => (
                       <IsolatedBoundary
                         key={p.id}
-                        sectionName={`Плагин «${String(p.name || p.id)}»`}
+                        sectionName={L(`Плагин «${String(p.name || p.id)}»`, `Plugin "${String(p.name || p.id)}"`)}
                         compact
                         extraAction={
                           p.source !== "builtin" && p.canDelete !== false
                             ? {
-                                label: "Удалить плагин",
+                                label: L("Удалить плагин", "Delete plugin"),
                                 danger: true,
                                 onClick: () => {
                                   void handleDeleteVanillaPlugin(p)
@@ -1416,25 +1492,25 @@ export function PluginsView({
                                   }`}
                                 >
                                   {isPersonal ? <User className="w-2.5 h-2.5" /> : <Server className="w-2.5 h-2.5" />}
-                                  {isPersonal ? "Личный" : "Общий"}
+                                  {isPersonal ? L("Личный", "Personal") : L("Общий", "Shared")}
                                 </span>
                                 {isRequiredPlugin(p) && (
                                   <span
-                                    title={p.manifest?.riskWarning || "Обязательный плагин"}
+                                    title={p.manifest?.riskWarning || L("Обязательный плагин", "Required plugin")}
                                     className="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-200 text-[10px] font-medium"
                                   >
-                                    Обязательный
+                                    {L("Обязательный", "Required")}
                                   </span>
                                 )}
                                 {p.runtimeStatus?.state === "running" && (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                    Работает
+                                    {L("Работает", "Running")}
                                   </span>
                                 )}
                                 {p.runtimeStatus?.state === "error" && (
                                   <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px]">
-                                    Ошибка
+                                    {L("Ошибка", "Error")}
                                   </span>
                                 )}
                               </div>
@@ -1448,12 +1524,12 @@ export function PluginsView({
                               <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px]">
                                 {skillsCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.07] text-zinc-300">
-                                    Скиллов: {skillsCount}
+                                    {L(`Скиллов: ${skillsCount}`, `Skills: ${skillsCount}`)}
                                   </span>
                                 )}
                                 {rulesCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.07] text-zinc-300">
-                                    Правил: {rulesCount}
+                                    {L(`Правил: ${rulesCount}`, `Rules: ${rulesCount}`)}
                                   </span>
                                 )}
                                 {mcpCount > 0 && (
@@ -1463,17 +1539,17 @@ export function PluginsView({
                                 )}
                                 {agentsCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/25 text-indigo-300">
-                                    Агентов: {agentsCount}
+                                    {L(`Агентов: ${agentsCount}`, `Agents: ${agentsCount}`)}
                                   </span>
                                 )}
                                 {caps.includes("service") && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300">
-                                    Сервис 24/7
+                                    {L("Сервис 24/7", "24/7 Service")}
                                   </span>
                                 )}
                                 {caps.includes("provider") && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-300">
-                                    Провайдер
+                                    {L("Провайдер", "Provider")}
                                   </span>
                                 )}
                                 {caps.includes("routes") && (
@@ -1488,7 +1564,7 @@ export function PluginsView({
                                 )}
                                 {schemaCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-violet-500/10 border border-violet-500/25 text-violet-300">
-                                    Настроек: {schemaCount}
+                                    {L(`Настроек: ${schemaCount}`, `Settings: ${schemaCount}`)}
                                   </span>
                                 )}
                                 {extraTags.map((tag) => (
@@ -1543,10 +1619,10 @@ export function PluginsView({
                                       type="button"
                                       onClick={() => onOpenPluginSettings(p.id)}
                                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-[11px] text-zinc-200 cursor-pointer transition"
-                                      title="Настройки плагина"
+                                      title={L("Настройки плагина", "Plugin settings")}
                                     >
                                       <Settings2 className="w-3 h-3 text-violet-300" />
-                                      <span>Настройки</span>
+                                      <span>{L("Настройки", "Settings")}</span>
                                     </button>
                                   )}
 
@@ -1569,8 +1645,8 @@ export function PluginsView({
                                       onClick={() => handleToggleVanillaAutoUpdate(p)}
                                       title={
                                         p.autoUpdate === false
-                                          ? "Автообновление выключено (нажмите, чтобы включить)"
-                                          : "Автообновление включено (нажмите, чтобы выключить)"
+                                          ? L("Автообновление выключено (нажмите, чтобы включить)", "Auto-update disabled (click to enable)")
+                                          : L("Автообновление включено (нажмите, чтобы выключить)", "Auto-update enabled (click to disable)")
                                       }
                                       className={`px-2 py-1 rounded-lg text-[10px] font-medium border cursor-pointer transition ${
                                         p.autoUpdate === false
@@ -1581,10 +1657,10 @@ export function PluginsView({
                                       }`}
                                     >
                                       {p.autoUpdate === false
-                                        ? "Авто: ВЫКЛ"
+                                        ? L("Авто: ВЫКЛ", "Auto: OFF")
                                         : p.effectiveAutoUpdate === false
-                                          ? "Авто: пауза"
-                                          : "Авто: ВКЛ"}
+                                          ? L("Авто: пауза", "Auto: paused")
+                                          : L("Авто: ВКЛ", "Auto: ON")}
                                     </button>
                                   )}
                                 </div>
@@ -1595,7 +1671,7 @@ export function PluginsView({
                                     disabled={isBusy}
                                     onClick={() => handleDeleteVanillaPlugin(p)}
                                     className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
-                                    title="Удалить плагин"
+                                    title={L("Удалить плагин", "Delete plugin")}
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1621,7 +1697,9 @@ export function PluginsView({
             <div className="space-y-4">
               <div className="flex items-center gap-2">
                 <Cpu className="w-4 h-4 text-emerald-400" />
-                <h2 className="text-sm font-bold text-white">Установленные харнессы ({installedHarnesses.length})</h2>
+                <h2 className="text-sm font-bold text-white">
+                  {L(`Установленные харнессы (${installedHarnesses.length})`, `Installed Harnesses (${installedHarnesses.length})`)}
+                </h2>
               </div>
 
               {installedHarnesses.map((h) => {
@@ -1695,14 +1773,18 @@ export function PluginsView({
                                   ? "bg-cyan-500/20 border border-cyan-400/35 text-cyan-200"
                                   : "bg-cyan-500/15 text-cyan-300"
                               }`}
-                              title={h.pcVersion ? `На ПК: ${h.pcVersion}` : "Обнаружен на ПК через PC Bridge"}
+                              title={
+                                h.pcVersion
+                                  ? L(`На ПК: ${h.pcVersion}`, `On PC: ${h.pcVersion}`)
+                                  : L("Обнаружен на ПК через PC Bridge", "Detected on PC via PC Bridge")
+                              }
                             >
                               <Monitor className="w-2.5 h-2.5" />
-                              На ПК
+                              {L("На ПК", "On PC")}
                             </span>
                           )}
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10px] font-mono text-zinc-400">
-                            {h.plugins.length} плаг.
+                            {L(`${h.plugins.length} плаг.`, `${h.plugins.length} plugins`)}
                           </span>
                           {h.githubRepo && (
                             <button
@@ -1726,17 +1808,20 @@ export function PluginsView({
                                 disabled={isInstalling}
                                 onClick={() => handleInstallHarness(h)}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-emerald-600/80 border border-white/[0.1] hover:border-emerald-400/40 text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer disabled:opacity-50"
-                                title={`Также установить ${h.name} на сервер Engine (песочница)`}
+                                title={L(
+                                  `Также установить ${h.name} на сервер Engine (песочница)`,
+                                  `Also install ${h.name} on the Engine server (sandbox)`
+                                )}
                               >
                                 {isInstalling ? (
                                   <>
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    <span>Установка...</span>
+                                    <span>{L("Установка...", "Installing...")}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Download className="w-3.5 h-3.5" />
-                                    <span>На Engine</span>
+                                    <span>{L("На Engine", "To Engine")}</span>
                                   </>
                                 )}
                               </button>
@@ -1768,7 +1853,7 @@ export function PluginsView({
                               }`}
                             >
                               {isDrawerOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                              <span>Плагин для {h.shortName}</span>
+                              <span>{L(`Плагин для ${h.shortName}`, `Plugin for ${h.shortName}`)}</span>
                             </button>
 
                             <button
@@ -1776,10 +1861,10 @@ export function PluginsView({
                               disabled={isBusy}
                               onClick={() => handleOpenHarnessSettings(h)}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-xs font-medium text-zinc-200 transition cursor-pointer disabled:opacity-50"
-                              title={`Настройки харнесса ${h.name}`}
+                              title={L(`Настройки харнесса ${h.name}`, `${h.name} harness settings`)}
                             >
                               <Settings2 className="w-3.5 h-3.5 text-violet-300" />
-                              <span>Настройки</span>
+                              <span>{L("Настройки", "Settings")}</span>
                             </button>
 
                             <button
@@ -1787,14 +1872,14 @@ export function PluginsView({
                               disabled={isBusy}
                               onClick={() => setUninstallModalHarness(h)}
                               className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 cursor-pointer disabled:opacity-50 transition"
-                              title={`Удалить ${h.name}`}
+                              title={L(`Удалить ${h.name}`, `Remove ${h.name}`)}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </>
                         ) : (
                           <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] border border-white/[0.06] text-[10.5px] text-zinc-500">
-                            Только просмотр
+                            {L("Только просмотр", "View only")}
                           </span>
                         )}
                       </div>
@@ -1819,7 +1904,10 @@ export function PluginsView({
                                     handleInstallHarnessPlugin(extId)
                                   }
                                 }}
-                                placeholder="https://github.com/owner/repo или owner/repo"
+                                placeholder={L(
+                                  "https://github.com/owner/repo или owner/repo",
+                                  "https://github.com/owner/repo or owner/repo"
+                                )}
                                 className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[240px] px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.09] text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/50"
                               />
                               <button
@@ -1833,7 +1921,7 @@ export function PluginsView({
                                 ) : (
                                   <Download className="w-3.5 h-3.5" />
                                 )}
-                                <span>Установить</span>
+                                <span>{L("Установить", "Install")}</span>
                               </button>
                             </div>
 
@@ -1848,12 +1936,15 @@ export function PluginsView({
                                       handleSearchHarnessPlugins(extId, harnessGhQuery, harnessGhSort, 1, false)
                                     }
                                   }}
-                                  placeholder={`Поиск плагинов и скиллов для ${h.name} на GitHub...`}
+                                  placeholder={L(
+                                    `Поиск плагинов и скиллов для ${h.name} на GitHub...`,
+                                    `Search plugins and skills for ${h.name} on GitHub...`
+                                  )}
                                   className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px] px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/40"
                                 />
                                 <div
                                   className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-200"
-                                  title="Сортировка результатов"
+                                  title={L("Сортировка результатов", "Sort results")}
                                 >
                                   <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                                   <select
@@ -1865,10 +1956,10 @@ export function PluginsView({
                                     }}
                                     className="bg-transparent text-xs text-zinc-100 focus:outline-none cursor-pointer"
                                   >
-                                    <option value="stars" className="bg-[#0e101a]">По звёздам</option>
-                                    <option value="updated" className="bg-[#0e101a]">По обновлению</option>
-                                    <option value="relevance" className="bg-[#0e101a]">По релевантности</option>
-                                    <option value="forks" className="bg-[#0e101a]">По форкам</option>
+                                    <option value="stars" className="bg-[#0e101a]">{L("По звёздам", "Most stars")}</option>
+                                    <option value="updated" className="bg-[#0e101a]">{L("По обновлению", "Recently updated")}</option>
+                                    <option value="relevance" className="bg-[#0e101a]">{L("По релевантности", "Most relevant")}</option>
+                                    <option value="forks" className="bg-[#0e101a]">{L("По форкам", "Most forks")}</option>
                                   </select>
                                 </div>
                                 <button
@@ -1884,7 +1975,7 @@ export function PluginsView({
                                   ) : (
                                     <Search className="w-3.5 h-3.5" />
                                   )}
-                                  <span>Найти</span>
+                                  <span>{L("Найти", "Search")}</span>
                                 </button>
                               </div>
 
@@ -1922,7 +2013,7 @@ export function PluginsView({
                                         className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer disabled:opacity-50"
                                       >
                                         {harnessGhLoadingMore && <Loader2 className="w-3 h-3 animate-spin" />}
-                                        <span>Загрузить ещё</span>
+                                        <span>{L("Загрузить ещё", "Load more")}</span>
                                       </button>
                                     </div>
                                   )}
@@ -1935,7 +2026,9 @@ export function PluginsView({
                         {/* Nested Native Plugin Plaques inside this Harness Container */}
                         {sortedPlugins.length === 0 ? (
                           <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.015] p-4 flex flex-col items-center justify-center gap-2.5 text-center">
-                            <span className="text-xs text-zinc-500">Плагины не установлены</span>
+                            <span className="text-xs text-zinc-500">
+                              {L("Плагины не установлены", "No plugins installed")}
+                            </span>
                             {isAdmin && !hasDefaultPlugin && (
                               <button
                                 type="button"
@@ -1948,7 +2041,9 @@ export function PluginsView({
                                 ) : (
                                   <Sparkles className="w-3 h-3 text-indigo-300" />
                                 )}
-                                <span>Восстановить встроенный плагин Lessgravity</span>
+                                <span>
+                                  {L("Восстановить встроенный плагин Lessgravity", "Restore built-in Lessgravity plugin")}
+                                </span>
                               </button>
                             )}
                           </div>
@@ -1957,12 +2052,12 @@ export function PluginsView({
                             {sortedPlugins.map((hp) => (
                               <IsolatedBoundary
                                 key={hp.id}
-                                sectionName={`Плагин «${String(hp.name || hp.id)}»`}
+                                sectionName={L(`Плагин «${String(hp.name || hp.id)}»`, `Plugin "${String(hp.name || hp.id)}"`)}
                                 compact
                                 extraAction={
                                   isAdmin
                                     ? {
-                                        label: "Удалить плагин",
+                                        label: L("Удалить плагин", "Delete plugin"),
                                         danger: true,
                                         onClick: () => {
                                           void handleDeleteHarnessPlugin(extId, hp)
@@ -1997,10 +2092,13 @@ export function PluginsView({
                                         {isDefault && (
                                           <span
                                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[9.5px] font-semibold"
-                                            title="Встроенный плагин интеграции Lessgravity из GitHub — автоматически подключается к каждому харнессу"
+                                            title={L(
+                                              "Встроенный плагин интеграции Lessgravity из GitHub — автоматически подключается к каждому харнессу",
+                                              "Built-in Lessgravity integration plugin from GitHub — automatically attached to every harness"
+                                            )}
                                           >
                                             <Sparkles className="w-2.5 h-2.5 text-indigo-300" />
-                                            Встроенный · Lessgravity
+                                            {L("Встроенный · Lessgravity", "Built-in · Lessgravity")}
                                           </span>
                                         )}
                                       </div>
@@ -2021,17 +2119,17 @@ export function PluginsView({
                                         <div className="flex flex-wrap items-center gap-1 mt-1.5 text-[9.5px]">
                                           {comps && comps.skills > 0 && (
                                             <span className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.07] text-zinc-300">
-                                              Скиллов: {comps.skills}
+                                              {L(`Скиллов: ${comps.skills}`, `Skills: ${comps.skills}`)}
                                             </span>
                                           )}
                                           {comps && comps.commands > 0 && (
                                             <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300">
-                                              Команд: {comps.commands}
+                                              {L(`Команд: ${comps.commands}`, `Commands: ${comps.commands}`)}
                                             </span>
                                           )}
                                           {comps && comps.hooks > 0 && (
                                             <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300">
-                                              Хуков: {comps.hooks}
+                                              {L(`Хуков: ${comps.hooks}`, `Hooks: ${comps.hooks}`)}
                                             </span>
                                           )}
                                           {comps && comps.mcpServers > 0 && (
@@ -2041,7 +2139,7 @@ export function PluginsView({
                                           )}
                                           {comps && comps.agents > 0 && (
                                             <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300">
-                                              Агентов: {comps.agents}
+                                              {L(`Агентов: ${comps.agents}`, `Agents: ${comps.agents}`)}
                                             </span>
                                           )}
                                           {tags
@@ -2093,10 +2191,10 @@ export function PluginsView({
                                             type="button"
                                             onClick={() => handleOpenHarnessPluginSettings(extId, h.name, hp)}
                                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.05] hover:bg-violet-500/20 border border-white/[0.08] hover:border-violet-500/35 text-[10.5px] text-zinc-200 cursor-pointer transition"
-                                            title="Настройки и конфигурация плагина"
+                                            title={L("Настройки и конфигурация плагина", "Plugin settings and configuration")}
                                           >
                                             <Settings2 className="w-3 h-3 text-violet-300" />
-                                            <span>Настройки</span>
+                                            <span>{L("Настройки", "Settings")}</span>
                                           </button>
                                         </div>
                                         <div className="flex items-center gap-1">
@@ -2106,7 +2204,7 @@ export function PluginsView({
                                               disabled={hpBusy}
                                               onClick={() => handleUpdateHarnessPlugin(extId, hp)}
                                               className="p-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
-                                              title="Обновить плагин из GitHub"
+                                              title={L("Обновить плагин из GitHub", "Update plugin from GitHub")}
                                             >
                                               {hpBusy ? (
                                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -2120,7 +2218,7 @@ export function PluginsView({
                                             disabled={hpBusy}
                                             onClick={() => handleDeleteHarnessPlugin(extId, hp)}
                                             className="p-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
-                                            title="Удалить плагин"
+                                            title={L("Удалить плагин", "Delete plugin")}
                                           >
                                             <Trash2 className="w-3 h-3" />
                                           </button>
@@ -2134,7 +2232,7 @@ export function PluginsView({
                                             : "bg-white/[0.04] border-white/[0.06] text-zinc-500"
                                         }`}
                                       >
-                                        {hp.enabled ? "Активен" : "Выключен"}
+                                        {hp.enabled ? L("Активен", "Active") : L("Выключен", "Disabled")}
                                       </span>
                                     )}
                                   </div>
@@ -2160,7 +2258,7 @@ export function PluginsView({
             <div className="space-y-3">
               <div className="flex items-center gap-2">
                 <Globe className="w-4 h-4 text-sky-400" />
-                <h2 className="text-sm font-bold text-white">Подключить харнесс</h2>
+                <h2 className="text-sm font-bold text-white">{L("Подключить харнесс", "Add Harness")}</h2>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -2184,10 +2282,14 @@ export function PluginsView({
                               {h.pcAvailable && (
                                 <span
                                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px]"
-                                  title={h.pcVersion ? `На ПК: ${h.pcVersion}` : "Обнаружен на ПК"}
+                                  title={
+                                    h.pcVersion
+                                      ? L(`На ПК: ${h.pcVersion}`, `On PC: ${h.pcVersion}`)
+                                      : L("Обнаружен на ПК", "Detected on PC")
+                                  }
                                 >
                                   <Laptop className="w-2.5 h-2.5" />
-                                  На ПК
+                                  {L("На ПК", "On PC")}
                                 </span>
                               )}
                             </div>
@@ -2216,12 +2318,12 @@ export function PluginsView({
                           {isInstalling ? (
                             <>
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>Установка...</span>
+                              <span>{L("Установка...", "Installing...")}</span>
                             </>
                           ) : (
                             <>
                               <Download className="w-3.5 h-3.5" />
-                              <span>Установить</span>
+                              <span>{L("Установить", "Install")}</span>
                             </>
                           )}
                         </button>
@@ -2269,7 +2371,7 @@ export function PluginsView({
                     {isDefaultLessgravityPlugin(inspectModal.plugin) && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[10px] font-semibold">
                         <Sparkles className="w-2.5 h-2.5 text-indigo-300" />
-                        Встроенный · Lessgravity
+                        {L("Встроенный · Lessgravity", "Built-in · Lessgravity")}
                       </span>
                     )}
                   </div>
@@ -2302,8 +2404,8 @@ export function PluginsView({
               {inspectModal.loading ? (
                 <BootSplash
                   variant="compact"
-                  title="Параметры плагина"
-                  subtitle="Загрузка конфигурации..."
+                  title={L("Параметры плагина", "Plugin Settings")}
+                  subtitle={L("Загрузка конфигурации...", "Loading configuration...")}
                 />
               ) : (
                 <>
@@ -2324,7 +2426,7 @@ export function PluginsView({
                             : "bg-zinc-800 border-white/[0.08] text-zinc-400"
                         }`}
                       >
-                        {inspectModal.plugin.enabled ? "Включён (ON)" : "Выключен (OFF)"}
+                        {inspectModal.plugin.enabled ? L("Включён (ON)", "Enabled (ON)") : L("Выключен (OFF)", "Disabled (OFF)")}
                       </button>
                       {inspectModal.plugin.sourceUrl && (
                         <button
@@ -2334,7 +2436,7 @@ export function PluginsView({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-[11px] text-zinc-200 cursor-pointer"
                         >
                           <RefreshCw className="w-3 h-3" />
-                          <span>Обновить</span>
+                          <span>{L("Обновить", "Update")}</span>
                         </button>
                       )}
                     </div>
@@ -2364,7 +2466,10 @@ export function PluginsView({
                         {inspectModal.details.components.skills.length > 0 && (
                           <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5">
                             <div className="text-[10.5px] font-semibold text-zinc-300 mb-1">
-                              Скиллы ({inspectModal.details.components.skills.length})
+                              {L(
+                                `Скиллы (${inspectModal.details.components.skills.length})`,
+                                `Skills (${inspectModal.details.components.skills.length})`
+                              )}
                             </div>
                             <div className="flex flex-wrap gap-1">
                               {inspectModal.details.components.skills.map((s) => (
@@ -2378,7 +2483,10 @@ export function PluginsView({
                         {inspectModal.details.components.commands.length > 0 && (
                           <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5">
                             <div className="text-[10.5px] font-semibold text-zinc-300 mb-1">
-                              Команды ({inspectModal.details.components.commands.length})
+                              {L(
+                                `Команды (${inspectModal.details.components.commands.length})`,
+                                `Commands (${inspectModal.details.components.commands.length})`
+                              )}
                             </div>
                             <div className="flex flex-wrap gap-1">
                               {inspectModal.details.components.commands.map((c) => (
@@ -2392,7 +2500,10 @@ export function PluginsView({
                         {inspectModal.details.components.mcpServers.length > 0 && (
                           <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5">
                             <div className="text-[10.5px] font-semibold text-zinc-300 mb-1">
-                              MCP серверы ({inspectModal.details.components.mcpServers.length})
+                              {L(
+                                `MCP серверы (${inspectModal.details.components.mcpServers.length})`,
+                                `MCP Servers (${inspectModal.details.components.mcpServers.length})`
+                              )}
                             </div>
                             <div className="flex flex-wrap gap-1">
                               {inspectModal.details.components.mcpServers.map((m) => (
@@ -2406,7 +2517,10 @@ export function PluginsView({
                         {inspectModal.details.components.hooks.length > 0 && (
                           <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5">
                             <div className="text-[10.5px] font-semibold text-zinc-300 mb-1">
-                              Хуки ({inspectModal.details.components.hooks.length})
+                              {L(
+                                `Хуки (${inspectModal.details.components.hooks.length})`,
+                                `Hooks (${inspectModal.details.components.hooks.length})`
+                              )}
                             </div>
                             <div className="flex flex-wrap gap-1">
                               {inspectModal.details.components.hooks.map((hk) => (
@@ -2427,7 +2541,10 @@ export function PluginsView({
                       <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
                         <FileCode2 className="w-3.5 h-3.5 text-violet-300" />
                         <span>
-                          Конфигурация ({inspectModal.details?.configFilePath || "plugin.json"})
+                          {L(
+                            `Конфигурация (${inspectModal.details?.configFilePath || "plugin.json"})`,
+                            `Configuration (${inspectModal.details?.configFilePath || "plugin.json"})`
+                          )}
                         </span>
                       </div>
                       <button
@@ -2441,7 +2558,7 @@ export function PluginsView({
                         ) : (
                           <Save className="w-3 h-3" />
                         )}
-                        <span>Сохранить JSON</span>
+                        <span>{L("Сохранить JSON", "Save JSON")}</span>
                       </button>
                     </div>
                     <textarea
@@ -2466,7 +2583,12 @@ export function PluginsView({
                         }
                         className="w-full px-3 py-2 flex items-center justify-between text-[11px] text-zinc-300 hover:bg-white/[0.03] cursor-pointer"
                       >
-                        <span>Файлы плагина ({inspectModal.details.files.length})</span>
+                        <span>
+                          {L(
+                            `Файлы плагина (${inspectModal.details.files.length})`,
+                            `Plugin files (${inspectModal.details.files.length})`
+                          )}
+                        </span>
                         {inspectModal.showFiles ? (
                           <ChevronDown className="w-3.5 h-3.5" />
                         ) : (
@@ -2514,7 +2636,7 @@ export function PluginsView({
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-sm font-bold text-white truncate">
-                        Настройки · {liveHarness.name}
+                        {L(`Настройки · ${liveHarness.name}`, `Settings · ${liveHarness.name}`)}
                       </h3>
                       {liveHarness.installed && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
@@ -2523,7 +2645,7 @@ export function PluginsView({
                       )}
                       {liveHarness.pcAvailable && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px]">
-                          <Monitor className="w-2.5 h-2.5" /> На ПК
+                          <Monitor className="w-2.5 h-2.5" /> {L("На ПК", "On PC")}
                         </span>
                       )}
                     </div>
@@ -2544,22 +2666,34 @@ export function PluginsView({
                 {harnessSettingsModal.loading ? (
                   <BootSplash
                     variant="compact"
-                    title="Настройки оболочки"
-                    subtitle="Загрузка параметров харнесса..."
+                    title={L("Настройки оболочки", "Harness Settings")}
+                    subtitle={L("Загрузка параметров харнесса...", "Loading harness settings...")}
                   />
                 ) : (
                   <>
                     {/* Execution target selector */}
                     <div className="space-y-1.5">
                       <label className="block text-[11px] font-semibold text-zinc-300">
-                        Среда выполнения по умолчанию
+                        {L("Среда выполнения по умолчанию", "Default execution target")}
                       </label>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         {(
                           [
-                            { id: "auto", label: "Авто (Engine → ПК)", hint: "Песочница Engine (+ PC Bridge), иначе ПК" },
-                            { id: "pc", label: "Только на ПК", hint: "Запуск напрямую через PC Bridge" },
-                            { id: "engine", label: "Только на Engine", hint: "Песочница на сервере (+ PC Bridge MCP)" },
+                            {
+                              id: "auto",
+                              label: L("Авто (Engine → ПК)", "Auto (Engine → PC)"),
+                              hint: L("Песочница Engine (+ PC Bridge), иначе ПК", "Engine sandbox (+ PC Bridge), otherwise PC"),
+                            },
+                            {
+                              id: "pc",
+                              label: L("Только на ПК", "PC only"),
+                              hint: L("Запуск напрямую через PC Bridge", "Run directly via PC Bridge"),
+                            },
+                            {
+                              id: "engine",
+                              label: L("Только на Engine", "Engine only"),
+                              hint: L("Песочница на сервере (+ PC Bridge MCP)", "Server sandbox (+ PC Bridge MCP)"),
+                            },
                           ] as const
                         ).map((opt) => {
                           const active = harnessSettingsModal.defaultTarget === opt.id
@@ -2601,10 +2735,16 @@ export function PluginsView({
                         />
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-zinc-100">
-                            Автоматически подключать встроенный плагин Lessgravity
+                            {L(
+                              "Автоматически подключать встроенный плагин Lessgravity",
+                              "Automatically attach built-in Lessgravity plugin"
+                            )}
                           </div>
                           <div className="text-[11px] text-zinc-400 mt-0.5">
-                            Подключает официальный плагин интеграции Lessgravity при каждом запуске {liveHarness.shortName}
+                            {L(
+                              `Подключает официальный плагин интеграции Lessgravity при каждом запуске ${liveHarness.shortName}`,
+                              `Attaches the official Lessgravity integration plugin every time ${liveHarness.shortName} runs`
+                            )}
                           </div>
                         </div>
                       </label>
@@ -2612,7 +2752,7 @@ export function PluginsView({
                       {!hasDefault && (
                         <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 flex-wrap">
                           <span className="text-[11px] text-amber-300/90">
-                            Встроенный плагин сейчас не установлен
+                            {L("Встроенный плагин сейчас не установлен", "Built-in plugin is not installed")}
                           </span>
                           <button
                             type="button"
@@ -2625,7 +2765,9 @@ export function PluginsView({
                             ) : (
                               <Sparkles className="w-3 h-3" />
                             )}
-                            <span>Установить встроенный плагин Lessgravity</span>
+                            <span>
+                              {L("Установить встроенный плагин Lessgravity", "Install built-in Lessgravity plugin")}
+                            </span>
                           </button>
                         </div>
                       )}
@@ -2635,7 +2777,7 @@ export function PluginsView({
                     <div className="space-y-1.5">
                       <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-300">
                         <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-                        Дополнительные CLI-флаги (через пробел)
+                        {L("Дополнительные CLI-флаги (через пробел)", "Extra CLI flags (space-separated)")}
                       </label>
                       <input
                         value={harnessSettingsModal.extraArgsDraft}
@@ -2644,7 +2786,7 @@ export function PluginsView({
                             prev ? { ...prev, extraArgsDraft: e.target.value } : null
                           )
                         }
-                        placeholder="Например: --verbose --max-turns 25"
+                        placeholder={L("Например: --verbose --max-turns 25", "e.g., --verbose --max-turns 25")}
                         spellCheck={false}
                         className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
                       />
@@ -2653,7 +2795,10 @@ export function PluginsView({
                     {/* Extra ENV vars */}
                     <div className="space-y-1.5">
                       <label className="block text-[11px] font-semibold text-zinc-300">
-                        Дополнительные переменные окружения (KEY=VALUE, по одной на строку)
+                        {L(
+                          "Дополнительные переменные окружения (KEY=VALUE, по одной на строку)",
+                          "Extra environment variables (KEY=VALUE, one per line)"
+                        )}
                       </label>
                       <textarea
                         rows={4}
@@ -2672,7 +2817,7 @@ export function PluginsView({
                     {/* Custom binary path */}
                     <div className="space-y-1.5">
                       <label className="block text-[11px] font-semibold text-zinc-300">
-                        Свой путь к бинарнику (опционально)
+                        {L("Свой путь к бинарнику (опционально)", "Custom binary path (optional)")}
                       </label>
                       <input
                         value={harnessSettingsModal.customBinaryPath}
@@ -2681,7 +2826,7 @@ export function PluginsView({
                             prev ? { ...prev, customBinaryPath: e.target.value } : null
                           )
                         }
-                        placeholder="Оставьте пустым для автоопределения"
+                        placeholder={L("Оставьте пустым для автоопределения", "Leave blank for auto-detection")}
                         spellCheck={false}
                         className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
                       />
@@ -2697,7 +2842,7 @@ export function PluginsView({
                   onClick={() => setHarnessSettingsModal(null)}
                   className="px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-medium text-zinc-300 cursor-pointer"
                 >
-                  Отмена
+                  {L("Отмена", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -2710,7 +2855,7 @@ export function PluginsView({
                   ) : (
                     <Save className="w-3.5 h-3.5" />
                   )}
-                  <span>Сохранить</span>
+                  <span>{L("Сохранить", "Save")}</span>
                 </button>
               </div>
             </div>
@@ -2737,7 +2882,7 @@ export function PluginsView({
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-white truncate">
-                    Удалить {uninstallModalHarness.name}
+                    {L(`Удалить ${uninstallModalHarness.name}`, `Remove ${uninstallModalHarness.name}`)}
                   </h3>
                   <div className="text-[11px] font-mono text-zinc-400 truncate">
                     {uninstallModalHarness.npmPackage}
@@ -2756,7 +2901,10 @@ export function PluginsView({
 
             <div className="p-5 space-y-3 text-xs">
               <p className="text-zinc-300 leading-relaxed">
-                Выберите, откуда удалить харнесс «{uninstallModalHarness.name}»:
+                {L(
+                  `Выберите, откуда удалить харнесс «${uninstallModalHarness.name}»:`,
+                  `Choose where to remove the "${uninstallModalHarness.name}" harness from:`
+                )}
               </p>
 
               <div className="space-y-2">
@@ -2770,10 +2918,13 @@ export function PluginsView({
                     <div className="min-w-0">
                       <div className="font-semibold text-rose-200 flex items-center gap-1.5">
                         <Box className="w-3.5 h-3.5 shrink-0" />
-                        <span>Удалить с Engine</span>
+                        <span>{L("Удалить с Engine", "Remove from Engine")}</span>
                       </div>
                       <div className="text-[11px] text-zinc-400 mt-0.5">
-                        Удалит CLI и плагины из песочницы сервера Lessgravity
+                        {L(
+                          "Удалит CLI и плагины из песочницы сервера Lessgravity",
+                          "Removes the CLI and plugins from the Lessgravity server sandbox"
+                        )}
                       </div>
                     </div>
                     {uninstallingScope === "engine" ? (
@@ -2795,10 +2946,12 @@ export function PluginsView({
                       <div className="min-w-0">
                         <div className="font-semibold text-rose-200 flex items-center gap-1.5">
                           <Monitor className="w-3.5 h-3.5 shrink-0" />
-                          <span>Удалить с ПК (npm uninstall -g)</span>
+                          <span>{L("Удалить с ПК (npm uninstall -g)", "Uninstall from PC (npm uninstall -g)")}</span>
                         </div>
                         <div className="text-[11px] text-zinc-400 mt-0.5">
-                          Выполнит <code className="text-zinc-300">npm uninstall -g {uninstallModalHarness.npmPackage}</code> на вашем ПК
+                          {L("Выполнит ", "Runs ")}
+                          <code className="text-zinc-300">npm uninstall -g {uninstallModalHarness.npmPackage}</code>
+                          {L(" на вашем ПК", " on your PC")}
                         </div>
                       </div>
                       {uninstallingScope === "pc" ? (
@@ -2817,10 +2970,13 @@ export function PluginsView({
                       <div className="min-w-0">
                         <div className="font-semibold text-zinc-200 flex items-center gap-1.5">
                           <EyeOff className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-                          <span>Скрыть с ПК в Lessgravity</span>
+                          <span>{L("Скрыть с ПК в Lessgravity", "Hide PC harness in Lessgravity")}</span>
                         </div>
                         <div className="text-[11px] text-zinc-400 mt-0.5">
-                          Не удаляет бинарник с компьютера, только скрывает его из списка
+                          {L(
+                            "Не удаляет бинарник с компьютера, только скрывает его из списка",
+                            "Keeps the binary on your machine and only hides it from the list"
+                          )}
                         </div>
                       </div>
                       {uninstallingScope === "hide_pc" && (
@@ -2840,10 +2996,13 @@ export function PluginsView({
                     <div className="min-w-0">
                       <div className="font-semibold text-rose-100 flex items-center gap-1.5">
                         <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>Удалить везде (Engine + ПК)</span>
+                        <span>{L("Удалить везде (Engine + ПК)", "Remove everywhere (Engine + PC)")}</span>
                       </div>
                       <div className="text-[11px] text-rose-200/75 mt-0.5">
-                        Полностью удалит харнесс с сервера Engine и через npm на ПК
+                        {L(
+                          "Полностью удалит харнесс с сервера Engine и через npm на ПК",
+                          "Completely removes the harness from the Engine server and via npm on your PC"
+                        )}
                       </div>
                     </div>
                     {uninstallingScope === "all" && (
@@ -2861,7 +3020,7 @@ export function PluginsView({
                 onClick={() => setUninstallModalHarness(null)}
                 className="px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-medium text-zinc-300 cursor-pointer"
               >
-                Отмена
+                {L("Отмена", "Cancel")}
               </button>
             </div>
           </div>

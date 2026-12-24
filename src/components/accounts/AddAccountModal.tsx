@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react"
 import type { EngineApiClient } from "../../api"
+import { useI18n } from "../../i18n"
 import { toast } from "../../toast"
 import type { SanitizedAccount, SanitizedProxy } from "../../types"
 import { PROVIDER_CARDS, type ProviderCardDef } from "./provider-cards"
@@ -104,6 +105,7 @@ export function AddAccountModal({
   onClose,
   onAdded,
 }: AddAccountModalProps) {
+  const { L } = useI18n()
   const [modalTab, setModalTab] = useState<"quick" | "local" | "import">(initialTab)
   const [selectedProvider, setSelectedProvider] = useState<ProviderCardDef | null>(initialProvider)
   const [oauthWaiting, setOauthWaiting] = useState<{
@@ -259,8 +261,14 @@ export function AddAccountModal({
         ? {
             ...prev,
             statusText: isPluginAuthCode
-              ? `Открыли ваш системный браузер (${waiting.pluginName || waiting.provider.name}). Войдите в Google и нажмите «Copy to clipboard» — Lessgravity подхватит код автоматически.`
-              : "Открыли ваш системный браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически.",
+              ? L(
+                  `Открыли ваш системный браузер (${waiting.pluginName || waiting.provider.name}). Войдите в Google и нажмите «Copy to clipboard» — Lessgravity подхватит код автоматически.`,
+                  `Opened your system browser (${waiting.pluginName || waiting.provider.name}). Sign in with Google and click "Copy to clipboard" — Lessgravity will capture the code automatically.`
+                )
+              : L(
+                  "Открыли ваш системный браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически.",
+                  "Opened your system browser. Sign in and click Allow — Lessgravity will complete authentication automatically."
+                ),
           }
         : prev
     )
@@ -271,14 +279,20 @@ export function AddAccountModal({
         callbackPort: waiting.callbackPort,
         callbackPath: waiting.callbackPath,
         authMode: isPluginAuthCode ? "plugin_auth_code" : "browser_callback",
-        title: `Lessgravity — Вход в ${waiting.provider.name}`,
+        title: L(`Lessgravity — Вход в ${waiting.provider.name}`, `Lessgravity — Sign in to ${waiting.provider.name}`),
       })
       oauthHelperActiveRef.current = false
 
       if (helperRes.ok && helperRes.code) {
         setOauthWaiting((prev) =>
           prev
-            ? { ...prev, statusText: "Завершаем авторизацию и загружаем реальные модели и квоты..." }
+            ? {
+                ...prev,
+                statusText: L(
+                  "Завершаем авторизацию и загружаем реальные модели и квоты...",
+                  "Completing sign-in and fetching live models & quotas..."
+                ),
+              }
             : null
         )
         const done = await client.post<{ discoveredModels: string[] }>(
@@ -286,24 +300,30 @@ export function AddAccountModal({
           { state: waiting.state, code: helperRes.code }
         )
         toast.success(
-          `${waiting.provider.name} успешно подключён! Загружено реальных моделей: ${done.discoveredModels?.length ?? 0}`
+          L(
+            `${waiting.provider.name} успешно подключён! Загружено реальных моделей: ${done.discoveredModels?.length ?? 0}`,
+            `${waiting.provider.name} connected! Loaded models: ${done.discoveredModels?.length ?? 0}`
+          )
         )
         await onAdded()
         handleClose()
-      } else if (helperRes.error && helperRes.error !== "Авторизация отменена") {
-        toast.error(helperRes.error, `Ошибка входа (${waiting.provider.name})`)
+      } else if (helperRes.error && !/Авторизация отменена|Authorization cancelled/i.test(helperRes.error)) {
+        toast.error(helperRes.error, L(`Ошибка входа (${waiting.provider.name})`, `Sign-in failed (${waiting.provider.name})`))
         setOauthWaiting((prev) =>
           prev && prev.state === waiting.state
             ? {
                 ...prev,
-                statusText: `${helperRes.error}. Нажмите «Открыть в браузере снова» или вставьте итоговый URL вручную ниже.`,
+                statusText: L(
+                  `${helperRes.error}. Нажмите «Открыть в браузере снова» или вставьте итоговый URL вручную ниже.`,
+                  `${helperRes.error}. Click "Open in browser again" or paste the callback URL manually below.`
+                ),
               }
             : prev
         )
       }
     } catch (err) {
       oauthHelperActiveRef.current = false
-      toast.error(err, `Ошибка входа (${waiting.provider.name})`)
+      toast.error(err, L(`Ошибка входа (${waiting.provider.name})`, `Sign-in failed (${waiting.provider.name})`))
     }
   }
 
@@ -361,7 +381,10 @@ export function AddAccountModal({
               if (poll.status === "completed") {
                 deviceFlowActiveRef.current = false
                 toast.success(
-                  `GitHub Copilot подключён! Найдено моделей: ${poll.discoveredModels?.length ?? 0}`
+                  L(
+                    `GitHub Copilot подключён! Найдено моделей: ${poll.discoveredModels?.length ?? 0}`,
+                    `GitHub Copilot connected! Discovered models: ${poll.discoveredModels?.length ?? 0}`
+                  )
                 )
                 await onAdded()
                 handleClose()
@@ -369,13 +392,13 @@ export function AddAccountModal({
               }
               if (poll.status === "expired") {
                 deviceFlowActiveRef.current = false
-                toast.error("Код GitHub истёк, попробуйте ещё раз.")
+                toast.error(L("Код GitHub истёк, попробуйте ещё раз.", "GitHub code expired, please try again."))
                 setDeviceFlow(null)
                 return
               }
               if (poll.status === "error") {
                 deviceFlowActiveRef.current = false
-                toast.error(poll.error || "Ошибка авторизации GitHub Copilot")
+                toast.error(poll.error || L("Ошибка авторизации GitHub Copilot", "GitHub Copilot authentication failed"))
                 setDeviceFlow(null)
                 return
               }
@@ -392,7 +415,7 @@ export function AddAccountModal({
         scheduleNextPoll(pollDelaySec)
       } catch (err) {
         setStartingProviderId(null)
-        toast.error(err, "Ошибка входа через GitHub")
+        toast.error(err, L("Ошибка входа через GitHub", "GitHub sign-in failed"))
       }
       return
     }
@@ -443,7 +466,10 @@ export function AddAccountModal({
               if (poll.status === "completed") {
                 deviceFlowActiveRef.current = false
                 toast.success(
-                  `ZCode (Z.ai) подключён! Найдено моделей: ${poll.discoveredModels?.length ?? 0}`
+                  L(
+                    `ZCode (Z.ai) подключён! Найдено моделей: ${poll.discoveredModels?.length ?? 0}`,
+                    `ZCode (Z.ai) connected! Discovered models: ${poll.discoveredModels?.length ?? 0}`
+                  )
                 )
                 await onAdded()
                 handleClose()
@@ -451,13 +477,13 @@ export function AddAccountModal({
               }
               if (poll.status === "expired") {
                 deviceFlowActiveRef.current = false
-                toast.error("Сессия входа ZCode истекла, попробуйте ещё раз.")
+                toast.error(L("Сессия входа ZCode истекла, попробуйте ещё раз.", "ZCode sign-in session expired, please try again."))
                 setZcodeFlow(null)
                 return
               }
               if (poll.status === "error") {
                 deviceFlowActiveRef.current = false
-                toast.error(poll.error || "Ошибка авторизации ZCode")
+                toast.error(poll.error || L("Ошибка авторизации ZCode", "ZCode authentication failed"))
                 setZcodeFlow(null)
                 return
               }
@@ -471,7 +497,7 @@ export function AddAccountModal({
         scheduleZcodePoll()
       } catch (err) {
         setStartingProviderId(null)
-        toast.error(err, "Ошибка входа в ZCode (Z.ai)")
+        toast.error(err, L("Ошибка входа в ZCode (Z.ai)", "ZCode (Z.ai) sign-in failed"))
       }
       return
     }
@@ -516,15 +542,21 @@ export function AddAccountModal({
         googleGeoWarning: startRes.googleGeoWarning ?? null,
         proxyMode: routeCfg.proxyMode,
         statusText: isPluginAuthCode
-          ? `Открыли ваш системный браузер (${startRes.pluginName || card.name}). Войдите в Google и нажмите «Copy to clipboard» — Lessgravity подхватит код автоматически.`
-          : "Открыли ваш системный браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически.",
+          ? L(
+              `Открыли ваш системный браузер (${startRes.pluginName || card.name}). Войдите в Google и нажмите «Copy to clipboard» — Lessgravity подхватит код автоматически.`,
+              `Opened your system browser (${startRes.pluginName || card.name}). Sign in with Google and click "Copy to clipboard" — Lessgravity will capture the code automatically.`
+            )
+          : L(
+              "Открыли ваш системный браузер. Войдите в аккаунт и нажмите «Разрешить» — Lessgravity подхватит вход автоматически.",
+              "Opened your system browser. Sign in and click Allow — Lessgravity will complete authentication automatically."
+            ),
       }
       setOauthWaiting(nextWaiting)
 
       await runDesktopOAuthListener(nextWaiting)
     } catch (err) {
       setStartingProviderId(null)
-      toast.error(err, `Ошибка авторизации (${card.name})`)
+      toast.error(err, L(`Ошибка авторизации (${card.name})`, `Authentication failed (${card.name})`))
     }
   }
 
@@ -541,12 +573,15 @@ export function AddAccountModal({
         }
       )
       toast.success(
-        `${oauthWaiting.provider.name} подключён! Найдено моделей: ${done.discoveredModels?.length ?? 0}`
+        L(
+          `${oauthWaiting.provider.name} подключён! Найдено моделей: ${done.discoveredModels?.length ?? 0}`,
+          `${oauthWaiting.provider.name} connected! Discovered models: ${done.discoveredModels?.length ?? 0}`
+        )
       )
       await onAdded()
       handleClose()
     } catch (err) {
-      toast.error(err, "Ошибка завершения авторизации")
+      toast.error(err, L("Ошибка завершения авторизации", "Failed to complete authentication"))
     } finally {
       setSubmitting(false)
     }
@@ -571,12 +606,15 @@ export function AddAccountModal({
         },
       })
       toast.success(
-        `${selectedProvider.name} подключён! Подтянуто моделей: ${res.account?.models?.length ?? 0}`
+        L(
+          `${selectedProvider.name} подключён! Подтянуто моделей: ${res.account?.models?.length ?? 0}`,
+          `${selectedProvider.name} connected! Loaded models: ${res.account?.models?.length ?? 0}`
+        )
       )
       await onAdded()
       handleClose()
     } catch (err) {
-      toast.error(err, `Не удалось подключить ${selectedProvider.name}`)
+      toast.error(err, L(`Не удалось подключить ${selectedProvider.name}`, `Failed to connect ${selectedProvider.name}`))
     } finally {
       setSubmitting(false)
     }
@@ -658,10 +696,18 @@ export function AddAccountModal({
       }
 
       if (engineScanError && hostScanError) {
-        setLocalScanError(`Не удалось просканировать локальные API: ${engineScanError}`)
+        setLocalScanError(
+          L(
+            `Не удалось просканировать локальные API: ${engineScanError}`,
+            `Failed to scan local APIs: ${engineScanError}`
+          )
+        )
       } else if (engineScanError) {
         setLocalScanError(
-          `Ошибка проверки доступности на Engine (${engineScanError}). Показаны только результаты локального сканирования ПК.`
+          L(
+            `Ошибка проверки доступности на Engine (${engineScanError}). Показаны только результаты локального сканирования ПК.`,
+            `Engine reachability check failed (${engineScanError}). Showing local PC scan results only.`
+          )
         )
       }
 
@@ -709,12 +755,24 @@ export function AddAccountModal({
         }
 
         const unreachableReason = !isLocalEngine
-          ? "Сервер слушает только 127.0.0.1 на вашем ПК и недоступен с удалённого Engine. Запустите его с --host 0.0.0.0 или используйте локальный Engine."
+          ? L(
+              "Сервер слушает только 127.0.0.1 на вашем ПК и недоступен с удалённого Engine. Запустите его с --host 0.0.0.0 или используйте локальный Engine.",
+              "Server is listening only on 127.0.0.1 on your PC and is unreachable from the remote Engine. Start it with --host 0.0.0.0 or use a local Engine."
+            )
           : engineScanError
-            ? "Сервер найден на этом ПК, но не удалось проверить доступность со стороны Engine."
+            ? L(
+                "Сервер найден на этом ПК, но не удалось проверить доступность со стороны Engine.",
+                "Server found on this PC, but Engine reachability could not be verified."
+              )
             : inDocker
-              ? "Сервер найден на этом ПК, но локальный Docker-контейнер Engine не смог к нему подключиться. Запустите сервер с --host 0.0.0.0 или проверьте host.docker.internal."
-              : "Сервер найден на этом ПК, но Engine не смог к нему подключиться."
+              ? L(
+                  "Сервер найден на этом ПК, но локальный Docker-контейнер Engine не смог к нему подключиться. Запустите сервер с --host 0.0.0.0 или проверьте host.docker.internal.",
+                  "Server found on this PC, but the local Engine Docker container could not reach it. Start the server with --host 0.0.0.0 or verify host.docker.internal."
+                )
+              : L(
+                  "Сервер найден на этом ПК, но Engine не смог к нему подключиться.",
+                  "Server found on this PC, but Engine could not connect to it."
+                )
 
         merged.push({
           ...hs,
@@ -738,7 +796,7 @@ export function AddAccountModal({
       const msg = err instanceof Error ? err.message : String(err)
       setLocalScanError(msg)
       setLocalScannedOnce(true)
-      toast.error(err, "Не удалось просканировать локальные API")
+      toast.error(err, L("Не удалось просканировать локальные API", "Failed to scan local APIs"))
     } finally {
       setScanningLocal(false)
     }
@@ -782,16 +840,22 @@ export function AddAccountModal({
         )
         toast.success(
           res.connected.length > 0
-            ? `Локальный API подключён (${totalOk}) · моделей: ${totalModels}`
-            : `Локальный API обновлён · моделей: ${totalModels}`
+            ? L(
+                `Локальный API подключён (${totalOk}) · моделей: ${totalModels}`,
+                `Local API connected (${totalOk}) · models: ${totalModels}`
+              )
+            : L(
+                `Локальный API обновлён · моделей: ${totalModels}`,
+                `Local API updated · models: ${totalModels}`
+              )
         )
         await onAdded()
         await runLocalApiDiscovery()
       } else if (res.errors?.length) {
-        toast.error(res.errors[0], "Ошибка подключения локального API")
+        toast.error(res.errors[0], L("Ошибка подключения локального API", "Failed to connect local API"))
       }
     } catch (err) {
-      toast.error(err, "Не удалось подключить локальный API")
+      toast.error(err, L("Не удалось подключить локальный API", "Failed to connect local API"))
     } finally {
       setConnectingAllLocal(false)
       setConnectingLocalId(null)
@@ -806,12 +870,15 @@ export function AddAccountModal({
         isShared: isAdmin,
       })
       toast.success(
-        `Импортировано аккаунтов: ${res.imported}${res.errors.length ? ` (ошибок: ${res.errors.length})` : ""}`
+        L(
+          `Импортировано аккаунтов: ${res.imported}${res.errors.length ? ` (ошибок: ${res.errors.length})` : ""}`,
+          `Imported accounts: ${res.imported}${res.errors.length ? ` (errors: ${res.errors.length})` : ""}`
+        )
       )
       await onAdded()
       handleClose()
     } catch (err) {
-      toast.error(err instanceof SyntaxError ? "Неверный формат JSON" : err, "Ошибка импорта")
+      toast.error(err instanceof SyntaxError ? L("Неверный формат JSON", "Invalid JSON format") : err, L("Ошибка импорта", "Import failed"))
     }
   }
 
@@ -820,7 +887,7 @@ export function AddAccountModal({
       <div className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-2xl border border-white/[0.12] bg-[#12131e] shadow-2xl overflow-hidden">
         <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-start sm:items-center justify-between gap-2 shrink-0">
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
-            <h2 className="text-sm font-semibold text-white">Подключить аккаунт</h2>
+            <h2 className="text-sm font-semibold text-white">{L("Подключить аккаунт", "Connect account")}</h2>
             <div className="flex flex-wrap gap-1 bg-[#090a10] p-0.5 rounded-xl border border-white/[0.07]">
               <button
                 type="button"
@@ -829,7 +896,7 @@ export function AddAccountModal({
                   modalTab === "quick" ? "bg-violet-600/35 text-white" : "text-zinc-400"
                 }`}
               >
-                Вход в 1 клик
+                {L("Вход в 1 клик", "1-click sign-in")}
               </button>
               <button
                 type="button"
@@ -838,7 +905,7 @@ export function AddAccountModal({
                   modalTab === "local" ? "bg-emerald-600/35 text-emerald-100" : "text-zinc-400"
                 }`}
               >
-                <Cpu className="w-3 h-3" /> Локальные API
+                <Cpu className="w-3 h-3" /> {L("Локальные API", "Local APIs")}
               </button>
               <button
                 type="button"
@@ -847,7 +914,7 @@ export function AddAccountModal({
                   modalTab === "import" ? "bg-violet-600/35 text-white" : "text-zinc-400"
                 }`}
               >
-                Импорт JSON
+                {L("Импорт JSON", "Import JSON")}
               </button>
             </div>
           </div>
@@ -861,7 +928,7 @@ export function AddAccountModal({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-semibold text-white">Локальные AI-серверы</div>
+                  <div className="text-xs font-semibold text-white">{L("Локальные AI-серверы", "Local AI servers")}</div>
                 </div>
                 <div className="flex items-center gap-2">
                   {localServers.filter((s) => !s.alreadyConnected && s.reachableFromEngine !== false).length >= 2 && (
@@ -880,7 +947,7 @@ export function AddAccountModal({
                       ) : (
                         <PlugZap className="w-3.5 h-3.5" />
                       )}
-                      Подключить все (
+                      {L("Подключить все", "Connect all")} (
                       {localServers.filter((s) => !s.alreadyConnected && s.reachableFromEngine !== false).length})
                     </button>
                   )}
@@ -891,7 +958,7 @@ export function AddAccountModal({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.1] text-[11px] font-medium text-zinc-200 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${scanningLocal ? "animate-spin" : ""}`} />
-                    {scanningLocal ? "Поиск..." : "Найти снова"}
+                    {scanningLocal ? L("Поиск...", "Scanning...") : L("Найти снова", "Scan again")}
                   </button>
                 </div>
               </div>
@@ -906,7 +973,7 @@ export function AddAccountModal({
                       runLocalApiDiscovery(localCustomInput)
                     }
                   }}
-                  placeholder="Порт или URL (8044, http://192.168.1.50:11434)"
+                  placeholder={L("Порт или URL (8044, http://192.168.1.50:11434)", "Port or URL (8044, http://192.168.1.50:11434)")}
                   className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500"
                 />
                 <button
@@ -915,7 +982,7 @@ export function AddAccountModal({
                   onClick={() => runLocalApiDiscovery(localCustomInput)}
                   className="px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-40 text-xs font-medium text-zinc-100 cursor-pointer"
                 >
-                  Проверить
+                  {L("Проверить", "Probe")}
                 </button>
               </div>
 
@@ -931,7 +998,7 @@ export function AddAccountModal({
                     onClick={() => runLocalApiDiscovery()}
                     className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-[10px] font-semibold text-amber-100 cursor-pointer"
                   >
-                    Повторить
+                    {L("Повторить", "Retry")}
                   </button>
                 </div>
               )}
@@ -939,20 +1006,23 @@ export function AddAccountModal({
               {(scanningLocal || !localScannedOnce) && localServers.length === 0 ? (
                 <div className="rounded-2xl border border-white/[0.08] bg-[#0b0c12] p-8 text-center space-y-2.5">
                   <Loader2 className="w-7 h-7 text-emerald-400 animate-spin mx-auto" />
-                  <div className="text-xs font-medium text-zinc-200">Поиск локальных серверов...</div>
+                  <div className="text-xs font-medium text-zinc-200">{L("Поиск локальных серверов...", "Scanning for local servers...")}</div>
                 </div>
               ) : localServers.length === 0 ? (
                 <div className="rounded-2xl border border-white/[0.08] bg-[#0b0c12] p-6 text-center space-y-3">
                   <Cpu className="w-8 h-8 text-zinc-500 mx-auto" />
                   <div className="text-xs font-semibold text-zinc-200">
-                    Запущенных локальных AI-серверов не найдено
+                    {L("Запущенных локальных AI-серверов не найдено", "No running local AI servers found")}
                   </div>
                   <p className="text-[11px] text-zinc-400 max-w-md mx-auto">
-                    Запустите локальный сервер (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM) и нажмите «Найти снова».
+                    {L(
+                      "Запустите локальный сервер (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM) и нажмите «Найти снова».",
+                      "Start a local server (Ollama, LM Studio, llama.cpp, vLLM, MLX-LM) and click Scan again."
+                    )}
                   </p>
                   {localRunningInDocker && (
                     <div className="text-[10px] text-zinc-400 bg-white/[0.04] border border-white/[0.08] rounded-xl px-3 py-2 max-w-md mx-auto">
-                      Docker: сервер должен слушать <code>0.0.0.0</code> (Ollama: <code>OLLAMA_HOST=0.0.0.0</code>).
+                      {L("Docker: сервер должен слушать", "Docker: server must bind to")} <code>0.0.0.0</code> (Ollama: <code>OLLAMA_HOST=0.0.0.0</code>).
                     </div>
                   )}
                 </div>
@@ -963,21 +1033,21 @@ export function AddAccountModal({
                     const isUnreachable = srv.reachableFromEngine === false
                     const sourceBadge = isUnreachable
                       ? {
-                          label: "Только на вашем ПК",
+                          label: L("Только на вашем ПК", "Local PC only"),
                           cls: "bg-amber-500/15 text-amber-300 border-amber-500/35",
                         }
                       : srv.source === "lan"
                         ? {
-                            label: "В локальной сети",
+                            label: L("В локальной сети", "On LAN"),
                             cls: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
                           }
                         : srv.source === "engine" && !isLocalEngine
                           ? {
-                              label: "На сервере Engine",
+                              label: L("На сервере Engine", "On Engine host"),
                               cls: "bg-violet-500/15 text-violet-300 border-violet-500/30",
                             }
                           : {
-                              label: "На этом ПК",
+                              label: L("На этом ПК", "On this PC"),
                               cls: "bg-sky-500/15 text-sky-300 border-sky-500/30",
                             }
                     return (
@@ -998,7 +1068,7 @@ export function AddAccountModal({
                               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300">
                                 {srv.displayUrl}
                               </span>
-                              <span className="text-[10px] text-zinc-500">{srv.latencyMs} мс</span>
+                              <span className="text-[10px] text-zinc-500">{srv.latencyMs} {L("мс", "ms")}</span>
                               <span
                                 className={`inline-flex items-center text-[10px] px-2 py-0.5 rounded-full border font-medium ${sourceBadge.cls}`}
                               >
@@ -1006,16 +1076,16 @@ export function AddAccountModal({
                               </span>
                               {srv.alreadyConnected && (
                                 <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 font-medium">
-                                  <Check className="w-3 h-3" /> Подключено
+                                  <Check className="w-3 h-3" /> {L("Подключено", "Connected")}
                                 </span>
                               )}
                             </div>
                             <div className="text-[11px] text-zinc-400 mt-1">
                               {srv.modelCount > 0
-                                ? `Найдено моделей: ${srv.modelCount}`
+                                ? L(`Найдено моделей: ${srv.modelCount}`, `Models found: ${srv.modelCount}`)
                                 : srv.requiresAuth
-                                  ? "Сервер найден (требуется API-ключ)"
-                                  : "Сервер запущен, но модели ещё не загружены"}
+                                  ? L("Сервер найден (требуется API-ключ)", "Server found (API key required)")
+                                  : L("Сервер запущен, но модели ещё не загружены", "Server running, but no models loaded yet")}
                             </div>
                           </div>
                           <button
@@ -1041,10 +1111,10 @@ export function AddAccountModal({
                               <PlugZap className="w-3.5 h-3.5" />
                             )}
                             {isUnreachable
-                              ? "Недоступен"
+                              ? L("Недоступен", "Unreachable")
                               : srv.alreadyConnected
-                                ? "Обновить"
-                                : "Подключить"}
+                                ? L("Обновить", "Update")
+                                : L("Подключить", "Connect")}
                           </button>
                         </div>
 
@@ -1067,7 +1137,7 @@ export function AddAccountModal({
                             ))}
                             {srv.models.length > 8 && (
                               <span className="text-[10px] px-2 py-0.5 text-zinc-500">
-                                +{srv.models.length - 8} ещё
+                                +{srv.models.length - 8} {L("ещё", "more")}
                               </span>
                             )}
                           </div>
@@ -1080,7 +1150,7 @@ export function AddAccountModal({
                             onChange={(e) =>
                               setLocalApiKeys((prev) => ({ ...prev, [srv.id]: e.target.value }))
                             }
-                            placeholder="API-ключ локального сервера (если задан)..."
+                            placeholder={L("API-ключ локального сервера (если задан)...", "Local server API key (if configured)...")}
                             className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-1.5 text-xs font-mono text-zinc-100"
                           />
                         )}
@@ -1093,14 +1163,15 @@ export function AddAccountModal({
           ) : modalTab === "import" ? (
             <div className="space-y-3">
               <p className="text-xs text-zinc-400">
-                Вставьте JSON из <strong>Antigravity-Manager</strong>,{" "}
-                <code>~/.claude/.credentials.json</code>, <code>codex auth.json</code> или экспорт Lessgravity.
+                {L("Вставьте JSON из", "Paste JSON from")} <strong>Antigravity-Manager</strong>,{" "}
+                <code>~/.claude/.credentials.json</code>, <code>codex auth.json</code>{" "}
+                {L("или экспорт Lessgravity.", "or a Lessgravity export.")}
               </p>
               <textarea
                 rows={8}
                 value={importJson}
                 onChange={(e) => setImportJson(e.target.value)}
-                placeholder="Вставьте JSON сюда..."
+                placeholder={L("Вставьте JSON сюда...", "Paste JSON here...")}
                 className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] p-3 text-xs font-mono text-zinc-100"
               />
               <button
@@ -1109,7 +1180,7 @@ export function AddAccountModal({
                 onClick={handleBatchImport}
                 className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
               >
-                Импортировать
+                {L("Импортировать", "Import")}
               </button>
             </div>
           ) : oauthWaiting ? (
@@ -1117,15 +1188,15 @@ export function AddAccountModal({
               <div className="rounded-2xl border border-violet-500/30 bg-violet-500/[0.07] p-5 text-center space-y-3">
                 <Loader2 className="w-8 h-8 text-violet-400 animate-spin mx-auto" />
                 <div className="text-sm font-semibold text-white">
-                  Вход в {oauthWaiting.provider.name}
+                  {L("Вход в", "Signing in to")} {oauthWaiting.provider.name}
                 </div>
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.1] text-[11px] text-cyan-300">
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   {oauthWaiting.resolvedProxyName
-                    ? `Прокси: ${oauthWaiting.resolvedProxyName}`
+                    ? `${L("Прокси", "Proxy")}: ${oauthWaiting.resolvedProxyName}`
                     : oauthWaiting.proxyMode === "direct"
-                      ? "Напрямую (без прокси)"
-                      : "Прокси из общего пула"}
+                      ? L("Напрямую (без прокси)", "Direct (no proxy)")
+                      : L("Прокси из общего пула", "Proxy from shared pool")}
                 </div>
                 {oauthWaiting.googleGeoWarning && (
                   <div className="mx-auto max-w-md rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2 text-left">
@@ -1150,7 +1221,7 @@ export function AddAccountModal({
                     }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" /> Открыть в браузере снова
+                    <ExternalLink className="w-3.5 h-3.5" /> {L("Открыть в браузере снова", "Open in browser again")}
                   </button>
                   <button
                     type="button"
@@ -1162,7 +1233,7 @@ export function AddAccountModal({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs text-zinc-200 cursor-pointer"
                   >
                     {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    Скопировать ссылку
+                    {L("Скопировать ссылку", "Copy link")}
                   </button>
                 </div>
               </div>
@@ -1170,8 +1241,14 @@ export function AddAccountModal({
               <div className="rounded-xl border border-white/[0.08] bg-[#0b0c12] p-3.5 space-y-2">
                 <div className="text-[11px] text-zinc-400">
                   {oauthWaiting.authMode === "plugin_auth_code"
-                    ? "После нажатия «Copy to clipboard» код подхватится сам — либо вставьте его вручную сюда:"
-                    : "Если браузер на другом устройстве или порт занят — вставьте итоговый URL (или code) после входа:"}
+                    ? L(
+                        "После нажатия «Copy to clipboard» код подхватится сам — либо вставьте его вручную сюда:",
+                        'After clicking "Copy to clipboard", the code will be captured automatically — or paste it manually here:'
+                      )
+                    : L(
+                        "Если браузер на другом устройстве или порт занят — вставьте итоговый URL (или code) после входа:",
+                        "If the browser is on another device or the callback port is busy, paste the final URL (or code) after signing in:"
+                      )}
                 </div>
                 <div className="flex gap-2">
                   <input
@@ -1179,7 +1256,7 @@ export function AddAccountModal({
                     onChange={(e) => setManualCallbackInput(e.target.value)}
                     placeholder={
                       oauthWaiting.authMode === "plugin_auth_code"
-                        ? "Вставьте код авторизации..."
+                        ? L("Вставьте код авторизации...", "Paste authorization code...")
                         : `http://localhost:${oauthWaiting.callbackPort}${oauthWaiting.callbackPath}?code=...`
                     }
                     className="flex-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs font-mono text-zinc-100"
@@ -1190,7 +1267,7 @@ export function AddAccountModal({
                     onClick={handleManualComplete}
                     className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
                   >
-                    Продолжить
+                    {L("Продолжить", "Continue")}
                   </button>
                 </div>
               </div>
@@ -1205,22 +1282,25 @@ export function AddAccountModal({
                   }}
                   className="text-xs text-zinc-400 hover:text-white cursor-pointer"
                 >
-                  ← Выбрать другой сервис
+                  {L("← Выбрать другой сервис", "← Choose another provider")}
                 </button>
               </div>
             </div>
           ) : zcodeFlow ? (
             <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.06] p-6 text-center space-y-4">
               <Loader2 className="w-8 h-8 text-indigo-400 animate-spin mx-auto" />
-              <div className="text-sm font-semibold text-white">Вход в ZCode (Z.ai)</div>
+              <div className="text-sm font-semibold text-white">{L("Вход в ZCode (Z.ai)", "Sign in to ZCode (Z.ai)")}</div>
               {zcodeFlow.resolvedProxyName && (
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.1] text-[11px] text-cyan-300">
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  Прокси: {zcodeFlow.resolvedProxyName}
+                  {L("Прокси", "Proxy")}: {zcodeFlow.resolvedProxyName}
                 </div>
               )}
               <p className="text-xs text-zinc-300 max-w-md mx-auto">
-                Открыли страницу входа Z.ai в вашем системном браузере. Подтвердите вход — Lessgravity автоматически получит токен, активный тариф и модели ZCode.
+                {L(
+                  "Открыли страницу входа Z.ai в вашем системном браузере. Подтвердите вход — Lessgravity автоматически получит токен, активный тариф и модели ZCode.",
+                  "Opened the Z.ai sign-in page in your system browser. Confirm login — Lessgravity will automatically retrieve your token, plan, and ZCode models."
+                )}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
@@ -1228,7 +1308,7 @@ export function AddAccountModal({
                   onClick={() => openUrlInExternalBrowser(zcodeFlow.authorizeUrl)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" /> Открыть в браузере снова
+                  <ExternalLink className="w-3.5 h-3.5" /> {L("Открыть в браузере снова", "Open in browser again")}
                 </button>
                 <button
                   type="button"
@@ -1240,7 +1320,7 @@ export function AddAccountModal({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs text-zinc-200 cursor-pointer"
                 >
                   {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  Скопировать ссылку
+                  {L("Скопировать ссылку", "Copy link")}
                 </button>
               </div>
               <button
@@ -1255,20 +1335,23 @@ export function AddAccountModal({
                 }}
                 className="text-xs text-zinc-400 hover:text-white cursor-pointer"
               >
-                ← Отменить
+                {L("← Отменить", "← Cancel")}
               </button>
             </div>
           ) : deviceFlow ? (
             <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/[0.06] p-6 text-center space-y-4">
-              <div className="text-sm font-semibold text-white">Вход в GitHub Copilot</div>
+              <div className="text-sm font-semibold text-white">{L("Вход в GitHub Copilot", "Sign in to GitHub Copilot")}</div>
               {deviceFlow.resolvedProxyName && (
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.1] text-[11px] text-cyan-300">
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  Прокси: {deviceFlow.resolvedProxyName}
+                  {L("Прокси", "Proxy")}: {deviceFlow.resolvedProxyName}
                 </div>
               )}
               <p className="text-xs text-zinc-300">
-                Код уже скопирован в буфер обмена — вставьте его на открывшейся странице GitHub в вашем браузере:
+                {L(
+                  "Код уже скопирован в буфер обмена — вставьте его на открывшейся странице GitHub в вашем браузере:",
+                  "The code has been copied to your clipboard — paste it on the GitHub page opened in your browser:"
+                )}
               </p>
               <div className="inline-flex items-center gap-3 px-5 py-3 rounded-2xl bg-black/50 border border-white/[0.12]">
                 <span className="text-2xl font-mono font-bold tracking-[0.2em] text-cyan-300">
@@ -1284,7 +1367,7 @@ export function AddAccountModal({
               </div>
               <div className="flex items-center justify-center gap-2 text-xs text-zinc-400">
                 <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
-                Ждём подтверждения...
+                {L("Ждём подтверждения...", "Waiting for confirmation...")}
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
@@ -1292,7 +1375,7 @@ export function AddAccountModal({
                   onClick={() => openUrlInExternalBrowser(deviceFlow.verificationUri)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600/80 hover:bg-cyan-500 text-xs font-semibold text-white cursor-pointer"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" /> Открыть в браузере снова
+                  <ExternalLink className="w-3.5 h-3.5" /> {L("Открыть в браузере снова", "Open in browser again")}
                 </button>
               </div>
               <button
@@ -1307,7 +1390,7 @@ export function AddAccountModal({
                 }}
                 className="text-xs text-zinc-400 hover:text-white cursor-pointer"
               >
-                ← Отменить
+                {L("← Отменить", "← Cancel")}
               </button>
             </div>
           ) : selectedProvider && selectedProvider.authKind === "api_key" ? (
@@ -1329,13 +1412,13 @@ export function AddAccountModal({
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-cyan-300 cursor-pointer"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" /> Получить ключ в браузере
+                    <ExternalLink className="w-3.5 h-3.5" /> {L("Получить ключ в браузере", "Get key in browser")}
                   </button>
                 )}
               </div>
 
               <div>
-                <label className="block text-xs text-zinc-300 mb-1.5">Вставьте API ключ</label>
+                <label className="block text-xs text-zinc-300 mb-1.5">{L("Вставьте API ключ", "Paste API key")}</label>
                 <input
                   autoFocus
                   type="password"
@@ -1344,7 +1427,10 @@ export function AddAccountModal({
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && apiKeyInput.trim()) handleSimpleApiKeyConnect()
                   }}
-                  placeholder="Вставьте ключ — реальный список моделей подгрузится автоматически"
+                  placeholder={L(
+                    "Вставьте ключ — реальный список моделей подгрузится автоматически",
+                    "Paste key — available models will be fetched automatically"
+                  )}
                   className="w-full rounded-xl bg-[#090a10] border border-white/[0.12] px-3.5 py-2.5 text-sm font-mono text-zinc-100 focus:outline-none focus:border-violet-500"
                 />
               </div>
@@ -1356,14 +1442,14 @@ export function AddAccountModal({
                   className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
                 >
                   {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                  Дополнительно (свой Base URL, название, прокси)
+                  {L("Дополнительно (свой Base URL, название, прокси)", "Advanced (custom Base URL, label, proxy)")}
                 </button>
                 {showAdvanced && (
                   <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-[#0b0c12] border border-white/[0.07]">
                     <input
                       value={labelInput}
                       onChange={(e) => setLabelInput(e.target.value)}
-                      placeholder={`Название (по умолч. ${selectedProvider.name})`}
+                      placeholder={L(`Название (по умолч. ${selectedProvider.name})`, `Name (default: ${selectedProvider.name})`)}
                       className="rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
                     />
                     <input
@@ -1377,11 +1463,11 @@ export function AddAccountModal({
                       onChange={(e) => handleChangeLoginRoute(e.target.value)}
                       className="sm:col-span-2 rounded-xl bg-[#090a10] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100"
                     >
-                      <option value="auto">По умолчанию (Auto Canary)</option>
-                      <option value="direct">Нет (напрямую без прокси)</option>
+                      <option value="auto">{L("По умолчанию (Auto Canary)", "Default (Auto Canary)")}</option>
+                      <option value="direct">{L("Нет (напрямую без прокси)", "None (direct without proxy)")}</option>
                       {countryOptions.map(([code, cnt]) => (
                         <option key={code} value={`country:${code}`}>
-                          Страна: {code} ({cnt} узл.)
+                          {L("Страна", "Country")}: {code} ({cnt} {L("узл.", "nodes")})
                         </option>
                       ))}
                       {proxies.map((p) => (
@@ -1400,7 +1486,7 @@ export function AddAccountModal({
                   onClick={() => setSelectedProvider(null)}
                   className="text-xs text-zinc-400 hover:text-white cursor-pointer"
                 >
-                  ← Назад
+                  {L("← Назад", "← Back")}
                 </button>
                 <button
                   type="button"
@@ -1409,7 +1495,7 @@ export function AddAccountModal({
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
                 >
                   {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  Подключить и загрузить модели
+                  {L("Подключить и загрузить модели", "Connect & fetch models")}
                 </button>
               </div>
             </div>
@@ -1418,7 +1504,7 @@ export function AddAccountModal({
               <div>
                 <div className="text-xs font-semibold text-zinc-300 mb-2.5 flex items-center gap-1.5">
                   <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                  Подписки
+                  {L("Подписки", "Subscriptions")}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {PROVIDER_CARDS.filter((c) => c.category === "subscription").map((card) => (
@@ -1442,11 +1528,11 @@ export function AddAccountModal({
                         >
                           {startingProviderId === card.id ? (
                             <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" /> Открытие браузера...
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" /> {L("Открытие браузера...", "Opening browser...")}
                             </>
                           ) : (
                             <>
-                              <ExternalLink className="w-3.5 h-3.5" /> Авторизоваться
+                              <ExternalLink className="w-3.5 h-3.5" /> {L("Авторизоваться", "Sign in")}
                             </>
                           )}
                         </button>
@@ -1458,9 +1544,9 @@ export function AddAccountModal({
                               setBaseUrlInput("https://generativelanguage.googleapis.com")
                             }}
                             className="px-2.5 py-2 rounded-xl bg-black/30 hover:bg-black/50 text-[11px] text-zinc-200 cursor-pointer"
-                            title="Подключить через API-ключ AI Studio"
+                            title={L("Подключить через API-ключ AI Studio", "Connect with an AI Studio API key")}
                           >
-                            Ключ
+                            {L("Ключ", "Key")}
                           </button>
                         )}
                       </div>
@@ -1472,7 +1558,7 @@ export function AddAccountModal({
               <div>
                 <div className="text-xs font-semibold text-zinc-300 mb-2.5 flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-violet-400" />
-                  API-ключи и релеи
+                  {L("API-ключи и релеи", "API keys & relays")}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {PROVIDER_CARDS.filter((c) => c.category !== "subscription").map((card) => (
@@ -1500,7 +1586,7 @@ export function AddAccountModal({
           <div className="px-4 sm:px-5 py-3 border-t border-white/[0.08] bg-[#0d0e17] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0">
             <div className="flex items-center gap-2 text-xs text-zinc-300">
               <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span>Прокси для запросов аккаунта:</span>
+              <span>{L("Прокси для запросов аккаунта:", "Proxy for account requests:")}</span>
             </div>
             <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
               <select
@@ -1508,19 +1594,19 @@ export function AddAccountModal({
                 onChange={(e) => handleChangeLoginRoute(e.target.value)}
                 className="rounded-xl bg-[#090a10] border border-white/[0.12] hover:border-cyan-500/45 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-violet-500 w-full sm:w-auto sm:min-w-[210px] max-w-full cursor-pointer"
               >
-                <option value="auto">По умолчанию: авто-подбор чистого прокси</option>
-                <option value="direct">Нет (напрямую без прокси)</option>
+                <option value="auto">{L("По умолчанию: авто-подбор чистого прокси", "Default: auto-select clean proxy")}</option>
+                <option value="direct">{L("Нет (напрямую без прокси)", "None (direct without proxy)")}</option>
                 {countryOptions.length > 0 && (
-                  <optgroup label="Страна прокси">
+                  <optgroup label={L("Страна прокси", "Proxy country")}>
                     {countryOptions.map(([code, cnt]) => (
                       <option key={code} value={`country:${code}`}>
-                        Страна: {code} ({cnt} узл.)
+                        {L("Страна", "Country")}: {code} ({cnt} {L("узл.", "nodes")})
                       </option>
                     ))}
                   </optgroup>
                 )}
                 {proxies.length > 0 && (
-                  <optgroup label="Конкретный прокси">
+                  <optgroup label={L("Конкретный прокси", "Specific proxy")}>
                     {proxies.map((p) => (
                       <option key={p.id} value={p.id}>
                         [{p.protocol}] {p.name}

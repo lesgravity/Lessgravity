@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir, networkInterfaces } from "node:os"
 import { join, resolve } from "node:path"
 import { promisify } from "node:util"
+import { etr } from "./i18n"
 
 const execFileAsync = promisify(execFile)
 
@@ -641,7 +642,7 @@ ${volumesFooter}`
         ok: false,
         status,
         logs: this.logs.join("\n"),
-        error: status.error || "Docker daemon недоступен",
+        error: status.error || etr("Docker daemon недоступен", "Docker daemon is unavailable"),
       }
     }
 
@@ -677,11 +678,15 @@ ${volumesFooter}`
     )
     if (upRes.code !== 0) {
       const nextStatus = await this.getStatus()
+      const tail = upRes.output.trim().split(/\r?\n/).pop() || "docker compose error"
       return {
         ok: false,
         status: nextStatus,
         logs: this.logs.join("\n"),
-        error: `Не удалось применить сетевые настройки контейнера: ${upRes.output.trim().split(/\r?\n/).pop() || "docker compose error"}`,
+        error: etr(
+          `Не удалось применить сетевые настройки контейнера: ${tail}`,
+          `Failed to apply container network settings: ${tail}`
+        ),
       }
     }
 
@@ -692,7 +697,10 @@ ${volumesFooter}`
         ok: false,
         status: nextStatus,
         logs: this.logs.join("\n"),
-        error: "Контейнер перезапущен, но не ответил на /health за 35 секунд.",
+        error: etr(
+          "Контейнер перезапущен, но не ответил на /health за 35 секунд.",
+          "Container restarted but did not respond to /health within 35 seconds."
+        ),
       }
     }
 
@@ -805,7 +813,7 @@ ${volumesFooter}`
         adminApiKey,
         isLocalDeploy: true,
         logs: this.logs.join("\n"),
-        error: status.error || "Docker daemon недоступен",
+        error: status.error || etr("Docker daemon недоступен", "Docker daemon is unavailable"),
       }
     }
 
@@ -834,7 +842,10 @@ ${volumesFooter}`
             adminApiKey,
             isLocalDeploy: true,
             logs: this.logs.join("\n"),
-            error: "Выберите локальный Docker-образ или укажите его имя",
+            error: etr(
+              "Выберите локальный Docker-образ или укажите его имя",
+              "Select a local Docker image or enter its name"
+            ),
           }
         }
         this.pushLog(`Starting container from local Docker image: ${chosenImage}...`)
@@ -847,7 +858,10 @@ ${volumesFooter}`
             adminApiKey,
             isLocalDeploy: true,
             logs: this.logs.join("\n"),
-            error: `Не удалось запустить локальный образ «${chosenImage}»`,
+            error: etr(
+              `Не удалось запустить локальный образ «${chosenImage}»`,
+              `Failed to start local image "${chosenImage}"`
+            ),
           }
         }
       } else if (localMode === "tar") {
@@ -859,7 +873,10 @@ ${volumesFooter}`
             adminApiKey,
             isLocalDeploy: true,
             logs: this.logs.join("\n"),
-            error: "Выберите существующий .tar файл образа Docker",
+            error: etr(
+              "Выберите существующий .tar файл образа Docker",
+              "Select an existing Docker image .tar file"
+            ),
           }
         }
         this.pushLog(`Loading Docker image archive: ${tarPath}...`)
@@ -871,7 +888,10 @@ ${volumesFooter}`
             adminApiKey,
             isLocalDeploy: true,
             logs: this.logs.join("\n"),
-            error: "Не удалось загрузить Docker-образ из .tar архива",
+            error: etr(
+              "Не удалось загрузить Docker-образ из .tar архива",
+              "Failed to load Docker image from .tar archive"
+            ),
           }
         }
         const loadedMatch =
@@ -888,7 +908,10 @@ ${volumesFooter}`
             adminApiKey,
             isLocalDeploy: true,
             logs: this.logs.join("\n"),
-            error: `Не удалось запустить загруженный образ «${targetImage}»`,
+            error: etr(
+              `Не удалось запустить загруженный образ «${targetImage}»`,
+              `Failed to start loaded image "${targetImage}"`
+            ),
           }
         }
       } else {
@@ -903,8 +926,8 @@ ${volumesFooter}`
             isLocalDeploy: true,
             logs: this.logs.join("\n"),
             error: buildDir
-              ? `В папке ${buildDir} не найден Dockerfile`
-              : "Укажите папку с Dockerfile",
+              ? etr(`В папке ${buildDir} не найден Dockerfile`, `Dockerfile not found in ${buildDir}`)
+              : etr("Укажите папку с Dockerfile", "Specify a folder containing a Dockerfile"),
           }
         }
         this.pushLog(`Building lessgravity-engine locally from ${buildDir}...`)
@@ -921,7 +944,10 @@ ${volumesFooter}`
             adminApiKey,
             isLocalDeploy: true,
             logs: this.logs.join("\n"),
-            error: "Ошибка сборки контейнера (docker compose up --build)",
+            error: etr(
+              "Ошибка сборки контейнера (docker compose up --build)",
+              "Container build failed (docker compose up --build)"
+            ),
           }
         }
       }
@@ -946,7 +972,10 @@ ${volumesFooter}`
             adminApiKey,
             isLocalDeploy: true,
             logs: this.logs.join("\n"),
-            error: "Не удалось собрать и запустить локальный контейнер lessgravity-engine",
+            error: etr(
+              "Не удалось собрать и запустить локальный контейнер lessgravity-engine",
+              "Failed to build and start local lessgravity-engine container"
+            ),
           }
         }
       } else if (pullRes.code !== 0) {
@@ -956,7 +985,10 @@ ${volumesFooter}`
           adminApiKey,
           isLocalDeploy: true,
           logs: this.logs.join("\n"),
-          error: `Не удалось загрузить образ сервера (${image}). Проверьте подключение к интернету или укажите локальный образ.`,
+          error: etr(
+            `Не удалось загрузить образ сервера (${image}). Проверьте подключение к интернету или укажите локальный образ.`,
+            `Failed to pull server image (${image}). Check your internet connection or specify a local image.`
+          ),
         }
       } else {
         const upRes = await this.runStreaming("docker", ["compose", "up", "-d"], this.deployDir)
@@ -967,7 +999,7 @@ ${volumesFooter}`
             adminApiKey,
             isLocalDeploy: true,
             logs: this.logs.join("\n"),
-            error: "Ошибка запуска контейнера (docker compose up)",
+            error: etr("Ошибка запуска контейнера (docker compose up)", "Container start failed (docker compose up)"),
           }
         }
       }
@@ -982,7 +1014,10 @@ ${volumesFooter}`
         adminApiKey,
         isLocalDeploy: true,
         logs: this.logs.join("\n"),
-        error: "Контейнер запущен, но сервер не ответил за 60 секунд.",
+        error: etr(
+          "Контейнер запущен, но сервер не ответил за 60 секунд.",
+          "Container started, but the server did not respond within 60 seconds."
+        ),
       }
     }
 
@@ -1014,7 +1049,7 @@ ${volumesFooter}`
       try {
         const status = await this.getStatus()
         if (!status.installed || !status.daemonRunning) {
-          const errMsg = status.error || "Docker Desktop не запущен"
+          const errMsg = status.error || etr("Docker Desktop не запущен", "Docker Desktop is not running")
           this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
           return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
         }
@@ -1034,7 +1069,7 @@ ${volumesFooter}`
           status: "pulling",
           targetTag: cleanTag,
           image,
-          message: `Загрузка образа ${image}...`,
+          message: etr(`Загрузка образа ${image}...`, `Pulling image ${image}...`),
           error: undefined,
         })
         this.pushLog(`Updating local Lessgravity Engine Docker image to ${image}...`)
@@ -1053,7 +1088,7 @@ ${volumesFooter}`
               status: "building",
               targetTag: cleanTag,
               image,
-              message: "Сборка локального образа сервера...",
+              message: etr("Сборка локального образа сервера...", "Building local server image..."),
             })
             this.pushLog(`docker pull failed (${pullErr.slice(0, 200)}); building local image`)
             this.writeComposeFile({
@@ -1064,15 +1099,21 @@ ${volumesFooter}`
             })
             const buildRes = await this.runStreaming("docker", ["compose", "build"], this.deployDir)
             if (buildRes.code !== 0) {
-              const errMsg = "Не удалось собрать локальный образ сервера"
+              const errMsg = etr("Не удалось собрать локальный образ сервера", "Failed to build local server image")
               this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
               return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
             }
             builtLocally = true
           } else {
             const errMsg = isAuthDenied
-              ? `Образ сервера (${image}) временно недоступен для загрузки. Попробуйте позже или выберите другую версию.`
-              : `Не удалось загрузить образ сервера (${image}). Проверьте подключение к интернету и повторите попытку.`
+              ? etr(
+                  `Образ сервера (${image}) временно недоступен для загрузки. Попробуйте позже или выберите другую версию.`,
+                  `Server image (${image}) is temporarily unavailable. Try again later or pick another version.`
+                )
+              : etr(
+                  `Не удалось загрузить образ сервера (${image}). Проверьте подключение к интернету и повторите попытку.`,
+                  `Failed to pull server image (${image}). Check your internet connection and retry.`
+                )
             this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
             return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
           }
@@ -1097,7 +1138,9 @@ ${volumesFooter}`
           status: "recreating",
           targetTag: cleanTag,
           image,
-          message: builtLocally ? "Запуск собранного контейнера..." : "Перезапуск контейнера с новой версией...",
+          message: builtLocally
+            ? etr("Запуск собранного контейнера...", "Starting newly built container...")
+            : etr("Перезапуск контейнера с новой версией...", "Recreating container with new version..."),
         })
 
         const upRes = await this.runStreaming(
@@ -1106,7 +1149,8 @@ ${volumesFooter}`
           this.deployDir
         )
         if (upRes.code !== 0) {
-          const errMsg = `Не удалось пересоздать контейнер: ${upRes.output.trim().split(/\r?\n/).pop() || "docker compose error"}`
+          const tail = upRes.output.trim().split(/\r?\n/).pop() || "docker compose error"
+          const errMsg = etr(`Не удалось пересоздать контейнер: ${tail}`, `Failed to recreate container: ${tail}`)
           this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
           return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
         }
@@ -1115,11 +1159,17 @@ ${volumesFooter}`
           status: "waiting_health",
           targetTag: cleanTag,
           image,
-          message: "Ожидание запуска Lessgravity Engine и PostgreSQL...",
+          message: etr(
+            "Ожидание запуска Lessgravity Engine и PostgreSQL...",
+            "Waiting for Lessgravity Engine and PostgreSQL..."
+          ),
         })
         const healthy = await this.waitForHealth(url, 60_000)
         if (!healthy) {
-          const errMsg = "Контейнер запущен, но сервер не ответил за 60 секунд."
+          const errMsg = etr(
+            "Контейнер запущен, но сервер не ответил за 60 секунд.",
+            "Container started, but the server did not respond within 60 seconds."
+          )
           this.setUpdateProgress({ status: "error", targetTag: cleanTag, image, message: errMsg, error: errMsg })
           return { ok: false, image, logs: this.logs.join("\n"), error: errMsg }
         }
@@ -1130,7 +1180,7 @@ ${volumesFooter}`
           status: "done",
           targetTag: cleanTag,
           image,
-          message: `Сервер обновлён до ${image}`,
+          message: etr(`Сервер обновлён до ${image}`, `Server updated to ${image}`),
         })
         return { ok: true, image, logs: this.logs.join("\n") }
       } finally {

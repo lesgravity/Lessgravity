@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { createRequire } from "node:module"
 import os from "node:os"
+import { etr } from "./i18n"
 import { basename, dirname, join, relative, resolve } from "node:path"
 
 interface SqliteStatementLike {
@@ -500,7 +501,7 @@ function parseMarkdownChecklistPlan(mdText: string, titleFallback: string, updat
     if (steps.length >= 60) break
   }
   if (steps.length === 0) return undefined
-  return { title: titleFallback || "План", steps, updatedAt }
+  return { title: titleFallback || etr("План", "Plan"), steps, updatedAt }
 }
 
 function convertMessagesToSubagentTranscript(
@@ -852,13 +853,13 @@ function parseClaudeCodeFile(
               }))
               .filter((s) => s.title)
             if (steps.length > 0) {
-              latestPlan = { title: title || "План задач", steps, updatedAt: ts || new Date().toISOString() }
+              latestPlan = { title: title || etr("План задач", "Task Plan"), steps, updatedAt: ts || new Date().toISOString() }
               latestPlanMsgIdx = messages.length
             }
           } else if (tcName === "TaskCreate" && typeof inputObj.subject === "string") {
             const tid = `task_${planTasksById.size + 1}`
             planTasksById.set(tid, { id: tid, title: String(inputObj.subject).slice(0, 240), status: "pending" })
-            latestPlan = { title: title || "План задач", steps: Array.from(planTasksById.values()), updatedAt: ts || new Date().toISOString() }
+            latestPlan = { title: title || etr("План задач", "Task Plan"), steps: Array.from(planTasksById.values()), updatedAt: ts || new Date().toISOString() }
             latestPlanMsgIdx = messages.length
           } else if (tcName === "TaskUpdate" && inputObj.taskId !== undefined) {
             const tid = `task_${String(inputObj.taskId)}`
@@ -866,7 +867,7 @@ function parseClaudeCodeFile(
             if (cur) {
               if (inputObj.status) cur.status = normalizePlanStepStatus(inputObj.status)
               if (typeof inputObj.subject === "string") cur.title = inputObj.subject.slice(0, 240)
-              latestPlan = { title: title || "План задач", steps: Array.from(planTasksById.values()), updatedAt: ts || new Date().toISOString() }
+              latestPlan = { title: title || etr("План задач", "Task Plan"), steps: Array.from(planTasksById.values()), updatedAt: ts || new Date().toISOString() }
               latestPlanMsgIdx = messages.length
             }
           }
@@ -1290,7 +1291,7 @@ function parseCodexFile(
                 }))
                 .filter((s) => s.title)
               if (steps.length > 0) {
-                latestPlan = { title: title || "План Codex", steps, updatedAt: ts || new Date().toISOString() }
+                latestPlan = { title: title || etr("План Codex", "Codex Plan"), steps, updatedAt: ts || new Date().toISOString() }
                 latestPlanMsgIdx = messages.length
               }
             }
@@ -1948,7 +1949,7 @@ function parseAntigravityFile(
           }))
           .filter((s) => s.title)
         if (steps.length > 0) {
-          latestPlan = { title: title || "План шагов", steps, updatedAt: ts || new Date().toISOString() }
+          latestPlan = { title: title || etr("План шагов", "Execution Plan"), steps, updatedAt: ts || new Date().toISOString() }
           latestPlanMsgIdx = messages.length
         }
       } else if (tcName === "ask_question" && Array.isArray(decodedArgs.questions) && !text) {
@@ -2029,7 +2030,7 @@ function parseAntigravityFile(
   if (!latestPlan) {
     const taskMd = safeReadText(join(convDirPath, "task.md"), 256 * 1024)
     if (taskMd) {
-      latestPlan = parseMarkdownChecklistPlan(taskMd, title || "Задачи", lastTs || new Date().toISOString())
+      latestPlan = parseMarkdownChecklistPlan(taskMd, title || etr("Задачи", "Tasks"), lastTs || new Date().toISOString())
       latestPlanMsgIdx = -1
     }
   }
@@ -3495,7 +3496,7 @@ function readOpenCodeStyleDbSession(
         if (steps.length > 0) {
           plan = finalizeImportedPlan(
             {
-              title: "Список задач",
+              title: etr("Список задач", "Task List"),
               steps,
               updatedAt: toIsoTimestamp(todoRows[todoRows.length - 1]?.time_updated, fallbackIso),
             },

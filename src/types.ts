@@ -156,6 +156,7 @@ export interface DesktopBridgeApi {
   cancelOAuthHelper: () => Promise<boolean>
   openExternal: (url: string) => Promise<void>
   openPath: (targetPath: string) => Promise<string>
+  setAppLanguage?: (lang: "ru" | "en") => Promise<{ ok: boolean }>
   showItemInFolder?: (targetPath: string) => Promise<{ ok: boolean; path?: string; error?: string }>
   readLocalFile?: (payload: {
     rawPath: string

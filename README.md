@@ -7,8 +7,13 @@
 <h1 align="center">Lessgravity</h1>
 
 <p align="center">
-  Кросс-ИИ агентная оболочка (Desktop &amp; Web): <strong>Vanilla</strong> + подключаемые харнессы (<strong>Claude Code · Codex · OpenCode · Gemini CLI</strong>),<br>
-  изолированные песочницы, мультивалютные квоты, граф-оркестраторы и полный контроль над <a href="https://github.com/lesgravity/lessgravity-engine">Lessgravity Engine</a> — без SSH.
+  <a href="./README.md"><img src="https://img.shields.io/badge/Language-English-7C3AED?style=for-the-badge" alt="English" /></a>
+  <a href="./README.ru.md"><img src="https://img.shields.io/badge/Язык-Русский-1F2937?style=for-the-badge" alt="Русский" /></a>
+</p>
+
+<p align="center">
+  Cross-AI Agent Shell (Desktop &amp; Web): <strong>Vanilla</strong> + pluggable harnesses (<strong>Claude Code · Codex · OpenCode · Gemini CLI</strong>),<br>
+  isolated sandboxes, multi-currency quotas, graph orchestrators, and full control over <a href="https://github.com/lesgravity/lessgravity-engine">Lessgravity Engine</a> — with zero SSH.
 </p>
 
 <p align="center">
@@ -22,61 +27,61 @@
 </p>
 
 <p align="center">
-  <a href="#возможности">Возможности</a> ·
-  <a href="#быстрый-старт">Быстрый старт</a> ·
-  <a href="#подключение-к-движку">Подключение</a> ·
-  <a href="#сборка-и-релизы">Сборка и релизы</a> ·
-  <a href="#структура-проекта">Структура</a> ·
-  <a href="./CONTRIBUTING.md">Участие</a> ·
-  <a href="#лицензия">Лицензия</a>
+  <a href="#features">Features</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#connecting-to-the-engine">Connect</a> ·
+  <a href="#build-and-releases">Build &amp; Releases</a> ·
+  <a href="#project-structure">Structure</a> ·
+  <a href="./CONTRIBUTING.md">Contributing</a> ·
+  <a href="#license">License</a>
 </p>
 
 ---
 
-**Lessgravity** — десктопное (Electron) и веб-приложение для работы с ИИ-агентами, подписками, локальными LLM, API-ключами, харнессами и изолированными песочницами. Сам агент, единый API-шлюз, пулы аккаунтов, прокси, очереди сообщений и файлы живут в **[Lessgravity Engine](https://github.com/lesgravity/lessgravity-engine)** (Docker + PostgreSQL на вашем ПК или VPS) — поэтому задачи продолжают выполняться 24/7, даже если вы закроете клиент или выключите компьютер.
+**Lessgravity** is a desktop (Electron) and web application for working with AI agents, subscriptions, local LLMs, API keys, agent harnesses, and isolated sandboxes. The agent core, unified API gateway, account pools, proxies, message queues, and workspace files all live in **[Lessgravity Engine](https://github.com/lesgravity/lessgravity-engine)** (Docker + PostgreSQL on your PC or VPS) — so tasks keep running 24/7 even when you close the client or shut down your computer.
 
-## Возможности
+## Features
 
-- **Монолитный интерфейс (RAL 9017 Traffic Black):** единая строгая тёмная палитра с объёмными поверхностями, кинетической физикой нажатий/переходов (`src/motion.ts`), монохромной телеметрией, живыми футерами сообщений и новым фирменным знаком Tensegrity-L — без лишнего визуального и текстового шума.
-- **Платформа харнессов в чате:** выбор агентной оболочки прямо возле селектора моделей — встроенный **Vanilla** (по умолчанию) или устанавливаемые по желанию **Claude Code**, **OpenAI Codex**, **OpenCode**, **Gemini CLI** (в изолированной песочнице Engine или локально на ПК через PC Bridge) с автоподключением официального [lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin). Все харнессы работают через единый шлюз и роутинг моделей движка.
-- **Рабочее пространство агента и субагенты:** проекты и сессии, живой таймлайн шагов и размышлений, трекер плана, интерактивные опросники (`session_ask_user`), субагенты с выбором модели и совместной работой (обмен сообщениями и чтение чатов коллег), очередь *Pull Message* с Drag-and-Drop сортировкой.
-- **Песочница, предпросмотр и терминалы:** нативный предпросмотр изображений/медиа/кода прямо в песочнице, системный Drag-and-Drop файлов из песочницы в чат, Finder/Explorer и любые приложения, постоянные мульти-терминалы с индексацией команд и отображением в стиле нативного терминала.
-- **Несколько ПК и свои настройки:** PC Bridge подключает любое число компьютеров к одному аккаунту, агент видит их список, выбирает нужный и знает, с какого ПК пришёл запрос. Папка проекта — локальная настройка конкретного ПК (пусто = личная память программы). Личные настройки хранятся на сервере и одинаковы в приложении и в браузере; серверные параметры вынесены в раздел «Админка». Веб-версия адаптирована под телефоны.
-- **Плагины и харнессы:** единый раздел для нативных плагинов Lessgravity (`lessgravity-plugin.json`) и контейнеров установленных харнессов со своими нативными плагинами. Автоматическая подгрузка иконок из GitHub, теги/возможности, сортировка поиска (`звёзды / обновление / релевантность / форки`), пагинация и встроенный редактор конфигурации плагинов.
-- **Локальные LLM в 1 клик:** автообнаружение запущенных локальных API (`Ollama`, `LM Studio`, `vLLM`, `llama.cpp` и др.) одновременно на хосте движка и на компьютере пользователя.
-- **Импорт сессий и проектов с ПК:** перенос диалогов и файлов (с копированием рабочих папок в изолированное хранилище) из Claude Code, ZCode, GitHub Copilot, Antigravity IDE, OpenAI Codex CLI и Gemini CLI с дедупликацией.
-- **Дашборд квот и мультивалютная аналитика:** живые квоты (5ч + неделя), балансы, расходы 24ч / 7д / 14д, переключение валют (`$ USD`, `₽ RUB`, `¥ CNY`, `€ EUR`) по живому FX-курсу, учёт кэша промптов и точных кредитов GitHub Copilot.
-- **Граф-оркестраторы и единый каталог моделей:** объединение всех подписок, API и локальных моделей (Antigravity, Claude, Codex, Copilot, Gemini, GLM, Kimi, ZCode, DeepSeek, OpenRouter, xAI, Ollama/Local) с визуальным графом оркестрации (Planner → Worker → Reviewer → Fast).
-- **Консоль аккаунтов и прокси (`sing-box` / `xray`):** внешний OAuth 2.0, строгая изоляция «1 выходной IP на сервис», управление HWID подписок (`x-hwid`), закрепление по стране, Canary-проверка, DoH и правила обхода.
-- **Обновления и управление сервером без SSH:** 2-значные версии (`2.33`…), однократная загрузка и in-place обновление клиента, запуск локального Docker-стека (с хранением данных в хост-папке AppData) и самообновление сервера с автооткатом прямо из настроек (`⌘,`).
+- **Monolith UI (RAL 9017 Traffic Black):** A cohesive, restrained dark aesthetic with tactile layered surfaces, kinetic press/transition physics (`src/motion.ts`), monochrome telemetry, live message footers, and the signature Tensegrity-L mark — free of visual or textual clutter.
+- **In-Chat Harness Platform:** Pick your agent harness right next to the model selector — the built-in **Vanilla** engine (default) or optionally installed **Claude Code**, **OpenAI Codex**, **OpenCode**, and **Gemini CLI** (running inside an isolated Engine sandbox or locally on your PC via PC Bridge), with automatic integration of the official [lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin). Every harness runs through the engine's unified gateway and model routing.
+- **Agent Workspace & Subagents:** Projects and sessions, live timeline of steps and reasoning, plan tracker, interactive prompts (`session_ask_user`), subagents with per-agent model selection and collaboration (messaging and reading peer chats), and a *Pull Message* queue with drag-and-drop reordering.
+- **Sandbox, Previews & Terminals:** Native previews for images, media, and code right inside the sandbox; OS-level drag-and-drop of sandbox files into chat, Finder/Explorer, and any desktop app; and persistent multi-terminals with command indexing and native terminal rendering.
+- **Multi-PC & Synced Personal Settings:** PC Bridge connects any number of computers to a single account — the agent sees the connected machines, selects the right one, and knows which PC sent a request. Project folders are configured per PC (empty = app-managed private workspace). Personal settings are stored on the server and synced across Desktop and Web; server-wide options live in the **Admin** section. The Web UI is mobile-friendly.
+- **Plugins & Harnesses:** A unified hub for native Lessgravity plugins (`lessgravity-plugin.json`) and installed harness containers with their own native plugins. Includes automatic GitHub icon fetching, capability tags, search sorting (`stars / updated / relevance / forks`), pagination, and a built-in plugin configuration editor.
+- **1-Click Local LLMs:** Automatic discovery of running local LLM APIs (`Ollama`, `LM Studio`, `vLLM`, `llama.cpp`, etc.) simultaneously on the Engine host and on the user's PC.
+- **Import Sessions & Projects from PC:** Migrate conversations and files (copying working directories into isolated storage) from Claude Code, ZCode, GitHub Copilot, Antigravity IDE, OpenAI Codex CLI, and Gemini CLI with deduplication.
+- **Quota Dashboard & Multi-Currency Analytics:** Live quotas (5h + weekly), balances, 24h / 7d / 14d spend, live FX currency switching (`$ USD`, `₽ RUB`, `¥ CNY`, `€ EUR`), prompt-cache accounting, and exact GitHub Copilot AI credit tracking.
+- **Graph Orchestrators & Unified Model Catalog:** Unify all subscriptions, APIs, and local models (Antigravity, Claude, Codex, Copilot, Gemini, GLM, Kimi, ZCode, DeepSeek, OpenRouter, xAI, Ollama/Local) with a visual orchestration graph (Planner → Worker → Reviewer → Fast).
+- **Accounts Console & Proxy Router (`sing-box` / `xray`):** External OAuth 2.0, strict "1 egress IP per provider" isolation, subscription HWID control (`x-hwid`), country pinning, Canary probing, DoH, and bypass rules.
+- **Updates & Server Management Without SSH:** Two-part versions (`2.33`…), single-download in-place client updates, local Docker stack launcher (persisting data in the host AppData directory), and one-click server self-updates with automatic rollback directly from Settings (`⌘,`).
 
-## Быстрый старт
+## Quick Start
 
-Нужны **Node.js 22+** и (для локального движка) **Docker Desktop**.
+Requires **Node.js 22+** and (for running the Engine locally) **Docker Desktop**.
 
 ```bash
 git clone https://github.com/lesgravity/Lessgravity.git
 cd Lessgravity
 npm ci
 
-npm run dev:web       # только веб-интерфейс: http://127.0.0.1:5173
-npm run dev           # десктоп-приложение Electron + Vite
+npm run dev:web       # Web UI only: http://127.0.0.1:5173
+npm run dev           # Electron desktop app + Vite
 ```
 
-## Подключение к движку
+## Connecting to the Engine
 
-| Сценарий | Что нужно |
+| Scenario | What You Need |
 | --- | --- |
-| **Локальный Docker** | Docker Desktop запущен → в клиенте «Запустить локально в Docker»; контейнер, PostgreSQL, `.env` и админ-доступ создаются автоматически |
-| **Свой сервер (VPS)** | URL движка (`http://host:8787`) + `LESSGRAVITY_ADMIN_KEY` из `.env` на сервере |
-| **Ограниченный доступ** | URL + User API Key (`lg_usr_...`) с персональными квотами и личными аккаунтами |
+| **Local Docker** | Start Docker Desktop → click "Run Locally in Docker" in the client; the container, PostgreSQL, `.env`, and admin credentials are provisioned automatically |
+| **Self-Hosted Server (VPS)** | Engine URL (`http://host:8787`) + `LESSGRAVITY_ADMIN_KEY` from the server's `.env` |
+| **Restricted User Access** | Engine URL + User API Key (`lg_usr_...`) with per-user quotas and personal accounts |
 
-Поднять движок вручную: см. [lessgravity-engine → Быстрый старт](https://github.com/lesgravity/lessgravity-engine#быстрый-старт).
+To launch the Engine manually, see [lessgravity-engine → Quick Start](https://github.com/lesgravity/lessgravity-engine#quick-start).
 
-## Сборка и релизы
+## Build and Releases
 
 ```bash
-npm run typecheck      # проверка типов React + Electron
+npm run typecheck      # Type-check React + Electron
 npm run build          # vite (web) + tsc (electron) -> dist/, dist-electron/
 
 npm run package:mac    # .dmg / .zip (Apple Silicon, arm64)
@@ -84,54 +89,54 @@ npm run package:win    # .exe (portable)
 npm run package:linux  # AppImage + .deb
 ```
 
-CI (`.github/workflows/release-desktop.yml`) проверяет типы, собирает артефакты Windows / Linux / macOS с 2-значной версией (`v2.33`…), публикует GitHub Release и запускает пересборку встроенного Web UI в Docker-образе `lesgravity/lessgravity-engine`.
+CI (`.github/workflows/release-desktop.yml`) runs type checks, builds Windows / Linux / macOS artifacts using two-part versions (`v2.33`…), publishes a GitHub Release, and triggers a rebuild of the embedded Web UI inside the `lesgravity/lessgravity-engine` Docker image.
 
-## Структура проекта
+## Project Structure
 
 ```text
-├── assets/                   # фирменная иконка Tensegrity-L (icon.png)
-├── build/                    # иконки пакетов (.icns / .ico / .png)
+├── assets/                   # Signature Tensegrity-L icon (icon.png)
+├── build/                    # Packaged app icons (.icns / .ico / .png)
 ├── electron/
-│   ├── main.ts               # окно, IPC, меню, нативный Drag-and-Drop, автообновление
-│   ├── docker-manager.ts     # локальный Docker-стек (Engine + PostgreSQL) и очистка образов
-│   ├── pc-bridge-client.ts   # WebSocket-мост «сервер ↔ ПК», терминалы и запуск харнессов на ПК
-│   ├── pc-file-tools.ts      # токен-эффективные файловые операции на ПК
-│   ├── local-api-scanner.ts  # автообнаружение локальных LLM API на ПК пользователя
-│   ├── session-importer.ts   # сканер и импортёр сессий/проектов сторонних ИИ-клиентов
-│   ├── updater.ts            # проверка и безопасное обновление Desktop-клиента
-│   ├── oauth-helper.ts       # локальный OAuth callback-сервер для системного браузера
-│   ├── plugin-runtime.ts     # загрузка и хранение desktop-ассетов плагинов
-│   └── preload.ts            # безопасный contextBridge
+│   ├── main.ts               # Window lifecycle, IPC, menus, native drag-and-drop, auto-updater
+│   ├── docker-manager.ts     # Local Docker stack (Engine + PostgreSQL) and image cleanup
+│   ├── pc-bridge-client.ts   # Server <-> PC WebSocket bridge, terminals, and local harness runner
+│   ├── pc-file-tools.ts      # Token-efficient file operations on the user's PC
+│   ├── local-api-scanner.ts  # Auto-discovery of local LLM APIs on the user's PC
+│   ├── session-importer.ts   # Scanner & importer for third-party AI client sessions and projects
+│   ├── updater.ts            # Desktop update checks and safe in-place updates
+│   ├── oauth-helper.ts       # Local OAuth callback server for the system browser
+│   ├── plugin-runtime.ts     # Download and storage of desktop plugin assets
+│   └── preload.ts            # Secure contextBridge preload script
 ├── src/
-│   ├── api.ts                # HTTP/WS-клиент движка и форматирование валют
-│   ├── motion.ts             # движок тактильных анимаций и откликов интерфейса
-│   ├── version.ts            # 2-значная версия клиента и проверка MAJOR-совместимости
-│   ├── App.tsx               # навигация, автообновления, палитра команд
+│   ├── api.ts                # Engine HTTP/WS client and currency formatting
+│   ├── motion.ts             # Kinetic animation and tactile interaction engine
+│   ├── version.ts            # Two-part client version and MAJOR compatibility checks
+│   ├── App.tsx               # Navigation, auto-updates, command palette
 │   └── components/
-│       ├── PluginsView.tsx               # Vanilla + контейнеры харнессов, поиск/сортировка, настройки/удаление
-│       ├── SettingsModal.tsx             # единое окно настроек и динамические формы плагинов
-│       ├── DashboardView.tsx + quota/    # дашборд квот и монохромные графики
-│       ├── AccountsView.tsx + accounts/  # аккаунты, локальные API, OAuth, квоты
-│       ├── GatewayView.tsx + orchestrator/ # AI-шлюз, сниппеты и визуальный граф-оркестратор
+│       ├── PluginsView.tsx               # Vanilla + harness containers, search/sort, config/removal
+│       ├── SettingsModal.tsx             # Unified settings modal and dynamic plugin forms
+│       ├── DashboardView.tsx + quota/    # Quota dashboard and monochrome charts
+│       ├── AccountsView.tsx + accounts/  # Accounts, local APIs, OAuth, quotas
+│       ├── GatewayView.tsx + orchestrator/ # AI gateway, snippets, and visual graph orchestrator
 │       ├── ConnectScreen / ProxiesView / MonitorView / AdminView
-│       └── workspace/                    # чат, селектор харнессов, очередь, терминалы, песочница, превью
-└── scripts/                  # запуск Electron и упаковка релизов
+│       └── workspace/                    # Chat, harness selector, queue, terminals, sandbox, previews
+└── scripts/                  # Electron launch and release packaging scripts
 ```
 
-## Ссылки и сообщество
+## Links & Community
 
-- **Серверное ядро:** [lesgravity/lessgravity-engine](https://github.com/lesgravity/lessgravity-engine) · образ [`ghcr.io/lesgravity/lessgravity-engine`](https://github.com/lesgravity/lessgravity-engine/pkgs/container/lessgravity-engine)
-- **Плагин интеграции для харнессов:** [lesgravity/lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin)
-- **Обязательный плагин Antigravity (ставится автоматически):** [lesgravity/antigravity-fix](https://github.com/lesgravity/antigravity-fix)
-- **Telegram-бот (плагин сервера):** [lesgravity/lessgravity-tg-bot](https://github.com/lesgravity/lessgravity-tg-bot)
-- **Скиллы для создания плагинов:** [lesgravity/lessgravity-plugin-skills](https://github.com/lesgravity/lessgravity-plugin-skills)
-- **Релизы клиента:** [GitHub Releases](https://github.com/lesgravity/Lessgravity/releases)
-- **Участие и правила:** [CONTRIBUTING.md](./CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) · [Security Policy](https://github.com/lesgravity/.github/blob/main/SECURITY.md)
+- **Server Engine:** [lesgravity/lessgravity-engine](https://github.com/lesgravity/lessgravity-engine) · image [`ghcr.io/lesgravity/lessgravity-engine`](https://github.com/lesgravity/lessgravity-engine/pkgs/container/lessgravity-engine)
+- **Multi-Harness Integration Plugin:** [lesgravity/lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin)
+- **Required Antigravity Plugin (auto-installed):** [lesgravity/antigravity-fix](https://github.com/lesgravity/antigravity-fix)
+- **Telegram Bot (Server Plugin):** [lesgravity/lessgravity-tg-bot](https://github.com/lesgravity/lessgravity-tg-bot)
+- **Plugin Authoring Skills:** [lesgravity/lessgravity-plugin-skills](https://github.com/lesgravity/lessgravity-plugin-skills)
+- **Client Releases:** [GitHub Releases](https://github.com/lesgravity/Lessgravity/releases)
+- **Contributing & Policies:** [CONTRIBUTING.md](./CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) · [Security Policy](https://github.com/lesgravity/.github/blob/main/SECURITY.md)
 
-## Лицензия
+## License
 
 [MIT](./LICENSE).
 
 ---
 
-Lessgravity — независимый open-source проект и не связан с Anthropic, Google, OpenAI, GitHub или DeepSeek; все торговые марки принадлежат их владельцам.
+Lessgravity is an independent open-source project and is not affiliated with Anthropic, Google, OpenAI, GitHub, or DeepSeek; all trademarks belong to their respective owners.

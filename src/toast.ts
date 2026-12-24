@@ -1,3 +1,5 @@
+import { tr } from "./i18n"
+
 export type ToastKind = "error" | "success" | "info" | "warning" | "loading"
 
 export interface ToastItem {
@@ -186,7 +188,7 @@ function recordHistory(kind: ToastKind, id: string, title: string, description?:
   emitHistory()
 }
 
-export function formatErrorMessage(err: unknown, fallback = "Произошла ошибка"): string {
+export function formatErrorMessage(err: unknown, fallback = tr("Произошла ошибка", "An error occurred")): string {
   const raw =
     typeof err === "string"
       ? err
@@ -198,26 +200,26 @@ export function formatErrorMessage(err: unknown, fallback = "Произошла 
   const clean = raw.trim()
   if (!clean) return fallback
 
-  const exactMap: Record<string, string> = {
-    "Cannot edit another user's account": "Нельзя изменять аккаунт другого пользователя",
-    "Cannot delete another user's account": "Нельзя удалить аккаунт другого пользователя",
-    "Cannot delete built-in root admin": "Нельзя удалить системного администратора",
-    "Forbidden: cannot manage proxies": "Нет прав на управление прокси",
-    "Forbidden": "Недостаточно прав для этого действия",
-    "Unauthorized": "Неверный API-ключ или нет доступа",
-    "Invalid API key": "Неверный API-ключ",
-    "Failed to fetch": "Не удалось подключиться к серверу",
-    "Load failed": "Не удалось подключиться к серверу",
-    "NetworkError when attempting to fetch resource.": "Ошибка сети: сервер недоступен",
+  const exactMap: Record<string, [string, string]> = {
+    "Cannot edit another user's account": ["Нельзя изменять аккаунт другого пользователя", "Cannot edit another user's account"],
+    "Cannot delete another user's account": ["Нельзя удалить аккаунт другого пользователя", "Cannot delete another user's account"],
+    "Cannot delete built-in root admin": ["Нельзя удалить системного администратора", "Cannot delete built-in root admin"],
+    "Forbidden: cannot manage proxies": ["Нет прав на управление прокси", "Insufficient permissions to manage proxies"],
+    "Forbidden": ["Недостаточно прав для этого действия", "Insufficient permissions for this action"],
+    "Unauthorized": ["Неверный API-ключ или нет доступа", "Invalid API key or unauthorized"],
+    "Invalid API key": ["Неверный API-ключ", "Invalid API key"],
+    "Failed to fetch": ["Не удалось подключиться к серверу", "Failed to connect to server"],
+    "Load failed": ["Не удалось подключиться к серверу", "Failed to connect to server"],
+    "NetworkError when attempting to fetch resource.": ["Ошибка сети: сервер недоступен", "Network error: server unreachable"],
   }
 
-  if (exactMap[clean]) return exactMap[clean]
-  if (/^HTTP 401\b/i.test(clean)) return "Неверный API-ключ или сессия истекла (401)"
-  if (/^HTTP 403\b/i.test(clean)) return "Недостаточно прав для этого действия (403)"
-  if (/^HTTP 404\b/i.test(clean)) return "Объект не найден на сервере (404)"
-  if (/^HTTP 5\d\d\b/i.test(clean)) return `Внутренняя ошибка сервера (${clean})`
+  if (exactMap[clean]) return tr(exactMap[clean][0], exactMap[clean][1])
+  if (/^HTTP 401\b/i.test(clean)) return tr("Неверный API-ключ или сессия истекла (401)", "Invalid API key or session expired (401)")
+  if (/^HTTP 403\b/i.test(clean)) return tr("Недостаточно прав для этого действия (403)", "Insufficient permissions for this action (403)")
+  if (/^HTTP 404\b/i.test(clean)) return tr("Объект не найден на сервере (404)", "Resource not found on server (404)")
+  if (/^HTTP 5\d\d\b/i.test(clean)) return tr(`Внутренняя ошибка сервера (${clean})`, `Internal server error (${clean})`)
   if (/^This operation was aborted|^The operation was aborted|^The user aborted a request/i.test(clean)) {
-    return "Превышено время ожидания ответа"
+    return tr("Превышено время ожидания ответа", "Request timed out")
   }
   return clean
 }

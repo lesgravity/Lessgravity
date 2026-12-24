@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { CalendarDays } from "lucide-react"
-import { formatMessageTimestamp } from "../AgentTimeline"
+import { ChevronDown, ChevronUp } from "lucide-react"
+import { useI18n, type ResolvedLanguage } from "../../i18n"
 
 export interface SessionTurnNavItem {
   id: string
@@ -24,82 +24,125 @@ type RailEntry =
       kind: "day"
       key: string
       dayKey: string
-      shortLabel: string
-      fullLabel: string
+      title: string
+      metaLabel: string
+      fullDateLabel: string
       turns: SessionTurnNavItem[]
     }
 
-const MESSAGE_SLOT_PX = 8
+const COMPACT_DIRECT_DOT_LIMIT = 14
+const TRIVIAL_PROMPT_RE =
+  /^(?:продолж\w*|да|ок|окей|пуш\w*|готово|спасибо|понял\w*|ага|угу|дальше|continue|ok|okay|yes|push|go|done|thanks|next)[.!?…\s]*$/i
 
-function cleanTurnPreview(raw: string | undefined): string {
+function cleanTurnPreview(raw: string | undefined, fallback: string): string {
   const cleaned = String(raw || "")
     .replace(/<\/?USER_REQUEST>/gi, "")
     .replace(/\s+/g, " ")
     .trim()
-  return cleaned || "Вложение / пустой запрос"
+  return cleaned || fallback
 }
 
-function getLocalDayInfo(iso: string | undefined): {
-  dayKey: string
-  shortLabel: string
-  fullLabel: string
-} {
-  const ts = iso ? Date.parse(iso) : NaN
-  if (!Number.isFinite(ts)) {
-    return { dayKey: "unknown", shortLabel: "Ранее", fullLabel: "Ранние сообщения" }
-  }
-  const d = new Date(ts)
+function getLocalDayKey(d: Date): string {
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, "0")
   const day = String(d.getDate()).padStart(2, "0")
-  const dayKey = `${y}-${m}-${day}`
-
-  const now = new Date()
-  const isToday =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
-  const yesterday = new Date(now)
-  yesterday.setDate(now.getDate() - 1)
-  const isYesterday =
-    d.getFullYear() === yesterday.getFullYear() &&
-    d.getMonth() === yesterday.getMonth() &&
-    d.getDate() === yesterday.getDate()
-
-  if (isToday) {
-    return { dayKey, shortLabel: "Сегодня", fullLabel: "Сегодня" }
-  }
-  if (isYesterday) {
-    return { dayKey, shortLabel: "Вчера", fullLabel: "Вчера" }
-  }
-  const sameYear = d.getFullYear() === now.getFullYear()
-  const shortLabel = d
-    .toLocaleDateString("ru-RU", { day: "numeric", month: "short" })
-    .replace(/\.$/, "")
-  const fullLabel = d.toLocaleDateString("ru-RU", {
-    day: "numeric",
-    month: "long",
-    ...(sameYear ? {} : { year: "numeric" }),
-  })
-  return { dayKey, shortLabel, fullLabel }
+  return `${y}-${m}-${day}`
 }
 
-function pluralMessagesRu(n: number): string {
-  const mod100 = n % 100
-  const mod10 = n % 10
-  if (mod100 >= 11 && mod100 <= 14) return `${n} сообщ.`
-  if (mod10 === 1) return `${n} сообщ.`
-  return `${n} сообщ.`
+function formatTimeHM(iso: string | undefined, locale: string): string {
+  const ts = iso ? Date.parse(iso) : NaN
+  if (!Number.isFinite(ts)) return ""
+  return new Date(ts).toLocaleTimeString(locale, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+}
+
+function formatDayShortMeta(
+  isoFirst: string | undefined,
+  isoLast: string | undefined,
+  count: number,
+  lang: ResolvedLanguage,
+  locale: string
+): { fullDateLabel: string; metaLabel: string } {
+  const tsFirst = isoFirst ? Date.parse(isoFirst) : NaN
+  const tsLast = isoLast ? Date.parse(isoLast) : NaN
+  const turnsText =
+    lang === "en"
+      ? count === 1
+        ? "1 turn"
+        : `${count} turns`
+      : `${count} сообщ.`
+
+  if (!Number.isFinite(tsFirst)) {
+    const label = lang === "en" ? "Earlier" : "Ранее"
+    return { fullDateLabel: label, metaLabel: `${label} · ${turnsText}` }
+  }
+
+  const dFirst = new Date(tsFirst)
+  const now = new Date()
+  const todayKey = getLocalDayKey(now)
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  const yesterdayKey = getLocalDayKey(yesterday)
+  const key = getLocalDayKey(dFirst)
+  const sameYear = dFirst.getFullYear() === now.getFullYear()
+
+  let dayPart: string
+  let fullDateLabel: string
+  if (key === todayKey) {
+    dayPart = lang === "en" ? "Today" : "Сегодня"
+    fullDateLabel = dayPart
+  } else if (key === yesterdayKey) {
+    dayPart = lang === "en" ? "Yesterday" : "Вчера"
+    fullDateLabel = dayPart
+  } else {
+    dayPart = dFirst.toLocaleDateString(locale, {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      ...(sameYear ? {} : { year: "numeric" }),
+    })
+    fullDateLabel = dFirst.toLocaleDateString(locale, {
+      day: "numeric",
+      month: "long",
+      ...(sameYear ? {} : { year: "numeric" }),
+    })
+  }
+
+  const t1 = formatTimeHM(isoFirst, locale)
+  const t2 = Number.isFinite(tsLast) ? formatTimeHM(isoLast, locale) : ""
+  const timeRange = t1 && t2 && t1 !== t2 ? `${t1} – ${t2}` : t1
+
+  return {
+    fullDateLabel,
+    metaLabel: timeRange ? `${dayPart}, ${timeRange} · ${turnsText}` : `${dayPart} · ${turnsText}`,
+  }
+}
+
+function pickDayTitle(turns: SessionTurnNavItem[], fullDateLabel: string, fallback: string): string {
+  for (const t of turns) {
+    const cleaned = cleanTurnPreview(t.preview, "")
+    if (cleaned.length >= 10 && !TRIVIAL_PROMPT_RE.test(cleaned)) {
+      return cleaned.length > 68 ? `${cleaned.slice(0, 67).trimEnd()}…` : cleaned
+    }
+  }
+  const first = cleanTurnPreview(turns[0]?.preview, "")
+  if (first && !TRIVIAL_PROMPT_RE.test(first)) return first
+  return fullDateLabel || fallback
 }
 
 /**
  * Right-side vertical message navigator:
- * - Individual message ticks occupy at most 50% of the chat-to-composer height.
- * - Older turns beyond that half-height budget collapse into Day markers above a subtle divider.
- * - Hovering a message shows its preview card on the left; hovering a Day opens an interactive
- *   left popover listing all prompts from that day so the user can click any message directly.
- * - Navigation happens strictly on click (never yanks scroll on accidental hover), while mouse
- *   wheel over the rail still scrolls the chat feed smoothly.
+ * - Compact chats render sleek individual message dots.
+ * - Longer multi-day chats collapse earlier days into vertical pill capsules above,
+ *   while keeping today's (or the most recent day's) messages as dots at the bottom.
+ * - The rail itself scrolls smoothly (wheel + top/bottom chevrons + edge fade) when long,
+ *   staying strictly inside the chat viewport above the composer.
+ * - Hovering a Day capsule opens an interactive floating card on the left listing all
+ *   turns from that day with timestamps so you can click directly to any message.
+ * - Navigation occurs strictly on click (hover never yanks scroll).
  */
 export function MessageScrubRail({
   turns,
@@ -108,14 +151,17 @@ export function MessageScrubRail({
   onJumpToSeq,
   loadingOlder = false,
 }: MessageScrubRailProps) {
+  const { lang, locale, L } = useI18n()
   const outerRef = useRef<HTMLDivElement | null>(null)
-  const railRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [viewportHeight, setViewportHeight] = useState<number>(600)
   const [activeSeq, setActiveSeq] = useState<number | null>(null)
   const [hoveredKey, setHoveredKey] = useState<string | null>(null)
   const [popoverOffsetY, setPopoverOffsetY] = useState<number>(0)
+  const [canScrollUp, setCanScrollUp] = useState(false)
+  const [canScrollDown, setCanScrollDown] = useState(false)
 
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -129,12 +175,20 @@ export function MessageScrubRail({
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null
       setHoveredKey(null)
-    }, 260)
+    }, 240)
   }, [clearCloseTimer])
 
   useEffect(() => {
     return () => clearCloseTimer()
   }, [clearCloseTimer])
+
+  const syncTrackScrollEdges = useCallback(() => {
+    const el = trackRef.current
+    if (!el) return
+    const overflow = el.scrollHeight - el.clientHeight > 2
+    setCanScrollUp(overflow && el.scrollTop > 2)
+    setCanScrollDown(overflow && el.scrollTop + el.clientHeight < el.scrollHeight - 2)
+  }, [])
 
   // Measure the available chat height (between chat top and message composer)
   useEffect(() => {
@@ -145,6 +199,7 @@ export function MessageScrubRail({
     const update = () => {
       const h = outer?.clientHeight || container?.clientHeight || 0
       if (h > 0) setViewportHeight(h)
+      syncTrackScrollEdges()
     }
     update()
     if (typeof ResizeObserver === "undefined") {
@@ -155,7 +210,7 @@ export function MessageScrubRail({
     if (outer) ro.observe(outer)
     if (container && container !== outer) ro.observe(container)
     return () => ro.disconnect()
-  }, [scrollContainerRef])
+  }, [scrollContainerRef, syncTrackScrollEdges])
 
   // Keep active indicator synced with the currently visible user prompt in the chat viewport
   const syncActiveFromScroll = useCallback(() => {
@@ -207,11 +262,144 @@ export function MessageScrubRail({
     }
   }, [scrollContainerRef, syncActiveFromScroll, turns.length, loadedMinSeq])
 
-  // Allow mouse-wheel scrolling directly over the right rail (never blocks scrolling inside the left Day popover)
+  // Build rail entries:
+  // - If total messages fit compactly (<= 14) or belong to a single short day, render individual dots.
+  // - When there are many messages: bottom dots = today's messages (or latest day if none today);
+  //   earlier days above collapse into vertical pill capsules!
+  const entries = useMemo<RailEntry[]>(() => {
+    if (turns.length === 0) return []
+
+    const emptyFallback = L("Вложение / пустой запрос", "Attachment / empty prompt")
+    const todayKey = getLocalDayKey(new Date())
+
+    const dayKeyOf = (t: SessionTurnNavItem) => {
+      const ts = t.createdAt ? Date.parse(t.createdAt) : NaN
+      return Number.isFinite(ts) ? getLocalDayKey(new Date(ts)) : "unknown"
+    }
+
+    const uniqueDays = new Set<string>()
+    for (const t of turns) uniqueDays.add(dayKeyOf(t))
+
+    if (turns.length <= COMPACT_DIRECT_DOT_LIMIT && uniqueDays.size <= 1) {
+      return turns.map((turn) => ({ kind: "message", key: `m:${turn.id}`, turn }))
+    }
+
+    const hasTodayTurns = uniqueDays.has(todayKey)
+    const latestDayKey = dayKeyOf(turns[turns.length - 1])
+    const dotDayKey = hasTodayTurns ? todayKey : latestDayKey
+
+    // If all turns belong to a single day (e.g. >14 messages all sent today), keep dots scrollable!
+    if (uniqueDays.size <= 1) {
+      return turns.map((turn) => ({ kind: "message", key: `m:${turn.id}`, turn }))
+    }
+
+    // Separate older days (pills) from today / latest day (dots at the bottom)
+    const dayBuckets = new Map<string, SessionTurnNavItem[]>()
+    const dayOrder: string[] = []
+    const dotTurns: SessionTurnNavItem[] = []
+
+    for (const turn of turns) {
+      const dk = dayKeyOf(turn)
+      if (dk === dotDayKey) {
+        dotTurns.push(turn)
+      } else {
+        let arr = dayBuckets.get(dk)
+        if (!arr) {
+          arr = []
+          dayBuckets.set(dk, arr)
+          dayOrder.push(dk)
+        }
+        arr.push(turn)
+      }
+    }
+
+    const result: RailEntry[] = []
+    for (const dk of dayOrder) {
+      const bucketTurns = dayBuckets.get(dk) || []
+      if (bucketTurns.length === 0) continue
+      const first = bucketTurns[0]
+      const last = bucketTurns[bucketTurns.length - 1]
+      const { fullDateLabel, metaLabel } = formatDayShortMeta(
+        first.createdAt,
+        last.createdAt,
+        bucketTurns.length,
+        lang,
+        locale
+      )
+      result.push({
+        kind: "day",
+        key: `d:${dk}`,
+        dayKey: dk,
+        title: pickDayTitle(bucketTurns, fullDateLabel, emptyFallback),
+        metaLabel,
+        fullDateLabel,
+        turns: bucketTurns,
+      })
+    }
+
+    for (const turn of dotTurns) {
+      result.push({ kind: "message", key: `m:${turn.id}`, turn })
+    }
+
+    return result
+  }, [turns, lang, locale, L])
+
+  // Sync track overflow state whenever entries or viewport height change
   useEffect(() => {
-    const rail = railRef.current
-    if (!rail) return
+    const id = requestAnimationFrame(() => syncTrackScrollEdges())
+    return () => cancelAnimationFrame(id)
+  }, [entries.length, viewportHeight, syncTrackScrollEdges])
+
+  // On initial mount / session switch with long rail, scroll rail to bottom so newest/today dots are immediately visible
+  const lastSessionFirstIdRef = useRef<string | null>(null)
+  const firstTurnId = turns[0]?.id ?? null
+  useEffect(() => {
+    const el = trackRef.current
+    if (!el || entries.length === 0) return
+    if (lastSessionFirstIdRef.current !== firstTurnId) {
+      lastSessionFirstIdRef.current = firstTurnId
+      el.scrollTop = el.scrollHeight
+      syncTrackScrollEdges()
+    }
+  }, [entries.length, firstTurnId, syncTrackScrollEdges])
+
+  // Keep active pill/dot scrolled into view inside the rail when user scrolls the chat
+  useEffect(() => {
+    if (activeSeq === null) return
+    const track = trackRef.current
+    if (!track || track.scrollHeight <= track.clientHeight + 2) return
+    const activeEntry = entries.find((e) =>
+      e.kind === "message"
+        ? e.turn.seq === activeSeq
+        : e.turns.some((t) => t.seq === activeSeq)
+    )
+    if (!activeEntry) return
+    const btn = track.querySelector<HTMLElement>(`[data-rail-key="${CSS.escape(activeEntry.key)}"]`)
+    if (!btn) return
+    const tRect = track.getBoundingClientRect()
+    const bRect = btn.getBoundingClientRect()
+    if (bRect.top < tRect.top + 22 || bRect.bottom > tRect.bottom - 22) {
+      btn.scrollIntoView({ block: "nearest", behavior: "smooth" })
+    }
+  }, [activeSeq, entries])
+
+  // Wheel over the rail: scroll the rail itself when it overflows; otherwise scroll the chat feed smoothly
+  useEffect(() => {
+    const track = trackRef.current
+    if (!track) return
     const onWheel = (e: WheelEvent) => {
+      const overflows = track.scrollHeight > track.clientHeight + 2
+      if (overflows) {
+        const atTop = track.scrollTop <= 1 && e.deltaY < 0
+        const atBottom = track.scrollTop + track.clientHeight >= track.scrollHeight - 1 && e.deltaY > 0
+        if (!atTop && !atBottom) {
+          e.preventDefault()
+          const dy = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaY
+          track.scrollTop += dy
+          syncTrackScrollEdges()
+          return
+        }
+      }
       const container = scrollContainerRef.current
       if (!container) return
       e.preventDefault()
@@ -223,65 +411,23 @@ export function MessageScrubRail({
             : e.deltaY
       container.scrollTop += deltaY
     }
-    rail.addEventListener("wheel", onWheel, { passive: false })
-    return () => rail.removeEventListener("wheel", onWheel)
-  }, [scrollContainerRef])
+    track.addEventListener("wheel", onWheel, { passive: false })
+    return () => track.removeEventListener("wheel", onWheel)
+  }, [scrollContainerRef, syncTrackScrollEdges])
 
-  // Half-height budget rule:
-  // Up to 50% of chat-to-composer height shows individual message ticks (newest prompts);
-  // everything older than that half-height budget collapses into Day ticks above the divider.
-  const { dayEntries, messageEntries, allEntries } = useMemo(() => {
-    const halfHeightPx = Math.max(120, Math.floor(viewportHeight * 0.5))
-    const maxMessageSlots = Math.max(6, Math.floor((halfHeightPx - 16) / MESSAGE_SLOT_PX))
-
-    if (turns.length <= maxMessageSlots) {
-      const msgs: Extract<RailEntry, { kind: "message" }>[] = turns.map((turn) => ({
-        kind: "message",
-        key: `m:${turn.id}`,
-        turn,
-      }))
-      return { dayEntries: [] as Extract<RailEntry, { kind: "day" }>[], messageEntries: msgs, allEntries: msgs as RailEntry[] }
-    }
-
-    const splitIdx = turns.length - maxMessageSlots
-    const olderTurns = turns.slice(0, splitIdx)
-    const recentTurns = turns.slice(splitIdx)
-
-    const grouped = new Map<string, Extract<RailEntry, { kind: "day" }>>()
-    const days: Extract<RailEntry, { kind: "day" }>[] = []
-    for (const turn of olderTurns) {
-      const info = getLocalDayInfo(turn.createdAt)
-      let bucket = grouped.get(info.dayKey)
-      if (!bucket) {
-        bucket = {
-          kind: "day",
-          key: `d:${info.dayKey}`,
-          dayKey: info.dayKey,
-          shortLabel: info.shortLabel,
-          fullLabel: info.fullLabel,
-          turns: [],
-        }
-        grouped.set(info.dayKey, bucket)
-        days.push(bucket)
-      }
-      bucket.turns.push(turn)
-    }
-
-    const msgs: Extract<RailEntry, { kind: "message" }>[] = recentTurns.map((turn) => ({
-      kind: "message",
-      key: `m:${turn.id}`,
-      turn,
-    }))
-    return {
-      dayEntries: days,
-      messageEntries: msgs,
-      allEntries: [...days, ...msgs] as RailEntry[],
-    }
-  }, [turns, viewportHeight])
+  const scrollTrackBy = useCallback(
+    (delta: number) => {
+      const el = trackRef.current
+      if (!el) return
+      el.scrollBy({ top: delta, behavior: "smooth" })
+      setTimeout(syncTrackScrollEdges, 180)
+    },
+    [syncTrackScrollEdges]
+  )
 
   const hoveredEntry = useMemo(
-    () => (hoveredKey ? allEntries.find((e) => e.key === hoveredKey) || null : null),
-    [allEntries, hoveredKey]
+    () => (hoveredKey ? entries.find((e) => e.key === hoveredKey) || null : null),
+    [entries, hoveredKey]
   )
 
   const handleHoverEntry = useCallback(
@@ -293,8 +439,8 @@ export function MessageScrubRail({
       const outerRect = outer.getBoundingClientRect()
       const elRect = el.getBoundingClientRect()
       const centerRel = elRect.top + elRect.height / 2 - (outerRect.top + outerRect.height / 2)
-      const estHalfPopover = entry.kind === "day" ? 155 : 44
-      const maxShift = Math.max(0, outerRect.height / 2 - estHalfPopover - 8)
+      const estHalfPopover = entry.kind === "day" ? 165 : 46
+      const maxShift = Math.max(0, outerRect.height / 2 - estHalfPopover - 10)
       setPopoverOffsetY(Math.max(-maxShift, Math.min(maxShift, Math.round(centerRel))))
     },
     [clearCloseTimer]
@@ -314,82 +460,92 @@ export function MessageScrubRail({
 
   if (turns.length < 2) return null
 
-  const hoveredMsgTs =
-    hoveredEntry?.kind === "message" ? formatMessageTimestamp(hoveredEntry.turn.createdAt) : null
+  const emptyFallback = L("Вложение / пустой запрос", "Attachment / empty prompt")
+  const trackMaxHeight = Math.max(160, Math.min(viewportHeight - 64, Math.floor(viewportHeight * 0.78)))
+
+  // Soft vertical edge fade mask matching the reference UI when scrollable
+  const maskImage =
+    canScrollUp && canScrollDown
+      ? "linear-gradient(to bottom, transparent 0px, black 22px, black calc(100% - 22px), transparent 100%)"
+      : canScrollUp
+        ? "linear-gradient(to bottom, transparent 0px, black 22px, black 100%)"
+        : canScrollDown
+          ? "linear-gradient(to bottom, black 0px, black calc(100% - 22px), transparent 100%)"
+          : undefined
 
   return (
     <div
       ref={outerRef}
-      className="hidden sm:flex absolute right-1.5 top-2 bottom-2 z-50 items-center select-none pointer-events-none"
+      className="hidden sm:flex absolute right-1.5 top-3 bottom-3 z-40 items-center select-none pointer-events-none"
     >
-      {/* Left floating preview (single message) OR interactive day message picker */}
+      {/* Left floating preview (single today message) OR interactive Day card */}
       {hoveredEntry && (
         <div
           onMouseEnter={clearCloseTimer}
           onMouseLeave={scheduleClosePopover}
-          className={hoveredEntry.kind === "day" ? "pointer-events-auto pr-2" : "pointer-events-none pr-2"}
+          className={hoveredEntry.kind === "day" ? "pointer-events-auto pr-2.5" : "pointer-events-none pr-2.5"}
           style={{
             transform: `translateY(${popoverOffsetY}px)`,
             transition: "transform 90ms ease-out",
           }}
         >
           {hoveredEntry.kind === "message" ? (
-            <div className="w-[268px] max-w-[44vw] rounded-xl border border-white/[0.15] bg-[#11121a]/96 backdrop-blur-xl px-3 py-2 shadow-2xl shadow-black/85">
-              <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 mb-1 whitespace-nowrap">
-                <span className="text-zinc-200 font-semibold shrink-0 whitespace-nowrap">
+            <div className="w-[300px] max-w-[46vw] rounded-2xl border border-white/[0.11] bg-[#18191f]/96 backdrop-blur-xl px-3.5 py-2.5 shadow-2xl shadow-black/80">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-400 mb-1 whitespace-nowrap">
+                <span className="text-zinc-200 font-medium shrink-0">
                   #{hoveredEntry.turn.index} / {turns.length}
                 </span>
-                <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+                <div className="flex items-center gap-2 shrink-0">
                   {loadingOlder && (
-                    <span className="text-[10px] text-zinc-400 whitespace-nowrap">Загрузка…</span>
+                    <span className="text-[10px] text-zinc-400">{L("Загрузка…", "Loading…")}</span>
                   )}
-                  {hoveredMsgTs && (
-                    <span className="text-zinc-400 whitespace-nowrap">{hoveredMsgTs.short}</span>
+                  {formatTimeHM(hoveredEntry.turn.createdAt, locale) && (
+                    <span className="text-zinc-500 tabular-nums">
+                      {formatTimeHM(hoveredEntry.turn.createdAt, locale)}
+                    </span>
                   )}
                 </div>
               </div>
-              <div className="text-xs text-zinc-100 leading-snug line-clamp-2 break-words">
-                {cleanTurnPreview(hoveredEntry.turn.preview)}
+              <div className="text-[13px] text-zinc-100 leading-snug line-clamp-2 break-words">
+                {cleanTurnPreview(hoveredEntry.turn.preview, emptyFallback)}
               </div>
             </div>
           ) : (
-            <div className="w-[304px] max-w-[50vw] rounded-xl border border-white/[0.15] bg-[#11121a]/96 backdrop-blur-xl shadow-2xl shadow-black/85 overflow-hidden">
-              <div className="px-3 py-2 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-white/[0.025]">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <CalendarDays className="w-3.5 h-3.5 text-violet-300 shrink-0" />
-                  <span className="text-xs font-semibold text-zinc-100 truncate">
-                    {hoveredEntry.fullLabel}
-                  </span>
+            <div className="w-[356px] max-w-[54vw] rounded-2xl border border-white/[0.11] bg-[#18191f]/96 backdrop-blur-xl px-4 py-3.5 shadow-2xl shadow-black/85 overflow-hidden">
+              <div className="min-w-0">
+                <div className="text-[15px] font-semibold text-zinc-100 leading-snug truncate">
+                  {hoveredEntry.title}
                 </div>
-                <span className="text-[10px] font-mono text-zinc-400 shrink-0 whitespace-nowrap">
-                  {loadingOlder ? "Загрузка…" : pluralMessagesRu(hoveredEntry.turns.length)}
-                </span>
+                <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-zinc-400 tabular-nums">
+                  <span className="truncate">{hoveredEntry.metaLabel}</span>
+                  {loadingOlder && (
+                    <span className="text-[10px] text-zinc-400 shrink-0">
+                      {L("Загрузка…", "Loading…")}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="max-h-[min(320px,54vh)] overflow-y-auto p-1 space-y-0.5">
+              <div className="mt-3 max-h-[min(320px,52vh)] overflow-y-auto space-y-0.5 -mx-2 px-1">
                 {hoveredEntry.turns.map((turn) => {
                   const isTurnActive = activeSeq === turn.seq
-                  const ts = formatMessageTimestamp(turn.createdAt)
-                  const timeOnly = ts ? ts.short.split(",").pop()?.trim() || ts.short : ""
+                  const hm = formatTimeHM(turn.createdAt, locale)
                   return (
                     <button
                       key={turn.id}
                       type="button"
                       onClick={() => handleJump(turn.seq, true)}
-                      className={`w-full text-left rounded-lg px-2.5 py-1.5 transition cursor-pointer ${
+                      className={`w-full text-left flex items-baseline gap-3 rounded-lg px-2 py-1.5 transition cursor-pointer ${
                         isTurnActive
-                          ? "bg-violet-500/20 border border-violet-400/35 text-white"
-                          : "border border-transparent hover:bg-white/[0.07] text-zinc-200"
+                          ? "bg-white/[0.1] text-white"
+                          : "hover:bg-white/[0.06] text-zinc-200 hover:text-white"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 mb-0.5">
-                        <span className={isTurnActive ? "text-violet-200 font-semibold" : "text-zinc-300"}>
-                          #{turn.index}
-                        </span>
-                        {timeOnly && <span className="text-zinc-500">{timeOnly}</span>}
-                      </div>
-                      <div className="text-[11px] leading-snug line-clamp-2 break-words text-zinc-100">
-                        {cleanTurnPreview(turn.preview)}
-                      </div>
+                      <span className="text-xs font-mono text-zinc-500 shrink-0 w-[38px] tabular-nums">
+                        {hm || `#${turn.index}`}
+                      </span>
+                      <span className="text-[13px] leading-snug truncate flex-1 min-w-0">
+                        {cleanTurnPreview(turn.preview, emptyFallback)}
+                      </span>
                     </button>
                   )
                 })}
@@ -399,98 +555,123 @@ export function MessageScrubRail({
         </div>
       )}
 
-      {/* Interactive vertical tick rail strictly clamped within chat viewport */}
+      {/* Sleek vertical rail with top/bottom scroll chevrons, vertical day capsules, and today message dots */}
       <div
-        ref={railRef}
         onMouseEnter={clearCloseTimer}
         onMouseLeave={scheduleClosePopover}
         role="navigation"
-        aria-label="Навигация по сообщениям в чате"
-        className={`pointer-events-auto max-h-full flex flex-col items-end py-1.5 px-1 rounded-full border transition-colors duration-150 overflow-y-auto ${
+        aria-label={L("Навигация по сообщениям в чате", "Chat message navigator")}
+        className={`pointer-events-auto flex flex-col items-center py-1 px-0.5 rounded-full border transition-colors duration-150 ${
           hoveredKey !== null
-            ? "bg-[#12131c]/90 border-white/[0.14] shadow-xl shadow-black/70 backdrop-blur-md"
-            : "bg-transparent border-transparent hover:bg-[#12131c]/75"
+            ? "bg-[#14151c]/88 border-white/[0.1] shadow-xl shadow-black/70 backdrop-blur-md"
+            : "bg-transparent border-transparent hover:bg-[#14151c]/65"
         }`}
-        style={{
-          maxHeight: Math.max(180, viewportHeight - 16),
-          scrollbarWidth: "none",
-        }}
       >
-        {dayEntries.map((day) => {
-          const isHovered = hoveredKey === day.key
-          const containsActive = activeSeq !== null && day.turns.some((t) => t.seq === activeSeq)
-          const widthClass = isHovered ? "w-6" : containsActive ? "w-[18px]" : "w-3.5"
-          const colorClass = isHovered
-            ? "bg-violet-300 shadow-[0_0_8px_rgba(196,181,253,0.8)]"
-            : containsActive
-              ? "bg-violet-300/90"
-              : "bg-violet-400/55"
-          return (
-            <button
-              key={day.key}
-              type="button"
-              onMouseEnter={(e) => handleHoverEntry(day, e.currentTarget)}
-              onClick={() => {
-                const target =
-                  (activeSeq !== null && day.turns.find((t) => t.seq === activeSeq)) ||
-                  day.turns[0]
-                if (target) handleJump(target.seq)
-              }}
-              aria-label={`${day.fullLabel} (${day.turns.length})`}
-              className="w-7 h-[10px] shrink-0 flex items-center justify-end pr-0.5 cursor-pointer focus:outline-none"
-            >
-              <span
-                className={`block rounded-full h-[4px] transition-all duration-100 ${widthClass} ${colorClass}`}
-              />
-            </button>
-          )
-        })}
-
-        {dayEntries.length > 0 && messageEntries.length > 0 && (
-          <div className="w-4 my-1 h-px bg-white/[0.16] shrink-0 mr-0.5" />
+        {(canScrollUp || canScrollDown) && (
+          <button
+            type="button"
+            onClick={() => scrollTrackBy(-140)}
+            disabled={!canScrollUp}
+            aria-label={L("Прокрутить список вверх", "Scroll list up")}
+            className={`w-6 h-5 flex items-center justify-center rounded-full transition ${
+              canScrollUp
+                ? "text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                : "text-zinc-700/40 cursor-default"
+            }`}
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
         )}
 
-        {messageEntries.map((entry, idx) => {
-          const turn = entry.turn
-          const isHovered = hoveredKey === entry.key
-          const hoveredMsgIdx =
-            hoveredEntry?.kind === "message"
-              ? messageEntries.findIndex((m) => m.key === hoveredEntry.key)
-              : -1
-          const isNearHovered = hoveredMsgIdx >= 0 && Math.abs(hoveredMsgIdx - idx) === 1
-          const isActive = activeSeq === turn.seq
-          const isLoaded = loadedMinSeq === null || turn.seq >= loadedMinSeq
+        <div
+          ref={trackRef}
+          onScroll={syncTrackScrollEdges}
+          className="flex flex-col items-center overflow-y-auto py-1"
+          style={{
+            maxHeight: trackMaxHeight,
+            scrollbarWidth: "none",
+            WebkitMaskImage: maskImage,
+            maskImage,
+          }}
+        >
+          {entries.map((entry) => {
+            if (entry.kind === "day") {
+              const isHovered = hoveredKey === entry.key
+              const containsActive = activeSeq !== null && entry.turns.some((t) => t.seq === activeSeq)
+              return (
+                <button
+                  key={entry.key}
+                  data-rail-key={entry.key}
+                  type="button"
+                  onMouseEnter={(e) => handleHoverEntry(entry, e.currentTarget)}
+                  onClick={() => {
+                    const target =
+                      (activeSeq !== null && entry.turns.find((t) => t.seq === activeSeq)) ||
+                      entry.turns[0]
+                    if (target) handleJump(target.seq)
+                  }}
+                  aria-label={`${entry.fullDateLabel} (${entry.turns.length})`}
+                  className="w-6 h-[19px] shrink-0 flex items-center justify-center cursor-pointer focus:outline-none"
+                >
+                  <span
+                    className={`block rounded-full transition-all duration-120 ${
+                      isHovered
+                        ? "w-[5px] h-[14px] bg-zinc-100 shadow-[0_0_8px_rgba(255,255,255,0.5)]"
+                        : containsActive
+                          ? "w-[5px] h-[13px] bg-zinc-200"
+                          : "w-[4px] h-[12px] bg-zinc-600/80 hover:bg-zinc-400"
+                    }`}
+                  />
+                </button>
+              )
+            }
 
-          const widthClass = isHovered
-            ? "w-5"
-            : isNearHovered
-              ? "w-3.5"
-              : isActive
-                ? "w-4"
-                : "w-2.5"
-          const colorClass = isHovered
-            ? "bg-white shadow-[0_0_8px_rgba(255,255,255,0.65)]"
-            : isActive
-              ? "bg-zinc-200"
-              : isLoaded
-                ? "bg-zinc-500/70"
-                : "bg-zinc-700/55"
+            const turn = entry.turn
+            const isHovered = hoveredKey === entry.key
+            const isActive = activeSeq === turn.seq
+            const isLoaded = loadedMinSeq === null || turn.seq >= loadedMinSeq
 
-          return (
-            <button
-              key={entry.key}
-              type="button"
-              onMouseEnter={(e) => handleHoverEntry(entry, e.currentTarget)}
-              onClick={() => handleJump(turn.seq)}
-              aria-label={`Сообщение #${turn.index}`}
-              className="w-7 h-[8px] shrink-0 flex items-center justify-end pr-0.5 cursor-pointer focus:outline-none"
-            >
-              <span
-                className={`block rounded-full h-[3px] transition-all duration-100 ${widthClass} ${colorClass}`}
-              />
-            </button>
-          )
-        })}
+            return (
+              <button
+                key={entry.key}
+                data-rail-key={entry.key}
+                type="button"
+                onMouseEnter={(e) => handleHoverEntry(entry, e.currentTarget)}
+                onClick={() => handleJump(turn.seq)}
+                aria-label={L(`Сообщение #${turn.index}`, `Message #${turn.index}`)}
+                className="w-6 h-[11px] shrink-0 flex items-center justify-center cursor-pointer focus:outline-none"
+              >
+                <span
+                  className={`block rounded-full transition-all duration-120 ${
+                    isHovered
+                      ? "w-[6px] h-[6px] bg-white shadow-[0_0_8px_rgba(255,255,255,0.65)]"
+                      : isActive
+                        ? "w-[6px] h-[6px] bg-zinc-100"
+                        : isLoaded
+                          ? "w-[5px] h-[5px] bg-zinc-500/80"
+                          : "w-[5px] h-[5px] bg-zinc-700/70"
+                  }`}
+                />
+              </button>
+            )
+          })}
+        </div>
+
+        {(canScrollUp || canScrollDown) && (
+          <button
+            type="button"
+            onClick={() => scrollTrackBy(140)}
+            disabled={!canScrollDown}
+            aria-label={L("Прокрутить список вниз", "Scroll list down")}
+            className={`w-6 h-5 flex items-center justify-center rounded-full transition ${
+              canScrollDown
+                ? "text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                : "text-zinc-700/40 cursor-default"
+            }`}
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
     </div>
   )

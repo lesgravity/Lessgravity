@@ -32,6 +32,7 @@ import { readLocalUiPreferences, type UiPreferences } from "../theme"
 import type { SessionMessage } from "../types"
 import { copyText, downloadFromSrc, openContextMenu } from "./ContextMenu"
 import { MarkdownContent } from "./MarkdownContent"
+import { getLang, getLocale, tr, useI18n } from "../i18n"
 
 export interface LiveToolEvent {
   toolCallId: string
@@ -163,7 +164,8 @@ export function formatMessageTimestamp(iso?: string | null): { short: string; fu
     d.getDate() === now.getDate()
   const hh = String(d.getHours()).padStart(2, "0")
   const mm = String(d.getMinutes()).padStart(2, "0")
-  const full = d.toLocaleString("ru-RU", {
+  const loc = getLocale()
+  const full = d.toLocaleString(loc, {
     year: "numeric",
     month: "long",
     day: "numeric",
@@ -175,7 +177,7 @@ export function formatMessageTimestamp(iso?: string | null): { short: string; fu
     return { short: `${hh}:${mm}`, full }
   }
   const monthShort = d
-    .toLocaleDateString("ru-RU", { day: "numeric", month: "short" })
+    .toLocaleDateString(loc, { day: "numeric", month: "short" })
     .replace(/\.$/, "")
   return { short: `${monthShort}, ${hh}:${mm}`, full }
 }
@@ -197,7 +199,8 @@ export function formatHarnessBadgeLabel(harness?: string | null): string {
   }
 }
 
-function pluralStepsRu(n: number): string {
+function pluralSteps(n: number): string {
+  if (getLang() === "en") return `${n} ${n === 1 ? "step" : "steps"}`
   const mod100 = n % 100
   const mod10 = n % 10
   if (mod100 >= 11 && mod100 <= 14) return `${n} шагов`
@@ -206,7 +209,8 @@ function pluralStepsRu(n: number): string {
   return `${n} шагов`
 }
 
-function pluralFilesRu(n: number): string {
+function pluralFiles(n: number): string {
+  if (getLang() === "en") return `${n} ${n === 1 ? "file" : "files"}`
   const mod100 = n % 100
   const mod10 = n % 10
   if (mod100 >= 11 && mod100 <= 14) return `${n} файлов`
@@ -428,19 +432,19 @@ function extractStepDiff(
 
 function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return ""
-  if (ms < 1000) return `${Math.round(ms)}мс`
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}с`
+  if (ms < 1000) return `${Math.round(ms)}${tr("мс", "ms")}`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}${tr("с", "s")}`
   const m = Math.floor(ms / 60_000)
   const s = Math.round((ms % 60_000) / 1000)
-  return `${m}м ${s}с`
+  return `${m}${tr("м", "m")} ${s}${tr("с", "s")}`
 }
 
 function formatLiveElapsedMs(ms: number): string {
   const safe = Math.max(0, Number.isFinite(ms) ? ms : 0)
-  if (safe < 60_000) return `${(safe / 1000).toFixed(1)}с`
+  if (safe < 60_000) return `${(safe / 1000).toFixed(1)}${tr("с", "s")}`
   const m = Math.floor(safe / 60_000)
   const s = Math.floor((safe % 60_000) / 1000)
-  return `${m}м ${s}с`
+  return `${m}${tr("м", "m")} ${s}${tr("с", "s")}`
 }
 
 function truncateText(s: string, max: number): string {
@@ -512,7 +516,7 @@ function describeToolAction(
   const res = safeParseJson(resultRaw)
   const cleanName = normalizeToolName(name)
   const isPc = cleanName.startsWith("pc_")
-  const prefix = isPc ? "ПК · " : ""
+  const prefix = isPc ? tr("ПК · ", "PC · ") : ""
 
   let title = cleanName
   let target = ""
@@ -525,7 +529,7 @@ function describeToolAction(
     case "list_dir":
     case "list":
     case "LS":
-      title = `${prefix}Просмотр файлов`
+      title = `${prefix}${tr("Просмотр файлов", "List files")}`
       target = pickArgStr(args, "path", "DirectoryPath", "file_path") || "."
       icon = "folder"
       break
@@ -536,21 +540,23 @@ function describeToolAction(
     case "Read":
     case "read":
     case "cat":
-      title = `${prefix}Чтение файла`
+      title = `${prefix}${tr("Чтение файла", "Read file")}`
       target = pickArgStr(args, "path", "Path", "AbsolutePath", "file_path", "filePath", "target")
       icon = "read"
       break
     case "sandbox_read_files":
     case "pc_read_files":
-      title = `${prefix}Пакетное чтение`
-      target = Array.isArray(args.files) ? `${args.files.length} файл.` : ""
+      title = `${prefix}${tr("Пакетное чтение", "Batch read")}`
+      target = Array.isArray(args.files)
+        ? `${args.files.length} ${tr("файл.", args.files.length === 1 ? "file" : "files")}`
+        : ""
       icon = "read"
       break
     case "sandbox_file_outline":
     case "pc_file_outline":
     case "view_file_outline":
     case "view_code_item":
-      title = `${prefix}Структура файла`
+      title = `${prefix}${tr("Структура файла", "File outline")}`
       target = pickArgStr(args, "path", "Path", "AbsolutePath", "File", "file_path")
       icon = "read"
       break
@@ -561,21 +567,21 @@ function describeToolAction(
     case "create_file":
     case "Write":
     case "write":
-      title = `${prefix}Запись файла`
+      title = `${prefix}${tr("Запись файла", "Write file")}`
       target = pickArgStr(args, "path", "Path", "TargetFile", "file_path", "filePath")
       icon = "write"
       break
     case "pc_copy_to_sandbox":
-      title = "ПК → Песочница"
+      title = tr("ПК → Песочница", "PC → Sandbox")
       target = pickArgStr(args, "path", "file_path")
       icon = "write"
       break
     case "sandbox_apply_patch":
     case "pc_apply_patch":
-      title = `${prefix}Применение патча`
+      title = `${prefix}${tr("Применение патча", "Apply patch")}`
       target =
         pickArgStr(args, "path", "Path", "TargetFile", "file_path", "filePath", "target") ||
-        (Array.isArray(res?.appliedFiles) ? pluralFilesRu(res.appliedFiles.length) : "")
+        (Array.isArray(res?.appliedFiles) ? pluralFiles(res.appliedFiles.length) : "")
       icon = "edit"
       break
     case "sandbox_edit_file":
@@ -592,32 +598,32 @@ function describeToolAction(
     case "replace_in_file":
     case "file_change":
     case "replace":
-      title = `${prefix}Редактирование файла`
+      title = `${prefix}${tr("Редактирование файла", "Edit file")}`
       target = pickArgStr(args, "path", "Path", "TargetFile", "file_path", "filePath", "target")
       icon = "edit"
       break
     case "session_temp_write":
-      title = "Врем. файл · Запись"
+      title = tr("Врем. файл · Запись", "Temp file · Write")
       target = String(args.filename || "")
       icon = "write"
       break
     case "session_temp_read":
-      title = "Врем. файл · Чтение"
+      title = tr("Врем. файл · Чтение", "Temp file · Read")
       target = String(args.filename || "")
       icon = "read"
       break
     case "session_temp_list":
-      title = "Врем. папка · Список"
+      title = tr("Врем. папка · Список", "Temp folder · List")
       target = "AppData"
       icon = "folder"
       break
     case "session_temp_delete":
-      title = "Врем. файл · Удаление"
+      title = tr("Врем. файл · Удаление", "Temp file · Delete")
       target = String(args.filename || "")
       icon = "delete"
       break
     case "session_set_title":
-      title = "Название сессии"
+      title = tr("Название сессии", "Session title")
       target = truncateText(String(args.title || ""), 60)
       icon = "edit"
       break
@@ -628,15 +634,15 @@ function describeToolAction(
     case "TaskCreate":
     case "TaskUpdate":
     case "update_plan":
-      title = "План выполнения"
+      title = tr("План выполнения", "Execution plan")
       target = truncateText(
         pickArgStr(args, "title", "subject", "explanation") ||
           (Array.isArray(args.steps)
-            ? `${args.steps.length} шаг.`
+            ? `${args.steps.length} ${tr("шаг.", args.steps.length === 1 ? "step" : "steps")}`
             : Array.isArray(args.todos)
-              ? `${args.todos.length} задач.`
+              ? `${args.todos.length} ${tr("задач.", args.todos.length === 1 ? "task" : "tasks")}`
               : Array.isArray(args.plan)
-                ? `${args.plan.length} шаг.`
+                ? `${args.plan.length} ${tr("шаг.", args.plan.length === 1 ? "step" : "steps")}`
                 : ""),
         60
       )
@@ -647,16 +653,16 @@ function describeToolAction(
     case "exit_plan_mode":
       title =
         name === "enter_plan_mode"
-          ? "Режим планирования"
+          ? tr("Режим планирования", "Plan mode")
           : name === "exit_plan_mode"
-            ? "Утверждение плана"
-            : "Фокус работы"
+            ? tr("Утверждение плана", "Approve plan")
+            : tr("Фокус работы", "Work focus")
       target = truncateText(pickArgStr(args, "focus", "reason", "plan"), 64)
       icon = "plan"
       break
     case "session_ask_user":
     case "ask_question":
-      title = "Уточнение у пользователя"
+      title = tr("Уточнение у пользователя", "Ask user")
       target = truncateText(
         String(
           args.title ||
@@ -669,17 +675,17 @@ function describeToolAction(
       icon = "plan"
       break
     case "followg_project_inspect":
-      title = "Структура проекта"
+      title = tr("Структура проекта", "Project structure")
       target = String(args.path || ".")
       icon = "folder"
       break
     case "followg_sync_paths":
-      title = "Синхронизация файлов"
+      title = tr("Синхронизация файлов", "Sync files")
       target = Array.isArray(args.paths) ? truncateText(args.paths.map(String).join(", "), 60) : ""
       icon = "folder"
       break
     case "followg_ignore_add":
-      title = "Правила .ignoreg"
+      title = tr("Правила .ignoreg", ".ignoreg rules")
       target = Array.isArray(args.patterns) ? truncateText(args.patterns.map(String).join(", "), 60) : ""
       icon = "edit"
       break
@@ -687,13 +693,13 @@ function describeToolAction(
     case "pc_delete_file":
     case "delete_file":
     case "rm":
-      title = `${prefix}Удаление файла`
+      title = `${prefix}${tr("Удаление файла", "Delete file")}`
       target = pickArgStr(args, "path", "Path", "file_path")
       icon = "delete"
       break
     case "terminal_exec":
     case "terminal_run":
-      title = `${args.target === "pc" ? "ПК · " : ""}Команда`
+      title = `${args.target === "pc" ? tr("ПК · ", "PC · ") : ""}${tr("Команда", "Command")}`
       target = truncateText(
         pickArgStr(args, "toolSummary", "description", "CommandLine", "command", "cmd", "input"),
         70
@@ -709,7 +715,7 @@ function describeToolAction(
     case "exec_command":
     case "shell":
     case "execute_command":
-      title = `${prefix}Команда`
+      title = `${prefix}${tr("Команда", "Command")}`
       target = truncateText(
         pickArgStr(args, "toolSummary", "description", "CommandLine", "command", "cmd", "input"),
         70
@@ -728,7 +734,7 @@ function describeToolAction(
     case "find_by_name":
     case "Glob":
     case "glob":
-      title = `${prefix}Поиск по коду`
+      title = `${prefix}${tr("Поиск по коду", "Code search")}`
       target = truncateText(
         pickArgStr(args, "query", "Query", "pattern", "Pattern", "SearchPath", "path"),
         60
@@ -745,16 +751,16 @@ function describeToolAction(
     case "webfetch":
       title =
         cleanName === "pc_fetch_localhost" || cleanName === "pc_http_probe"
-          ? "ПК · Localhost"
+          ? tr("ПК · Localhost", "PC · Localhost")
           : cleanName === "search_web" || cleanName === "WebSearch" || cleanName === "websearch"
-            ? "Веб-поиск"
-            : "Чтение страницы"
+            ? tr("Веб-поиск", "Web search")
+            : tr("Чтение страницы", "Read page")
       target = truncateText(pickArgStr(args, "query", "url", "Url"), 64)
       icon = "web"
       break
     case "subagent_create":
     case "define_subagent":
-      title = "Создан субагент"
+      title = tr("Создан субагент", "Subagent created")
       target = truncateText(
         [args.role, args.name, args.Name].filter((x) => typeof x === "string" && x.trim()).join(" · "),
         64
@@ -763,18 +769,18 @@ function describeToolAction(
       break
     case "subagent_list":
     case "manage_subagents":
-      title = "Субагенты и модели"
+      title = tr("Субагенты и модели", "Subagents & models")
       target = ""
       icon = "cpu"
       break
     case "subagent_read_chat":
-      title = "Чтение чата субагента"
+      title = tr("Чтение чата субагента", "Read subagent chat")
       target = truncateText(String(args.subagent_id || args.agent_name || ""), 64)
       icon = "cpu"
       break
     case "subagent_send_message":
     case "send_message":
-      title = "Сообщение субагенту"
+      title = tr("Сообщение субагенту", "Message subagent")
       target = truncateText(
         [args.to || args.Recipient ? `→ ${args.to || args.Recipient}` : "", args.message || args.Message]
           .filter((x) => typeof x === "string" && x.trim())
@@ -784,7 +790,7 @@ function describeToolAction(
       icon = "cpu"
       break
     case "subagent_read_messages":
-      title = "Сообщения субагентов"
+      title = tr("Сообщения субагентов", "Subagent messages")
       target = ""
       icon = "cpu"
       break
@@ -793,7 +799,7 @@ function describeToolAction(
     case "Task":
     case "Agent":
     case "spawn_agent":
-      title = "Субагент"
+      title = tr("Субагент", "Subagent")
       target = truncateText(
         [
           args.Role || args.role || args.subagent_type || args.TypeName || args.agent_name || args.description || args.task,
@@ -806,12 +812,14 @@ function describeToolAction(
       icon = "cpu"
       break
     case "agent_delegate_parallel":
-      title = "Параллельные субагенты"
-      target = Array.isArray(args.tasks) ? `${args.tasks.length} задач(и)` : ""
+      title = tr("Параллельные субагенты", "Parallel subagents")
+      target = Array.isArray(args.tasks)
+        ? `${args.tasks.length} ${tr("задач(и)", args.tasks.length === 1 ? "task" : "tasks")}`
+        : ""
       icon = "cpu"
       break
     case "system_error":
-      title = "Системная ошибка"
+      title = tr("Системная ошибка", "System error")
       target = ""
       icon = "terminal"
       break
@@ -829,35 +837,35 @@ function describeToolAction(
     if (res) {
       if (res.ok === false || (typeof res.error === "string" && res.error.trim())) {
         failed = true
-        summary = truncateText(String(res.error || "ошибка"), 48)
+        summary = truncateText(String(res.error || tr("ошибка", "error")), 48)
       } else if (typeof res.steps === "number" && typeof res.agent === "string") {
         const dur = typeof res.durationMs === "number" && res.durationMs > 0 ? ` · ${formatDurationMs(res.durationMs)}` : ""
         const mdl = typeof res.model === "string" && res.model ? ` · ${res.model}` : ""
-        summary = `${pluralStepsRu(res.steps)}${mdl}${dur}`
+        summary = `${pluralSteps(res.steps)}${mdl}${dur}`
       } else if (Array.isArray(res.results) && typeof res.succeeded === "number") {
-        summary = `${res.succeeded}/${res.results.length} готово`
+        summary = `${res.succeeded}/${res.results.length} ${tr("готово", "done")}`
       } else if (res.subagent && typeof res.subagent === "object") {
         const sa = res.subagent as { toolPreset?: string; model?: string }
         summary = [sa.toolPreset, sa.model].filter(Boolean).join(" · ")
       } else if (typeof res.completed === "number" && typeof res.total === "number") {
         summary = `${res.completed}/${res.total}`
       } else if (Array.isArray(res.appliedFiles)) {
-        summary = res.appliedFiles.length === 0 ? "без изменений" : pluralFilesRu(res.appliedFiles.length)
+        summary = res.appliedFiles.length === 0 ? tr("без изменений", "no changes") : pluralFiles(res.appliedFiles.length)
       } else if (Array.isArray(res.files)) {
-        summary = res.files.length === 0 ? "пусто" : pluralFilesRu(res.files.length)
+        summary = res.files.length === 0 ? tr("пусто", "empty") : pluralFiles(res.files.length)
       } else if (typeof res.exitCode === "number") {
         failed = res.exitCode !== 0
         summary = `exit ${res.exitCode}`
       } else if (typeof res.bytes === "number") {
-        summary = `${res.bytes} Б`
+        summary = `${res.bytes} ${tr("Б", "B")}`
       } else if (typeof res.content === "string") {
         const lines = res.content.split("\n").length
-        summary = `${lines} стр.`
+        summary = `${lines} ${tr("стр.", lines === 1 ? "line" : "lines")}`
       } else if (typeof res.status === "number") {
         failed = res.status >= 400
         summary = `HTTP ${res.status}`
       } else if (res.ok === true) {
-        summary = "готово"
+        summary = tr("готово", "done")
       }
     } else if (resultRaw.trim()) {
       summary = truncateText(resultRaw, 36)
@@ -1433,14 +1441,14 @@ export function groupSessionMessages(
     const liveStatusLabel =
       live.liveStage?.label ||
       (live.sessionStatus === "awaiting_pc_approval"
-        ? "Ожидает подтверждения доступа к ПК..."
+        ? tr("Ожидает подтверждения доступа к ПК...", "Awaiting PC access approval...")
         : runningTool && runningTool.kind === "tool"
-          ? `Выполняет: ${runningTool.title}${runningTool.target ? ` (${runningTool.target})` : ""}`
+          ? `${tr("Выполняет:", "Running:")} ${runningTool.title}${runningTool.target ? ` (${runningTool.target})` : ""}`
           : live.streamingThinking
-            ? "Модель размышляет..."
+            ? tr("Модель размышляет...", "Model is thinking...")
             : live.streamingText
-              ? "Формирование ответа..."
-              : "Ожидание ответа от API...")
+              ? tr("Формирование ответа...", "Generating response...")
+              : tr("Ожидание ответа от API...", "Waiting for API response..."))
 
     const finalCreatedAt = finalMessage ? new Date(finalMessage.createdAt).getTime() : 0
     const rawWallDelta =
@@ -1558,14 +1566,14 @@ export function groupSessionMessages(
     const liveStatusLabel =
       live.liveStage?.label ||
       (live.sessionStatus === "awaiting_pc_approval"
-        ? "Ожидает подтверждения доступа к ПК..."
+        ? tr("Ожидает подтверждения доступа к ПК...", "Awaiting PC access approval...")
         : firstLiveTool
-          ? `Выполняет: ${describeToolAction(firstLiveTool.name, JSON.stringify(firstLiveTool.args || {}), null).title}`
+          ? `${tr("Выполняет:", "Running:")} ${describeToolAction(firstLiveTool.name, JSON.stringify(firstLiveTool.args || {}), null).title}`
           : live.streamingThinking
-            ? "Модель размышляет..."
+            ? tr("Модель размышляет...", "Model is thinking...")
             : live.streamingText
-              ? "Формирование ответа..."
-              : "Ожидание ответа от API...")
+              ? tr("Формирование ответа...", "Generating response...")
+              : tr("Ожидание ответа от API...", "Waiting for API response..."))
 
     const lastUserTs =
       lastEntry && lastEntry.kind === "user" ? Date.parse(lastEntry.message.createdAt) : 0
@@ -1691,6 +1699,7 @@ export function AgentTurnCard({
   onOpenFile,
   onInspectSubagent,
 }: AgentTurnCardProps) {
+  const { L, locale } = useI18n()
   useDisplayCurrency()
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => readLocalUiPreferences())
   useEffect(() => {
@@ -1785,21 +1794,23 @@ export function AgentTurnCard({
   const summaryHeaderText = (() => {
     if (turn.isLive) {
       const base = turn.liveStage?.label || turn.liveStatusLabel
-      return toolCount > 0 ? `${base} · ${pluralStepsRu(toolCount)}` : base
+      return toolCount > 0 ? `${base} · ${pluralSteps(toolCount)}` : base
     }
     if (hasThinkingOnly) {
       const totalChars = turn.steps.reduce(
         (acc, s) => (s.kind === "thinking" ? acc + s.text.length : acc),
         0
       )
-      return `Размышления (${totalChars} симв.)`
+      return `${L("Размышления", "Reasoning")} (${totalChars} ${L("симв.", "chars")})`
     }
     const parts: string[] = []
-    if (toolCount > 0) parts.push(pluralStepsRu(toolCount))
+    if (toolCount > 0) parts.push(pluralSteps(toolCount))
     if (thoughtCount > 0) {
-      parts.push(thoughtCount === 1 ? "размышления" : `${thoughtCount} размышл.`)
+      parts.push(
+        thoughtCount === 1 ? L("размышления", "reasoning") : `${thoughtCount} ${L("размышл.", "thoughts")}`
+      )
     }
-    return `Ход действий · ${parts.join(" · ") || pluralStepsRu(turn.steps.length)}`
+    return `${L("Ход действий", "Activity")} · ${parts.join(" · ") || pluralSteps(turn.steps.length)}`
   })()
 
   const actionAnchor = turn.finalMessage || turn.firstMessage
@@ -1849,7 +1860,7 @@ export function AgentTurnCard({
     liveMetadataItems.push({
       key: "live_elapsed",
       node: (
-        <span className="inline-flex items-center gap-0.5 text-zinc-300" title="Время выполнения">
+        <span className="inline-flex items-center gap-0.5 text-zinc-300" title={L("Время выполнения", "Elapsed time")}>
           <Clock className="w-2.5 h-2.5 text-violet-400" />
           {formatLiveElapsedMs(liveTurnElapsedMs)}
         </span>
@@ -1861,7 +1872,10 @@ export function AgentTurnCard({
         node: (
           <span
             className="text-zinc-400"
-            title={`Завершённые шаги: ${turn.metrics.inputTokens}↓ / ${turn.metrics.outputTokens}↑ · Поток: ~${liveStreamEstTok} tok`}
+            title={L(
+              `Завершённые шаги: ${turn.metrics.inputTokens}↓ / ${turn.metrics.outputTokens}↑ · Поток: ~${liveStreamEstTok} tok`,
+              `Completed steps: ${turn.metrics.inputTokens}↓ / ${turn.metrics.outputTokens}↑ · Stream: ~${liveStreamEstTok} tok`
+            )}
           >
             ~{formatTokens(totalTok + liveStreamEstTok)} tok
             <span className="text-zinc-600 ml-1">
@@ -1886,7 +1900,10 @@ export function AgentTurnCard({
       liveMetadataItems.push({
         key: "live_tokens",
         node: (
-          <span className="text-zinc-400" title="Оценка сгенерированных токенов в реальном времени">
+          <span
+            className="text-zinc-400"
+            title={L("Оценка сгенерированных токенов в реальном времени", "Estimated tokens generated in real time")}
+          >
             ~{formatTokens(liveStreamEstTok)} tok
           </span>
         ),
@@ -1895,13 +1912,17 @@ export function AgentTurnCard({
     if (toolCount > 0) {
       liveMetadataItems.push({
         key: "live_tools",
-        node: <span className="text-zinc-400">{pluralStepsRu(toolCount)}</span>,
+        node: <span className="text-zinc-400">{pluralSteps(toolCount)}</span>,
       })
     }
     if (turn.metrics.llmSteps > 0) {
       liveMetadataItems.push({
         key: "live_calls",
-        node: <span className="text-zinc-500">{turn.metrics.llmSteps} вызов.</span>,
+        node: (
+          <span className="text-zinc-500">
+            {turn.metrics.llmSteps} {L("вызов.", turn.metrics.llmSteps === 1 ? "call" : "calls")}
+          </span>
+        ),
       })
     }
     if (turn.metrics.costUsd > 0) {
@@ -1914,7 +1935,10 @@ export function AgentTurnCard({
       liveMetadataItems.push({
         key: "live_account",
         node: (
-          <span className="text-zinc-500 truncate max-w-[160px]" title={`Аккаунт: ${turn.metrics.accountLabel}`}>
+          <span
+            className="text-zinc-500 truncate max-w-[160px]"
+            title={`${L("Аккаунт:", "Account:")} ${turn.metrics.accountLabel}`}
+          >
             {turn.metrics.accountLabel}
           </span>
         ),
@@ -1942,7 +1966,7 @@ export function AgentTurnCard({
       node: (
         <span
           className="text-violet-300/85"
-          title={`Задействованные роли оркестратора: ${turn.metrics.orchestratorRoles.join(" → ")}`}
+          title={`${L("Задействованные роли оркестратора:", "Orchestrator roles used:")} ${turn.metrics.orchestratorRoles.join(" → ")}`}
         >
           {turn.metrics.orchestratorRoles.join(" → ")}
         </span>
@@ -1953,7 +1977,7 @@ export function AgentTurnCard({
     metadataItems.push({
       key: "duration",
       node: (
-        <span className="inline-flex items-center gap-0.5 text-zinc-400" title="Время выполнения ответа">
+        <span className="inline-flex items-center gap-0.5 text-zinc-400" title={L("Время выполнения ответа", "Response duration")}>
           <Clock className="w-2.5 h-2.5 text-zinc-500" />
           {durationLabel}
         </span>
@@ -1966,8 +1990,8 @@ export function AgentTurnCard({
       node: (
         <span
           className="inline-flex items-center text-zinc-400"
-          title={`Вход: ${turn.metrics.inputTokens} · Выход: ${turn.metrics.outputTokens}${
-            turn.metrics.cachedTokens > 0 ? ` · Кэш: ${turn.metrics.cachedTokens}` : ""
+          title={`${L("Вход:", "Input:")} ${turn.metrics.inputTokens} · ${L("Выход:", "Output:")} ${turn.metrics.outputTokens}${
+            turn.metrics.cachedTokens > 0 ? ` · ${L("Кэш:", "Cache:")} ${turn.metrics.cachedTokens}` : ""
           }`}
         >
           {formatTokens(totalTok)} tok
@@ -1977,9 +2001,9 @@ export function AgentTurnCard({
           {cachedPct > 0 && (
             <span
               className="ml-1.5 px-1 py-0.2 rounded bg-amber-500/10 text-amber-300/90"
-              title={`Прочитано из кэша промпта: ${formatTokens(turn.metrics.cachedTokens)} tok`}
+              title={`${L("Прочитано из кэша промпта:", "Read from prompt cache:")} ${formatTokens(turn.metrics.cachedTokens)} tok`}
             >
-              ⚡{cachedPct}% кэш
+              ⚡{cachedPct}% {L("кэш", "cache")}
             </span>
           )}
         </span>
@@ -1990,8 +2014,8 @@ export function AgentTurnCard({
     metadataItems.push({
       key: "chars_fallback",
       node: (
-        <span className="text-zinc-500" title="Размер ответа (без телеметрии токенов)">
-          {fallbackChars.toLocaleString("ru-RU")} симв.
+        <span className="text-zinc-500" title={L("Размер ответа (без телеметрии токенов)", "Response size (no token telemetry)")}>
+          {fallbackChars.toLocaleString(locale)} {L("симв.", "chars")}
         </span>
       ),
     })
@@ -2000,7 +2024,7 @@ export function AgentTurnCard({
     metadataItems.push({
       key: "cost",
       node: (
-        <span className="text-emerald-400/90" title="Оценочная стоимость запроса">
+        <span className="text-emerald-400/90" title={L("Оценочная стоимость запроса", "Estimated request cost")}>
           {formatUsd(turn.metrics.costUsd)}
         </span>
       ),
@@ -2010,8 +2034,8 @@ export function AgentTurnCard({
     metadataItems.push({
       key: "tool_steps",
       node: (
-        <span className="text-zinc-500" title="Количество выполненных шагов инструментов">
-          {pluralStepsRu(toolCount)}
+        <span className="text-zinc-500" title={L("Количество выполненных шагов инструментов", "Tool steps executed")}>
+          {pluralSteps(toolCount)}
         </span>
       ),
     })
@@ -2020,8 +2044,8 @@ export function AgentTurnCard({
     metadataItems.push({
       key: "steps",
       node: (
-        <span className="text-zinc-500" title="Количество обращений к модели в этом ходе">
-          {turn.metrics.llmSteps} вызов.
+        <span className="text-zinc-500" title={L("Количество обращений к модели в этом ходе", "Model calls in this turn")}>
+          {turn.metrics.llmSteps} {L("вызов.", turn.metrics.llmSteps === 1 ? "call" : "calls")}
         </span>
       ),
     })
@@ -2032,7 +2056,7 @@ export function AgentTurnCard({
       node: (
         <span
           className="text-zinc-500 truncate max-w-[180px]"
-          title={`Аккаунт: ${turn.metrics.accountLabel}`}
+          title={`${L("Аккаунт:", "Account:")} ${turn.metrics.accountLabel}`}
         >
           {turn.metrics.accountLabel}
         </span>
@@ -2131,7 +2155,7 @@ export function AgentTurnCard({
               )}
               {!turn.isLive && canToggleBody && (
                 <span className="text-[10px] text-zinc-500">
-                  {isExpanded ? "Скрыть" : "Показать"}
+                  {isExpanded ? L("Скрыть", "Hide") : L("Показать", "Show")}
                 </span>
               )}
               {canToggleBody && (
@@ -2174,7 +2198,7 @@ export function AgentTurnCard({
                           ) : (
                             <Brain className="w-3 h-3 text-violet-400 shrink-0" />
                           )}
-                          <span className="font-medium shrink-0">Размышление</span>
+                          <span className="font-medium shrink-0">{L("Размышление", "Reasoning")}</span>
                           {!stepOpen && !step.isLive && (
                             <span className="text-violet-200/50 truncate flex-1">
                               {truncateText(step.text, 90)}
@@ -2332,7 +2356,7 @@ export function AgentTurnCard({
                                   <div className="font-sans rounded-xl border border-cyan-500/25 bg-cyan-500/[0.05] p-2.5 space-y-2">
                                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                                       <span className="font-semibold text-white">
-                                        {String(parsed.role || parsed.agent || "Субагент")}
+                                        {String(parsed.role || parsed.agent || L("Субагент", "Subagent"))}
                                       </span>
                                       {typeof parsed.model === "string" && parsed.model && (
                                         <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200">
@@ -2355,7 +2379,7 @@ export function AgentTurnCard({
                                             className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-white/[0.12] bg-white/[0.05] hover:bg-white/[0.12] text-[10px] text-zinc-100 cursor-pointer"
                                           >
                                             <MessageSquareText className="w-3 h-3" />
-                                            Чат сабагента →
+                                            {L("Чат сабагента →", "Subagent chat →")}
                                           </button>
                                         )}
                                     </div>
@@ -2380,11 +2404,13 @@ export function AgentTurnCard({
                                       >
                                         <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
                                           <span className="font-semibold text-white">
-                                            {String(r.role || r.agent || `Субагент #${idx + 1}`)}
+                                            {String(r.role || r.agent || `${L("Субагент", "Subagent")} #${idx + 1}`)}
                                           </span>
                                           <span className="font-mono text-[10px] text-zinc-400">
                                             {typeof r.model === "string" ? r.model : ""}
-                                            {typeof r.steps === "number" ? ` · ${r.steps} ш.` : ""}
+                                            {typeof r.steps === "number"
+                                              ? ` · ${r.steps} ${L("ш.", r.steps === 1 ? "step" : "steps")}`
+                                              : ""}
                                           </span>
                                         </div>
                                         {typeof r.subagentId === "string" &&
@@ -2398,12 +2424,12 @@ export function AgentTurnCard({
                                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-white/[0.12] bg-white/[0.05] hover:bg-white/[0.12] text-[10px] text-zinc-100 cursor-pointer"
                                             >
                                               <MessageSquareText className="w-3 h-3" />
-                                              Открыть чат →
+                                              {L("Открыть чат →", "Open chat →")}
                                             </button>
                                           )}
                                         <div className="text-xs text-zinc-200 max-h-48 overflow-y-auto">
                                           <MarkdownContent
-                                            content={String(r.report || r.error || "(пусто)")}
+                                            content={String(r.report || r.error || L("(пусто)", "(empty)"))}
                                             compact
                                           />
                                         </div>
@@ -2418,7 +2444,7 @@ export function AgentTurnCard({
                             <div className="font-sans">
                               {stepDiff.path && (
                                 <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1 font-mono">
-                                  Изменения · {stepDiff.path}
+                                  {L("Изменения", "Changes")} · {stepDiff.path}
                                 </div>
                               )}
                               <DiffLines
@@ -2431,7 +2457,7 @@ export function AgentTurnCard({
                           )}
                           <div>
                             <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
-                              Параметры ({step.toolName})
+                              {L("Параметры", "Arguments")} ({step.toolName})
                             </div>
                             <pre
                               onContextMenu={(event) =>
@@ -2439,11 +2465,14 @@ export function AgentTurnCard({
                                   event,
                                   [
                                     {
-                                      label: "Копировать параметры",
+                                      label: L("Копировать параметры", "Copy arguments"),
                                       hint: "⌘C",
                                       icon: <Copy className="w-3.5 h-3.5" />,
                                       onSelect: () =>
-                                        copyText(prettyJson(step.argsRaw || "{}"), "Параметры скопированы"),
+                                        copyText(
+                                          prettyJson(step.argsRaw || "{}"),
+                                          L("Параметры скопированы", "Arguments copied")
+                                        ),
                                     },
                                   ],
                                   { title: step.toolName }
@@ -2457,7 +2486,7 @@ export function AgentTurnCard({
                           {step.resultRaw !== null && (
                             <div className="border-t border-white/[0.05] pt-2">
                               <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
-                                Результат
+                                {L("Результат", "Result")}
                               </div>
                               <pre
                                 onContextMenu={(event) =>
@@ -2465,13 +2494,13 @@ export function AgentTurnCard({
                                     event,
                                     [
                                       {
-                                        label: "Копировать результат",
+                                        label: L("Копировать результат", "Copy result"),
                                         hint: "⌘C",
                                         icon: <Copy className="w-3.5 h-3.5" />,
                                         onSelect: () =>
                                           copyText(
                                             prettyJson(step.resultRaw ?? ""),
-                                            "Результат скопирован"
+                                            L("Результат скопирован", "Result copied")
                                           ),
                                       },
                                     ],
@@ -2511,13 +2540,13 @@ export function AgentTurnCard({
                 event,
                 [
                   {
-                    label: "Копировать ответ",
+                    label: L("Копировать ответ", "Copy response"),
                     hint: "⌘C",
                     icon: <Copy className="w-3.5 h-3.5" />,
-                    onSelect: () => copyText(displayAnswer, "Ответ скопирован"),
+                    onSelect: () => copyText(displayAnswer, L("Ответ скопирован", "Response copied")),
                   },
                   {
-                    label: "Копировать без Markdown",
+                    label: L("Копировать без Markdown", "Copy plain text"),
                     onSelect: () =>
                       copyText(
                         displayAnswer
@@ -2526,11 +2555,11 @@ export function AgentTurnCard({
                           )
                           .replace(/[*_`>#]/g, "")
                           .trim(),
-                        "Текст скопирован"
+                        L("Текст скопирован", "Text copied")
                       ),
                   },
                   {
-                    label: "Сохранить как Markdown…",
+                    label: L("Сохранить как Markdown…", "Save as Markdown…"),
                     separatorBefore: true,
                     onSelect: () =>
                       downloadFromSrc(
@@ -2539,7 +2568,10 @@ export function AgentTurnCard({
                       ),
                   },
                 ],
-                { title: "Ответ модели", subtitle: `${displayAnswer.length} симв.` }
+                {
+                  title: L("Ответ модели", "Model response"),
+                  subtitle: `${displayAnswer.length} ${L("симв.", "chars")}`,
+                }
               )
             }
             className="lg-chat-bubble rounded-2xl rounded-bl-sm border border-white/[0.08] bg-[#12131e] px-4 py-3 text-sm text-zinc-100 leading-relaxed min-w-0 break-words"
@@ -2562,10 +2594,10 @@ export function AgentTurnCard({
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="flex flex-wrap items-center gap-2 text-zinc-300 font-medium">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span>Выполнено</span>
+                <span>{L("Выполнено", "Completed")}</span>
                 {ws.totalFilesCount > 0 && (
                   <span className="text-zinc-400 font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.06]">
-                    {pluralFilesRu(ws.totalFilesCount)}
+                    {pluralFiles(ws.totalFilesCount)}
                   </span>
                 )}
                 {(ws.totalAdded > 0 || ws.totalRemoved > 0) && (
@@ -2581,12 +2613,12 @@ export function AgentTurnCard({
               </div>
               <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-zinc-500">
                 {ws.readsCount > 0 && (
-                  <span>чтений: {ws.readsCount}</span>
+                  <span>{L("чтений:", "reads:")} {ws.readsCount}</span>
                 )}
                 {ws.commandsRun > 0 && (
                   <span className={ws.commandsFailed > 0 ? "text-amber-300" : "text-zinc-400"}>
-                    команд: {ws.commandsRun}
-                    {ws.commandsFailed > 0 ? ` (ошибок: ${ws.commandsFailed})` : ""}
+                    {L("команд:", "commands:")} {ws.commandsRun}
+                    {ws.commandsFailed > 0 ? ` (${L("ошибок:", "failed:")} ${ws.commandsFailed})` : ""}
                   </span>
                 )}
               </div>
@@ -2619,11 +2651,11 @@ export function AgentTurnCard({
                       }}
                       title={`${
                         fc.action === "created"
-                          ? "Создан"
+                          ? L("Создан", "Created")
                           : fc.action === "deleted"
-                            ? "Удалён"
-                            : "Изменён"
-                      }: ${fc.path}${clickable ? " (нажмите, чтобы открыть)" : ""}`}
+                            ? L("Удалён", "Deleted")
+                            : L("Изменён", "Modified")
+                      }: ${fc.path}${clickable ? L(" (нажмите, чтобы открыть)", " (click to open)") : ""}`}
                       className={`inline-flex items-center gap-1.5 max-w-full rounded-lg border px-2 py-1 text-[11px] font-mono transition ${
                         clickable
                           ? "border-white/[0.09] bg-[#141624] hover:border-violet-400/50 hover:bg-[#1a1d30] text-zinc-200 cursor-pointer"
@@ -2657,8 +2689,8 @@ export function AgentTurnCard({
                     className="inline-flex items-center gap-1 rounded-lg border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 py-1 text-[11px] text-violet-300 transition cursor-pointer"
                   >
                     {showAllFiles
-                      ? "Свернуть"
-                      : `Показать все ${pluralFilesRu(ws.totalFilesCount)}`}
+                      ? L("Свернуть", "Show less")
+                      : `${L("Показать все", "Show all")} ${pluralFiles(ws.totalFilesCount)}`}
                   </button>
                 )}
               </div>
@@ -2711,7 +2743,7 @@ export function AgentTurnCard({
                 type="button"
                 onClick={() => onCopy(turn.id, turn.finalText)}
                 className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                title={copiedId === turn.id ? "Скопировано" : "Копировать ответ"}
+                title={copiedId === turn.id ? L("Скопировано", "Copied") : L("Копировать ответ", "Copy response")}
               >
                 {copiedId === turn.id ? (
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -2726,7 +2758,10 @@ export function AgentTurnCard({
                 disabled={Boolean(isBusy)}
                 onClick={() => onRegenerate(actionAnchor)}
                 className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
-                title="Повторить ответ текущей моделью (с откатом изменений этого шага)"
+                title={L(
+                  "Повторить ответ текущей моделью (с откатом изменений этого шага)",
+                  "Regenerate with current model (reverts changes from this step)"
+                )}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? "animate-spin" : ""}`} />
               </button>
@@ -2737,7 +2772,10 @@ export function AgentTurnCard({
                 disabled={Boolean(isBusy)}
                 onClick={() => onRevert(revertAnchor)}
                 className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
-                title="Удалить весь этот ход агента и откатить изменения файлов в песочнице"
+                title={L(
+                  "Удалить весь этот ход агента и откатить изменения файлов в песочнице",
+                  "Delete this agent turn and revert sandbox file changes"
+                )}
               >
                 <Undo2 className="w-3.5 h-3.5" />
               </button>

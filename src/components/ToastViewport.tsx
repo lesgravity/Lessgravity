@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { AlertTriangle, CheckCircle2, Info, Loader2, X, XCircle } from "lucide-react"
+import { useI18n } from "../i18n"
 import {
   dismissToast,
   pauseToastTimer,
@@ -59,6 +60,7 @@ function ToastIcon({ kind, className }: { kind: ToastKind; className: string }) 
 }
 
 export function ToastViewport() {
+  const { L } = useI18n()
   const [items, setItems] = useState<ToastItem[]>([])
 
   useEffect(() => {
@@ -99,7 +101,7 @@ export function ToastViewport() {
               type="button"
               onClick={() => dismissToast(item.id)}
               className="p-1 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] shrink-0 cursor-pointer"
-              title="Закрыть"
+              title={L("Закрыть", "Close")}
             >
               <X className="w-3.5 h-3.5" />
             </button>

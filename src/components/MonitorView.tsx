@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency, type EngineApiClient } from "../api"
+import { useI18n } from "../i18n"
 import { toast } from "../toast"
 import { downloadBlob } from "../utils/format"
 import { PanelCard, ProviderBadge } from "./Logo"
@@ -71,6 +72,7 @@ function SortArrow({ active, dir }: { active: boolean; dir: "asc" | "desc" }) {
 
 export function MonitorView({ client, isAdmin = false }: { client: EngineApiClient; isAdmin?: boolean }) {
   useDisplayCurrency()
+  const { L, locale } = useI18n()
   const [logs, setLogs] = useState<RequestLogRow[]>([])
   const [byModel, setByModel] = useState<TokenStatsRow[]>([])
   const [byProvider, setByProvider] = useState<TokenStatsRow[]>([])
@@ -270,7 +272,10 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
     if (!isAdmin || clearing) return
     if (
       !window.confirm(
-        "Очистить всю историю запросов и сбросить накопленную статистику расходов? Это действие необратимо."
+        L(
+          "Очистить всю историю запросов и сбросить накопленную статистику расходов? Это действие необратимо.",
+          "Clear all request history and reset accumulated spend statistics? This cannot be undone."
+        )
       )
     ) {
       return
@@ -278,10 +283,10 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
     setClearing(true)
     try {
       const res = await client.del<{ ok: boolean; deleted: number }>("/api/logs/requests")
-      toast.success(`История запросов очищена (${res.deleted || 0})`)
+      toast.success(L(`История запросов очищена (${res.deleted || 0})`, `Request history cleared (${res.deleted || 0})`))
       await load()
     } catch (err) {
-      toast.error(err, "Не удалось очистить историю запросов")
+      toast.error(err, L("Не удалось очистить историю запросов", "Failed to clear request history"))
     } finally {
       setClearing(false)
     }
@@ -291,8 +296,8 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
     return (
       <BootSplash
         variant="panel"
-        title="Монитор запросов"
-        subtitle="Загрузка логов и телеметрии..."
+        title={L("Монитор запросов", "Request Monitor")}
+        subtitle={L("Загрузка логов и телеметрии...", "Loading logs and telemetry...")}
         className="h-full"
       />
     )
@@ -302,16 +307,18 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
     <div className="h-full overflow-y-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">Мониторинг и статистика</h1>
+          <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+            {L("Мониторинг и статистика", "Monitoring & Stats")}
+          </h1>
           <p className="text-xs text-zinc-400 mt-0.5 font-mono">
-            Всего: {totalSummary.requests} req · {formatTokens(totalSummary.tokens)} tok
+            {L("Всего", "Total")}: {totalSummary.requests} req · {formatTokens(totalSummary.tokens)} tok
             {totalSummary.cachePct !== null && (
               <span
                 className="text-cyan-300/90"
-                title={`Кэшировано входных токенов: ${formatTokens(totalSummary.cachedTokens)}`}
+                title={`${L("Кэшировано входных токенов", "Cached input tokens")}: ${formatTokens(totalSummary.cachedTokens)}`}
               >
                 {" "}
-                (кэш {totalSummary.cachePct}%)
+                ({L("кэш", "cache")} {totalSummary.cachePct}%)
               </span>
             )}{" "}
             · <span className="text-emerald-300">{formatUsd(totalSummary.costExact, totalSummary.costExact)}</span>
@@ -326,10 +333,10 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                 ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
                 : "bg-white/[0.05] border-white/[0.08] text-zinc-400"
             }`}
-            title="Автообновление каждые 8 секунд"
+            title={L("Автообновление каждые 8 секунд", "Auto-refresh every 8 seconds")}
           >
             {autoRefresh ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-            {autoRefresh ? "Live" : "Пауза"}
+            {autoRefresh ? "Live" : L("Пауза", "Paused")}
           </button>
           <button
             type="button"
@@ -345,9 +352,9 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
               disabled={clearing || totalSummary.requests === 0}
               onClick={handleClearLogs}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 border border-rose-500/25 text-xs text-rose-200 cursor-pointer disabled:cursor-not-allowed transition"
-              title="Удалить историю запросов и сбросить статистику расходов"
+              title={L("Удалить историю запросов и сбросить статистику расходов", "Clear request history and reset spend statistics")}
             >
-              <Trash2 className="w-3.5 h-3.5" /> Очистить
+              <Trash2 className="w-3.5 h-3.5" /> {L("Очистить", "Clear")}
             </button>
           )}
           <button
@@ -355,7 +362,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
             onClick={() => load()}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs text-zinc-200 cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Обновить
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> {L("Обновить", "Refresh")}
           </button>
         </div>
       </div>
@@ -363,14 +370,14 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
       {!initialLoaded && logs.length === 0 && byModel.length === 0 && byProvider.length === 0 ? (
         <BootSplash
           variant="panel"
-          title="Монитор запросов"
-          subtitle="Загрузка логов и телеметрии..."
+          title={L("Монитор запросов", "Request Monitor")}
+          subtitle={L("Загрузка логов и телеметрии...", "Loading logs and telemetry...")}
         />
       ) : (
       <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <PanelCard
-          title="Расходы и токены по моделям"
+          title={L("Расходы и токены по моделям", "Spend & tokens by model")}
           action={
             <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#0b0c12] px-2 py-1 text-[11px] shrink-0">
               <select
@@ -378,11 +385,11 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                 onChange={(e) => setModelSort(e.target.value as ModelSortKey)}
                 className="bg-transparent text-zinc-300 focus:outline-none cursor-pointer pr-4"
               >
-                <option value="cost">По расходам</option>
-                <option value="tokens">По токенам</option>
-                <option value="requests">По запросам</option>
-                <option value="latency">По задержке</option>
-                <option value="name">По имени</option>
+                <option value="cost">{L("По расходам", "By spend")}</option>
+                <option value="tokens">{L("По токенам", "By tokens")}</option>
+                <option value="requests">{L("По запросам", "By requests")}</option>
+                <option value="latency">{L("По задержке", "By latency")}</option>
+                <option value="name">{L("По имени", "By name")}</option>
               </select>
               <button
                 type="button"
@@ -395,7 +402,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
           }
         >
           {sortedByModel.length === 0 ? (
-            <div className="py-6 text-center text-xs text-zinc-500">Нет данных</div>
+            <div className="py-6 text-center text-xs text-zinc-500">{L("Нет данных", "No data")}</div>
           ) : (
             <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
               {sortedByModel.map((r, i) => (
@@ -422,10 +429,13 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                         return pct !== null ? (
                           <span
                             className="text-cyan-300/90"
-                            title={`Кэш промпта: ${formatTokens(r.cached_tokens || 0)} из ${formatTokens(r.input_tokens)} входных`}
+                            title={L(
+                              `Кэш промпта: ${formatTokens(r.cached_tokens || 0)} из ${formatTokens(r.input_tokens)} входных`,
+                              `Prompt cache: ${formatTokens(r.cached_tokens || 0)} of ${formatTokens(r.input_tokens)} input`
+                            )}
                           >
                             {" "}
-                            (кэш {pct}%)
+                            ({L("кэш", "cache")} {pct}%)
                           </span>
                         ) : null
                       })()}
@@ -442,7 +452,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
         </PanelCard>
 
         <PanelCard
-          title="Расходы по провайдерам"
+          title={L("Расходы по провайдерам", "Spend by provider")}
           action={
             <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#0b0c12] px-2 py-1 text-[11px] shrink-0">
               <select
@@ -450,10 +460,10 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                 onChange={(e) => setProviderSort(e.target.value as ProviderSortKey)}
                 className="bg-transparent text-zinc-300 focus:outline-none cursor-pointer pr-4"
               >
-                <option value="cost">По расходам</option>
-                <option value="tokens">По токенам</option>
-                <option value="requests">По запросам</option>
-                <option value="name">По имени</option>
+                <option value="cost">{L("По расходам", "By spend")}</option>
+                <option value="tokens">{L("По токенам", "By tokens")}</option>
+                <option value="requests">{L("По запросам", "By requests")}</option>
+                <option value="name">{L("По имени", "By name")}</option>
               </select>
               <button
                 type="button"
@@ -466,7 +476,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
           }
         >
           {sortedByProvider.length === 0 ? (
-            <div className="py-6 text-center text-xs text-zinc-500">Нет данных</div>
+            <div className="py-6 text-center text-xs text-zinc-500">{L("Нет данных", "No data")}</div>
           ) : (
             <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
               {sortedByProvider.map((r) => (
@@ -485,10 +495,13 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                         return pct !== null ? (
                           <span
                             className="text-cyan-300/90"
-                            title={`Кэш промпта: ${formatTokens(r.cached_tokens || 0)} из ${formatTokens(r.input_tokens)} входных`}
+                            title={L(
+                              `Кэш промпта: ${formatTokens(r.cached_tokens || 0)} из ${formatTokens(r.input_tokens)} входных`,
+                              `Prompt cache: ${formatTokens(r.cached_tokens || 0)} of ${formatTokens(r.input_tokens)} input`
+                            )}
                           >
                             {" "}
-                            (кэш {pct}%)
+                            ({L("кэш", "cache")} {pct}%)
                           </span>
                         ) : null
                       })()}{" "}
@@ -506,7 +519,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
       </div>
 
       <PanelCard
-        title={`Лог запросов (${filteredSortedLogs.length}${filteredSortedLogs.length !== logs.length ? ` из ${logs.length}` : ""})`}
+        title={`${L("Лог запросов", "Request log")} (${filteredSortedLogs.length}${filteredSortedLogs.length !== logs.length ? ` ${L("из", "of")} ${logs.length}` : ""})`}
         action={
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
@@ -514,7 +527,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
               <input
                 value={logSearch}
                 onChange={(e) => setLogSearch(e.target.value)}
-                placeholder="Поиск модели, аккаунта, ошибки..."
+                placeholder={L("Поиск модели, аккаунта, ошибки...", "Search model, account, error...")}
                 className="w-52 rounded-xl bg-[#0b0c12] border border-white/[0.08] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/50"
               />
             </div>
@@ -522,9 +535,9 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
             <div className="flex rounded-xl border border-white/[0.08] bg-[#0b0c12] p-0.5 text-[11px]">
               {(
                 [
-                  ["all", "Все"],
+                  ["all", L("Все", "All")],
                   ["ok", "2xx"],
-                  ["error", "Ошибки"],
+                  ["error", L("Ошибки", "Errors")],
                 ] as const
               ).map(([id, lbl]) => (
                 <button
@@ -550,7 +563,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                 onChange={(e) => setLogProviderFilter(e.target.value)}
                 className="rounded-xl bg-[#0b0c12] border border-white/[0.08] px-2.5 py-1.5 text-xs text-zinc-300 focus:outline-none cursor-pointer"
               >
-                <option value="all">Все провайдеры</option>
+                <option value="all">{L("Все провайдеры", "All providers")}</option>
                 {availableProviders.map((p) => (
                   <option key={p} value={p}>
                     {p}
@@ -571,7 +584,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                     onClick={() => toggleLogSort("time")}
                     className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                   >
-                    Время <SortArrow active={logSort === "time"} dir={logSortDir} />
+                    {L("Время", "Time")} <SortArrow active={logSort === "time"} dir={logSortDir} />
                   </button>
                 </th>
                 <th className="py-2 pr-3">
@@ -580,7 +593,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                     onClick={() => toggleLogSort("status")}
                     className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                   >
-                    Статус <SortArrow active={logSort === "status"} dir={logSortDir} />
+                    {L("Статус", "Status")} <SortArrow active={logSort === "status"} dir={logSortDir} />
                   </button>
                 </th>
                 <th className="py-2 pr-3">
@@ -589,7 +602,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                     onClick={() => toggleLogSort("model")}
                     className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                   >
-                    Модель <SortArrow active={logSort === "model"} dir={logSortDir} />
+                    {L("Модель", "Model")} <SortArrow active={logSort === "model"} dir={logSortDir} />
                   </button>
                 </th>
                 <th className="py-2 pr-3">
@@ -598,7 +611,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                     onClick={() => toggleLogSort("account")}
                     className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                   >
-                    Аккаунт <SortArrow active={logSort === "account"} dir={logSortDir} />
+                    {L("Аккаунт", "Account")} <SortArrow active={logSort === "account"} dir={logSortDir} />
                   </button>
                 </th>
                 <th className="py-2 pr-3">
@@ -607,7 +620,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                     onClick={() => toggleLogSort("proxy")}
                     className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                   >
-                    Прокси <SortArrow active={logSort === "proxy"} dir={logSortDir} />
+                    {L("Прокси", "Proxy")} <SortArrow active={logSort === "proxy"} dir={logSortDir} />
                   </button>
                 </th>
                 <th className="py-2 pr-3">
@@ -616,7 +629,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                     onClick={() => toggleLogSort("tokens")}
                     className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                   >
-                    Токены <SortArrow active={logSort === "tokens"} dir={logSortDir} />
+                    {L("Токены", "Tokens")} <SortArrow active={logSort === "tokens"} dir={logSortDir} />
                   </button>
                 </th>
                 <th className="py-2 pr-3">
@@ -625,7 +638,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                     onClick={() => toggleLogSort("cost")}
                     className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                   >
-                    Стоимость <SortArrow active={logSort === "cost"} dir={logSortDir} />
+                    {L("Стоимость", "Cost")} <SortArrow active={logSort === "cost"} dir={logSortDir} />
                   </button>
                 </th>
                 <th className="py-2">
@@ -643,7 +656,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
               {filteredSortedLogs.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-zinc-500 font-sans">
-                    Записей по выбранному фильтру нет
+                    {L("Записей по выбранному фильтру нет", "No entries match the selected filter")}
                   </td>
                 </tr>
               ) : (
@@ -665,7 +678,7 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                             ) : (
                               <ChevronRight className="w-3 h-3 text-zinc-600" />
                             )}
-                            {new Date(l.timestamp).toLocaleTimeString()}
+                            {new Date(l.timestamp).toLocaleTimeString(locale)}
                           </span>
                         </td>
                         <td className="py-2 pr-3">
@@ -705,31 +718,31 @@ export function MonitorView({ client, isAdmin = false }: { client: EngineApiClie
                           <td colSpan={8} className="px-4 py-2.5 text-[11px] space-y-1.5">
                             <div className="flex flex-wrap gap-x-5 gap-y-1 text-zinc-400">
                               <span>
-                                Время: <strong className="text-zinc-200">{new Date(l.timestamp).toLocaleString()}</strong>
+                                {L("Время", "Time")}: <strong className="text-zinc-200">{new Date(l.timestamp).toLocaleString(locale)}</strong>
                               </span>
                               <span>
-                                Протокол: <strong className="text-zinc-200">{l.protocol}</strong>
+                                {L("Протокол", "Protocol")}: <strong className="text-zinc-200">{l.protocol}</strong>
                               </span>
                               <span>
-                                Запрос → Модель:{" "}
+                                {L("Запрос → Модель", "Request → Model")}:{" "}
                                 <strong className="text-zinc-200">
                                   {l.requested_model} → {l.resolved_model}
                                 </strong>
                               </span>
                               <span>
-                                Токены:{" "}
+                                {L("Токены", "Tokens")}:{" "}
                                 <strong className="text-zinc-200">
                                   {l.input_tokens}↓
                                   {(l.cached_tokens || 0) > 0 && (
                                     <span className="text-cyan-300 ml-1">
-                                      (кэш {l.cached_tokens} · {calcCachePct(l.input_tokens, l.cached_tokens)}%)
+                                      ({L("кэш", "cache")} {l.cached_tokens} · {calcCachePct(l.input_tokens, l.cached_tokens)}%)
                                     </span>
                                   )}{" "}
                                   / {l.output_tokens}↑
                                 </strong>
                               </span>
                               {l.retries > 0 && (
-                                <span className="text-amber-300">Ретраи: {l.retries}</span>
+                                <span className="text-amber-300">{L("Ретраи", "Retries")}: {l.retries}</span>
                               )}
                             </div>
                             {l.error_message && (
