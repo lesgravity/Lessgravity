@@ -157,6 +157,23 @@ export interface DesktopBridgeApi {
   openExternal: (url: string) => Promise<void>
   openPath: (targetPath: string) => Promise<string>
   showItemInFolder?: (targetPath: string) => Promise<{ ok: boolean; path?: string; error?: string }>
+  readLocalFile?: (payload: {
+    rawPath: string
+    sessionId?: string
+    projectRootPath?: string
+    localWorkingDir?: string
+    tempDirPath?: string
+    sandboxPath?: string
+  }) => Promise<{
+    ok: boolean
+    resolvedPath?: string
+    kind?: "text" | "markdown" | "image" | "pdf" | "audio" | "video" | "binary"
+    content?: string
+    base64?: string
+    mimeType?: string
+    size?: number
+    error?: string
+  }>
   revealSandboxFile?: (payload: {
     sessionId: string
     relPath: string

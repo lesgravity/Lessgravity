@@ -170,11 +170,18 @@ export function WorkspaceView({
   const [hasMoreMessages, setHasMoreMessages] = useState(false)
   const [totalMessages, setTotalMessages] = useState(0)
   const [oldestSeq, setOldestSeq] = useState<number | null>(null)
+  const oldestSeqRef = useRef<number | null>(null)
+  oldestSeqRef.current = oldestSeq
+  const hasMoreMessagesRef = useRef(false)
+  hasMoreMessagesRef.current = hasMoreMessages
+  const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null)
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
   const [turnIndex, setTurnIndex] = useState<SessionTurnNavItem[]>([])
   const [serverUsageSummary, setServerUsageSummary] = useState<{ tokens: number; costUsd: number } | null>(null)
   const pendingInstantScrollRef = useRef(false)
   const pendingJumpToSeqRef = useRef<number | null>(null)
+  const suppressAutoScrollOnceRef = useRef(false)
   const loadingOlderRef = useRef(false)
   const prependScrollRestoreRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null)
   const loadedSessionForScrollRef = useRef<string | null>(null)
@@ -651,46 +658,92 @@ export function WorkspaceView({
     }
   }
 
+  function flashHighlightedSeq(seq: number) {
+    setHighlightedSeq(seq)
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null
+      setHighlightedSeq((prev) => (prev === seq ? null : prev))
+    }, 1_150)
+  }
+
   async function handleLoadOlderMessages(opts?: { downToSeq?: number }) {
-    if (!activeSessionId || !hasMoreMessages || loadingOlderRef.current || oldestSeq === null) return
-    const targetSessionId = activeSessionId
+    const targetSessionId = activeSessionIdRef.current
+    let curOldest: number | null = oldestSeqRef.current
+    let curHasMore: boolean = hasMoreMessagesRef.current
+    if (!targetSessionId || !curHasMore || loadingOlderRef.current || curOldest === null) return
     loadingOlderRef.current = true
     setLoadingOlderMessages(true)
+    const targetDownTo =
+      typeof opts?.downToSeq === "number" && opts.downToSeq > 0 ? Math.floor(opts.downToSeq) : null
+    const maxChunks = targetDownTo !== null ? 8 : 1
     try {
-      const qs =
-        typeof opts?.downToSeq === "number" && opts.downToSeq > 0
-          ? `beforeSeq=${oldestSeq}&downToSeq=${opts.downToSeq}`
-          : `beforeSeq=${oldestSeq}&turns=6`
-      const res = await client.get<{
-        messages: SessionMessage[]
-        totalMessages: number
-        hasMoreMessages: boolean
-        oldestSeq: number | null
-      }>(`/api/sessions/${targetSessionId}/messages?${qs}`)
-      if (activeSessionIdRef.current !== targetSessionId) return
-      const older = res.messages || []
-      if (older.length > 0) {
-        const el = scrollRef.current
-        if (el && !pendingJumpToSeqRef.current) {
-          prependScrollRestoreRef.current = {
-            prevScrollHeight: el.scrollHeight,
-            prevScrollTop: el.scrollTop,
+      for (let chunk = 0; chunk < maxChunks; chunk++) {
+        if (!curHasMore || curOldest === null) break
+        if (targetDownTo !== null && curOldest <= targetDownTo) break
+        const qs: string =
+          targetDownTo !== null
+            ? `beforeSeq=${curOldest}&downToSeq=${targetDownTo}`
+            : `beforeSeq=${curOldest}&turns=6`
+        const res: {
+          messages: SessionMessage[]
+          totalMessages: number
+          hasMoreMessages: boolean
+          oldestSeq: number | null
+        } = await client.get<{
+          messages: SessionMessage[]
+          totalMessages: number
+          hasMoreMessages: boolean
+          oldestSeq: number | null
+        }>(`/api/sessions/${targetSessionId}/messages?${qs}`)
+        if (activeSessionIdRef.current !== targetSessionId) return
+        const older: SessionMessage[] = res.messages || []
+        if (older.length > 0) {
+          const el = scrollRef.current
+          if (el && !pendingJumpToSeqRef.current) {
+            prependScrollRestoreRef.current = {
+              prevScrollHeight: el.scrollHeight,
+              prevScrollTop: el.scrollTop,
+            }
           }
+          setMessages((prev) => {
+            const existingIds = new Set(prev.map((m) => m.id))
+            const uniqueOlder = older.filter((m) => !existingIds.has(m.id))
+            return uniqueOlder.length > 0 ? [...uniqueOlder, ...prev] : prev
+          })
         }
-        setMessages((prev) => {
-          const existingIds = new Set(prev.map((m) => m.id))
-          const uniqueOlder = older.filter((m) => !existingIds.has(m.id))
-          return uniqueOlder.length > 0 ? [...uniqueOlder, ...prev] : prev
-        })
+        curHasMore = Boolean(res.hasMoreMessages)
+        setHasMoreMessages(curHasMore)
+        hasMoreMessagesRef.current = curHasMore
+        if (typeof res.totalMessages === "number") setTotalMessages(res.totalMessages)
+        const nextOldest: number | null =
+          typeof res.oldestSeq === "number" && res.oldestSeq > 0 ? res.oldestSeq : null
+        if (nextOldest === null || nextOldest >= curOldest) {
+          setOldestSeq(nextOldest)
+          oldestSeqRef.current = nextOldest
+          break
+        }
+        curOldest = nextOldest
+        setOldestSeq(curOldest)
+        oldestSeqRef.current = curOldest
+        if (targetDownTo === null) break
       }
-      setHasMoreMessages(Boolean(res.hasMoreMessages))
-      if (typeof res.totalMessages === "number") setTotalMessages(res.totalMessages)
-      setOldestSeq(res.oldestSeq)
     } catch (err) {
       toast.error(err, "Не удалось загрузить предыдущие сообщения")
     } finally {
       loadingOlderRef.current = false
       setLoadingOlderMessages(false)
+      // If user clicked an even older message while this batch was in flight, continue seamlessly!
+      const pendingSeq = pendingJumpToSeqRef.current
+      if (
+        pendingSeq !== null &&
+        activeSessionIdRef.current === targetSessionId &&
+        hasMoreMessagesRef.current &&
+        oldestSeqRef.current !== null &&
+        pendingSeq < oldestSeqRef.current
+      ) {
+        handleLoadOlderMessages({ downToSeq: pendingSeq }).catch(() => {})
+      }
     }
   }
 
@@ -699,18 +752,28 @@ export function WorkspaceView({
     if (el) {
       const existing = el.querySelector<HTMLElement>(`[data-lg-user-seq="${targetSeq}"]`)
       if (existing) {
+        pendingJumpToSeqRef.current = null
+        suppressAutoScrollOnceRef.current = true
         const cRect = el.getBoundingClientRect()
         const tRect = existing.getBoundingClientRect()
+        const delta = Math.abs(tRect.top - cRect.top)
+        const nextTop = Math.max(0, el.scrollTop + (tRect.top - cRect.top) - 20)
+        const nearAfter = el.scrollHeight - nextTop - el.clientHeight < 80
+        isNearBottomRef.current = nearAfter
+        setShowScrollBottom(!nearAfter && messages.length > 2)
         el.scrollTo({
-          top: Math.max(0, el.scrollTop + (tRect.top - cRect.top) - 20),
-          behavior: "smooth",
+          top: nextTop,
+          behavior: delta < 2400 ? "smooth" : "auto",
         })
+        flashHighlightedSeq(targetSeq)
         return
       }
     }
-    if (hasMoreMessages && oldestSeq !== null && targetSeq < oldestSeq) {
-      pendingJumpToSeqRef.current = targetSeq
-      handleLoadOlderMessages({ downToSeq: targetSeq })
+    pendingJumpToSeqRef.current = targetSeq
+    isNearBottomRef.current = false
+    suppressAutoScrollOnceRef.current = true
+    if (hasMoreMessagesRef.current && oldestSeqRef.current !== null && targetSeq < oldestSeqRef.current) {
+      handleLoadOlderMessages({ downToSeq: targetSeq }).catch(() => {})
     }
   }
 
@@ -1198,20 +1261,30 @@ export function WorkspaceView({
     const el = scrollRef.current
     if (!el) return
     if (pendingJumpToSeqRef.current !== null) {
-      const target = el.querySelector<HTMLElement>(`[data-lg-user-seq="${pendingJumpToSeqRef.current}"]`)
+      const targetSeq = pendingJumpToSeqRef.current
+      const target = el.querySelector<HTMLElement>(`[data-lg-user-seq="${targetSeq}"]`)
       if (target) {
         pendingJumpToSeqRef.current = null
         prependScrollRestoreRef.current = null
+        suppressAutoScrollOnceRef.current = true
         const cRect = el.getBoundingClientRect()
         const tRect = target.getBoundingClientRect()
-        el.scrollTop = Math.max(0, el.scrollTop + (tRect.top - cRect.top) - 20)
+        const nextTop = Math.max(0, el.scrollTop + (tRect.top - cRect.top) - 20)
+        el.scrollTop = nextTop
+        const nearAfter = el.scrollHeight - nextTop - el.clientHeight < 80
+        isNearBottomRef.current = nearAfter
+        setShowScrollBottom(!nearAfter && messages.length > 2)
+        flashHighlightedSeq(targetSeq)
         return
       }
     }
     if (prependScrollRestoreRef.current) {
       const { prevScrollHeight, prevScrollTop } = prependScrollRestoreRef.current
       prependScrollRestoreRef.current = null
-      el.scrollTop = Math.max(0, el.scrollHeight - prevScrollHeight + prevScrollTop)
+      suppressAutoScrollOnceRef.current = true
+      const nextTop = Math.max(0, el.scrollHeight - prevScrollHeight + prevScrollTop)
+      el.scrollTop = nextTop
+      isNearBottomRef.current = el.scrollHeight - nextTop - el.clientHeight < 80
       return
     }
     if (pendingInstantScrollRef.current && !sessionLoading && messages.length > 0) {
@@ -1252,11 +1325,16 @@ export function WorkspaceView({
   const isActivelyStreaming = Boolean(streamingText || streamingThinking)
   useEffect(() => {
     const el = scrollRef.current
+    if (suppressAutoScrollOnceRef.current) {
+      suppressAutoScrollOnceRef.current = false
+      return
+    }
     if (
       !uiPrefs.autoScroll ||
       !isNearBottomRef.current ||
       !el ||
       pendingInstantScrollRef.current ||
+      pendingJumpToSeqRef.current !== null ||
       prependScrollRestoreRef.current
     ) {
       return
@@ -1969,8 +2047,54 @@ export function WorkspaceView({
     }
   }
 
-  async function openSandboxFile(path: string, knownSize?: number) {
-    if (!activeSessionId) return
+  async function tryOpenLocalPcFile(rawPath: string, displayPath?: string): Promise<boolean> {
+    if (!window.lessgravityDesktop?.readLocalFile) return false
+    const sess = activeSession
+    const localWorkingDir = activeSessionId
+      ? resolveLocalWorkingFolder(client.baseUrl, activeSessionId, sess?.projectId)
+      : undefined
+    try {
+      const res = await window.lessgravityDesktop.readLocalFile({
+        rawPath,
+        sessionId: activeSessionId || undefined,
+        projectRootPath: activeProject?.rootPath || undefined,
+        localWorkingDir: localWorkingDir || undefined,
+        tempDirPath: activeTempDir?.location === "pc_appdata" ? activeTempDir.path : undefined,
+        sandboxPath: sess?.sandboxPath || undefined,
+      })
+      if (!res?.ok || !res.resolvedPath) return false
+      const kind = res.kind || classifySandboxPreviewKind(res.resolvedPath)
+      let blobUrl: string | undefined
+      if (res.base64) {
+        const binStr = atob(res.base64)
+        const bytes = new Uint8Array(binStr.length)
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i)
+        const blob = new Blob([bytes], { type: res.mimeType || "application/octet-stream" })
+        blobUrl = URL.createObjectURL(blob)
+      }
+      setRightPanelTab("files")
+      setEditableDraft(null)
+      replacePreviewFile({
+        path: displayPath || res.resolvedPath,
+        pcPath: res.resolvedPath,
+        kind,
+        content: res.content,
+        blobUrl,
+        mimeType: res.mimeType,
+        size: res.size,
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function openSandboxFile(
+    path: string,
+    knownSize?: number,
+    opts?: { silent?: boolean }
+  ): Promise<boolean> {
+    if (!activeSessionId) return false
     const kind = classifySandboxPreviewKind(path)
     const size =
       knownSize ?? sandboxFiles.find((f) => f.type === "file" && f.path === path)?.size
@@ -1978,7 +2102,7 @@ export function WorkspaceView({
     if (kind === "binary") {
       setEditableDraft(null)
       replacePreviewFile({ path, kind: "binary", size })
-      return
+      return true
     }
 
     if (kind === "image" || kind === "pdf" || kind === "audio" || kind === "video") {
@@ -1996,31 +2120,43 @@ export function WorkspaceView({
           mimeType: contentType,
           size: blob.size || size,
         })
+        return true
       } catch (err) {
-        replacePreviewFile({
-          path,
-          kind,
-          size,
-          error: err instanceof Error ? err.message : "Не удалось загрузить файл",
-        })
+        if (await tryOpenLocalPcFile(path, path)) return true
+        if (!opts?.silent) {
+          replacePreviewFile({
+            path,
+            kind,
+            size,
+            error: err instanceof Error ? err.message : "Не удалось загрузить файл",
+          })
+        } else {
+          replacePreviewFile(null)
+        }
+        return false
       }
-      return
     }
 
     try {
-      const res = await client.get<{ path: string; content: string; size?: number }>(
+      const res = await client.get<{ path: string; content: string; size?: number; pcPath?: string }>(
         `/api/sessions/${activeSessionId}/files?path=${encodeURIComponent(path)}`
       )
       replacePreviewFile({
         path: res.path,
+        ...(res.pcPath ? { pcPath: res.pcPath } : {}),
         kind,
         content: res.content,
         size: res.size ?? size,
       })
       const isEditable = res.path === "temp/.followg" || res.path === "temp/.ignoreg"
       setEditableDraft(isEditable ? res.content : null)
+      return true
     } catch (err) {
-      toast.error(err, `Не удалось открыть файл ${path}`)
+      if (await tryOpenLocalPcFile(path, path)) return true
+      if (!opts?.silent) {
+        toast.error(err, `Не удалось открыть файл ${path}`)
+      }
+      return false
     }
   }
 
@@ -2053,38 +2189,95 @@ export function WorkspaceView({
     }
   }
 
-  async function handleOpenFileFromTimeline(rawPath: string) {
+  async function handleOpenFileFromTimeline(rawPath: string, isPc?: boolean) {
     if (!activeSessionId) return
-    let relPath = rawPath.replace(/\\/g, "/").replace(/^\/+/, "")
-    if (rawPath.startsWith("/") && activeProject?.rootPath) {
-      const rootNorm = activeProject.rootPath.replace(/\\/g, "/").replace(/\/+$/, "")
-      const rawNorm = rawPath.replace(/\\/g, "/")
+    const trimmed = String(rawPath || "").trim().replace(/^file:\/\//i, "").replace(/#L\d+(?:-L?\d+)?$/i, "")
+    if (!trimmed) return
+    const slashNorm = trimmed.replace(/\\/g, "/")
+    // Restore leading slash on Unix host paths whose `/` was stripped (e.g. "Users/artem/...")
+    const restoredRaw =
+      !slashNorm.startsWith("/") &&
+      /^(?:Users|home|Applications|Volumes|private|opt|var|tmp)\//.test(slashNorm)
+        ? `/${slashNorm}`
+        : trimmed
+    const looksLikeHostPath =
+      Boolean(isPc) ||
+      (restoredRaw.startsWith("/") && !restoredRaw.startsWith("/workspace/")) ||
+      /^[a-zA-Z]:[/\\]/.test(restoredRaw) ||
+      restoredRaw.startsWith("~/")
+
+    let relPath = restoredRaw.replace(/\\/g, "/").replace(/^\/workspace\//, "").replace(/^\/+/, "")
+    const localWorkingDir = resolveLocalWorkingFolder(
+      client.baseUrl,
+      activeSessionId,
+      activeSession?.projectId
+    )
+    const rootCandidates = [localWorkingDir, activeProject?.rootPath].filter(
+      (r): r is string => Boolean(r && r.trim())
+    )
+    for (const root of rootCandidates) {
+      const rootNorm = root.replace(/\\/g, "/").replace(/\/+$/, "")
+      const rawNorm = restoredRaw.replace(/\\/g, "/")
       if (rawNorm.startsWith(`${rootNorm}/`)) {
         relPath = rawNorm.slice(rootNorm.length + 1)
+        break
       }
     }
+
     toggleSandboxPane(true)
-    const exactMatch = sandboxFiles.find((f) => f.type === "file" && f.path === relPath)
-    if (exactMatch) {
-      await openSandboxFile(exactMatch.path, exactMatch.size)
+    setRightPanelTab("files")
+
+    // 1. If this is an explicit PC/host path on Desktop, read directly from the user's PC first
+    if (looksLikeHostPath && (await tryOpenLocalPcFile(restoredRaw, relPath))) {
       return
     }
-    try {
-      await openSandboxFile(relPath)
-    } catch {
-      const baseName = relPath.split("/").pop() || ""
-      const candidate = sandboxFiles.find(
-        (f) => f.type === "file" && (f.path === relPath || (baseName && f.path.endsWith(`/${baseName}`)))
+
+    // 2. Exact match in sandbox file list
+    const exactMatch = sandboxFiles.find((f) => f.type === "file" && f.path === relPath)
+    if (exactMatch && (await openSandboxFile(exactMatch.path, exactMatch.size, { silent: true }))) {
+      return
+    }
+
+    // 3. Direct Engine fetch (covers sandbox, temp/, AND Engine PC Bridge fallback for Web/Mobile!)
+    if (await openSandboxFile(looksLikeHostPath ? restoredRaw : relPath, undefined, { silent: true })) {
+      return
+    }
+
+    // 4. Unique basename suffix match inside sandbox files
+    const baseName = relPath.split("/").pop() || ""
+    if (baseName) {
+      const suffixMatches = sandboxFiles.filter(
+        (f) => f.type === "file" && (f.path === baseName || f.path.endsWith(`/${baseName}`))
       )
-      if (candidate) {
-        await openSandboxFile(candidate.path, candidate.size)
-      } else if (window.lessgravityDesktop && rawPath.startsWith("/")) {
-        window.lessgravityDesktop.openPath(rawPath).catch(() => {})
-      } else {
-        toast.error(`Файл не найден в песочнице: ${relPath}`)
+      if (
+        suffixMatches.length === 1 &&
+        (await openSandboxFile(suffixMatches[0].path, suffixMatches[0].size, { silent: true }))
+      ) {
+        return
       }
     }
+
+    // 5. Final local Desktop disk fallback (resolves relative paths against localWorkingDir / projectRoot / parent / Docker mount)
+    if (await tryOpenLocalPcFile(restoredRaw, relPath)) {
+      return
+    }
+
+    toast.error(`Файл не найден: ${restoredRaw}`)
   }
+
+  // Open clickable `[name](file:///...)` Markdown links inside chat messages right in the File Preview inspector
+  const openFileFromLinkRef = useRef(handleOpenFileFromTimeline)
+  openFileFromLinkRef.current = handleOpenFileFromTimeline
+  useEffect(() => {
+    const onOpenFileLink = (e: Event) => {
+      const detail = (e as CustomEvent<{ path?: string }>).detail
+      if (detail?.path) {
+        openFileFromLinkRef.current(detail.path, true).catch(() => {})
+      }
+    }
+    window.addEventListener("lg:open-file-link", onOpenFileLink)
+    return () => window.removeEventListener("lg:open-file-link", onOpenFileLink)
+  }, [])
 
   async function handleOpenOrCreateFollowg() {
     if (!activeSessionId) return
@@ -2683,6 +2876,7 @@ export function WorkspaceView({
                 hasMoreMessages &&
                 !loadingOlderRef.current &&
                 !pendingInstantScrollRef.current &&
+                !pendingJumpToSeqRef.current &&
                 !prependScrollRestoreRef.current
               ) {
                 handleLoadOlderMessages()
@@ -2900,7 +3094,9 @@ export function WorkspaceView({
                         className={`lg-chat-bubble max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border px-3 py-2.5 sm:px-4 sm:py-3 text-sm text-zinc-100 space-y-2 transition ${
                           isEditingMsg
                             ? "border-white/30 ring-1 ring-white/15 w-[min(560px,100%)]"
-                            : "border-violet-500/35"
+                            : highlightedSeq === m.seq
+                              ? "border-violet-300/80 ring-2 ring-violet-400/50 shadow-[0_0_24px_rgba(139,92,246,0.28)]"
+                              : "border-violet-500/35"
                         }`}
                       >
                         {(displayAttachments.length > 0 || isEditingMsg) && (
@@ -3151,8 +3347,8 @@ export function WorkspaceView({
                     onCopy={handleCopyText}
                     onRegenerate={handleRegenerateMessage}
                     onRevert={(msg) => handleRevertMessage(msg, true)}
-                    onOpenFile={(p) => {
-                      handleOpenFileFromTimeline(p).catch(() => {})
+                    onOpenFile={(p, isPc) => {
+                      handleOpenFileFromTimeline(p, isPc).catch(() => {})
                     }}
                     onInspectSubagent={(subId) => {
                       toggleSandboxPane(true)

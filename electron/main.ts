@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, s
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import os from "node:os"
-import { basename, join, resolve } from "node:path"
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
 import { scanHostLocalApis, type ScanHostLocalApisOptions } from "./local-api-scanner"
 import {
@@ -604,6 +604,183 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     shell.showItemInFolder(clean)
     return { ok: true, path: clean }
   })
+  ipcMain.handle(
+    "local:read-file",
+    async (
+      _e,
+      payload: {
+        rawPath: string
+        sessionId?: string
+        projectRootPath?: string
+        localWorkingDir?: string
+        tempDirPath?: string
+        sandboxPath?: string
+      }
+    ): Promise<{
+      ok: boolean
+      resolvedPath?: string
+      kind?: "text" | "markdown" | "image" | "pdf" | "audio" | "video" | "binary"
+      content?: string
+      base64?: string
+      mimeType?: string
+      size?: number
+      error?: string
+    }> => {
+      try {
+        let raw = String(payload?.rawPath || "").trim()
+        if (!raw) return { ok: false, error: "Пустой путь к файлу" }
+        raw = raw.replace(/^file:\/\//i, "").replace(/#L\d+(?:-L?\d+)?$/i, "")
+        try {
+          raw = decodeURIComponent(raw)
+        } catch {
+          // keep original if not percent-encoded
+        }
+        if (process.platform === "win32" && /^\/[a-zA-Z]:\//.test(raw)) {
+          raw = raw.slice(1)
+        }
+        if (raw.startsWith("~/") || raw === "~") {
+          raw = join(os.homedir(), raw.slice(1))
+        }
+        const slashNorm = raw.replace(/\\/g, "/")
+        const restoredAbs =
+          process.platform !== "win32" &&
+          !slashNorm.startsWith("/") &&
+          /^(?:Users|home|Applications|Volumes|private|opt|var|tmp)\//.test(slashNorm)
+            ? `/${slashNorm}`
+            : raw
+        const rel = slashNorm.replace(/^\/workspace\//, "").replace(/^\/+/, "")
+
+        const candidates: string[] = []
+        const addCand = (p: string | undefined) => {
+          const clean = String(p || "").trim()
+          if (clean && !candidates.includes(clean)) candidates.push(clean)
+        }
+
+        if (isAbsolute(restoredAbs)) {
+          addCand(restoredAbs)
+        }
+        if (payload?.localWorkingDir && rel && !rel.startsWith("temp/")) {
+          addCand(join(payload.localWorkingDir.trim(), rel))
+        }
+        if (payload?.projectRootPath && rel && !rel.startsWith("temp/")) {
+          const pRoot = payload.projectRootPath.trim()
+          addCand(join(pRoot, rel))
+          const parentRoot = dirname(pRoot)
+          if (parentRoot && parentRoot !== pRoot) {
+            addCand(join(parentRoot, rel))
+          }
+        }
+        if ((rel === "temp" || rel.startsWith("temp/")) && payload?.tempDirPath) {
+          const sub = rel === "temp" ? "" : rel.slice(5)
+          const base = payload.tempDirPath.trim()
+          if (sub) {
+            addCand(join(base, sub))
+            addCand(join(resolve(base, ".."), sub))
+          }
+        }
+        const localDockerRoot = join(app.getPath("userData"), "lessgravity-engine-local")
+        if (payload?.sandboxPath && rel && !rel.startsWith("temp/")) {
+          const wsMatch = payload.sandboxPath.replace(/\\/g, "/").match(/\/workspaces\/(.+)$/)
+          if (wsMatch?.[1]) {
+            addCand(join(localDockerRoot, "workspaces", wsMatch[1], rel))
+          }
+        }
+        if (rel.startsWith("temp/") && payload?.sessionId) {
+          const sub = rel.slice(5)
+          addCand(join(app.getPath("userData"), "session-temp", payload.sessionId, sub))
+        }
+
+        let foundPath: string | null = null
+        let foundStat: ReturnType<typeof statSync> | null = null
+        for (const cand of candidates) {
+          try {
+            if (existsSync(cand)) {
+              const st = statSync(cand)
+              if (st.isFile()) {
+                foundPath = cand
+                foundStat = st
+                break
+              }
+            }
+          } catch {
+            // continue
+          }
+        }
+
+        if (!foundPath || !foundStat) {
+          return { ok: false, error: "Файл не найден на ПК" }
+        }
+
+        const ext = extname(foundPath).toLowerCase()
+        const MIME_BY_EXT: Record<string, string> = {
+          ".png": "image/png",
+          ".jpg": "image/jpeg",
+          ".jpeg": "image/jpeg",
+          ".gif": "image/gif",
+          ".webp": "image/webp",
+          ".svg": "image/svg+xml",
+          ".ico": "image/x-icon",
+          ".bmp": "image/bmp",
+          ".avif": "image/avif",
+          ".pdf": "application/pdf",
+          ".mp3": "audio/mpeg",
+          ".wav": "audio/wav",
+          ".ogg": "audio/ogg",
+          ".m4a": "audio/mp4",
+          ".flac": "audio/flac",
+          ".aac": "audio/aac",
+          ".mp4": "video/mp4",
+          ".webm": "video/webm",
+          ".mov": "video/quicktime",
+          ".m4v": "video/mp4",
+        }
+        const isImage = /\.(png|jpe?g|gif|webp|svg|ico|bmp|avif)$/i.test(ext)
+        const isPdf = ext === ".pdf"
+        const isAudio = /\.(mp3|wav|ogg|m4a|flac|aac)$/i.test(ext)
+        const isVideo = /\.(mp4|webm|mov|m4v)$/i.test(ext)
+        const isMarkdown = /\.(md|markdown|mdx)$/i.test(ext)
+        const isKnownBinary =
+          /\.(docx?|xlsx?|pptx?|odt|ods|odp|zip|tar|gz|tgz|bz2|xz|7z|rar|dmg|pkg|exe|dll|so|dylib|bin|wasm|sqlite|sqlite3|db|ttf|otf|woff2?|eot|psd|ai|fig|sketch|apk|ipa|deb|rpm|iso|parquet|arrow)$/i.test(
+            ext
+          )
+
+        if (isImage || isPdf || isAudio || isVideo) {
+          const kind = isImage ? "image" : isPdf ? "pdf" : isAudio ? "audio" : "video"
+          if (foundStat.size > 30 * 1024 * 1024) {
+            return { ok: true, resolvedPath: foundPath, kind: "binary", size: foundStat.size }
+          }
+          const buf = readFileSync(foundPath)
+          return {
+            ok: true,
+            resolvedPath: foundPath,
+            kind,
+            mimeType: MIME_BY_EXT[ext] || "application/octet-stream",
+            base64: buf.toString("base64"),
+            size: buf.byteLength,
+          }
+        }
+
+        if (isKnownBinary || foundStat.size > 5 * 1024 * 1024) {
+          return { ok: true, resolvedPath: foundPath, kind: "binary", size: foundStat.size }
+        }
+
+        const buf = readFileSync(foundPath)
+        const sample = buf.subarray(0, Math.min(4096, buf.length))
+        if (sample.includes(0)) {
+          return { ok: true, resolvedPath: foundPath, kind: "binary", size: buf.byteLength }
+        }
+        return {
+          ok: true,
+          resolvedPath: foundPath,
+          kind: isMarkdown ? "markdown" : "text",
+          content: buf.toString("utf8"),
+          size: buf.byteLength,
+        }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+  )
   ipcMain.handle(
     "sandbox:reveal-in-folder",
     async (

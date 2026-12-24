@@ -890,6 +890,27 @@ function describeToolAction(
   return { title, target, summary, addedLines, removedLines, icon, failed }
 }
 
+function isHostFilesystemPath(rawPath: string): boolean {
+  const clean = String(rawPath || "").trim().replace(/\\/g, "/")
+  if (!clean) return false
+  if (clean === "/workspace" || clean.startsWith("/workspace/")) return false
+  if (clean.startsWith("~/") || /^[a-zA-Z]:\//.test(clean)) return true
+  if (clean.startsWith("/")) return true
+  return /^(?:Users|home|Applications|Volumes|private|opt|var|tmp)\//.test(clean)
+}
+
+function normalizeOpenChangePath(rawPath: string): string {
+  const clean = String(rawPath || "").trim().replace(/\\/g, "/")
+  if (!clean) return ""
+  if (clean.startsWith("/workspace/")) {
+    return clean.slice("/workspace/".length).replace(/^\/+/, "")
+  }
+  if (!clean.startsWith("/") && /^(?:Users|home|Applications|Volumes|private|opt|var|tmp)\//.test(clean)) {
+    return `/${clean}`
+  }
+  return clean
+}
+
 function normalizeDisplayChangePath(rawPath: string): string {
   return String(rawPath || "")
     .trim()
@@ -1005,13 +1026,14 @@ function extractTurnWorkSummary(
           prev.removedLines += rem
           if (action === "deleted") prev.action = "deleted"
         } else {
+          const entryIsPc = s.isPc || isHostFilesystemPath(rawPfPath)
           fileMap.set(normKey, {
             path: normKey,
-            openPath: s.isPc ? rawPfPath : normKey,
+            openPath: entryIsPc ? normalizeOpenChangePath(rawPfPath) || normKey : normKey,
             action,
             addedLines: add,
             removedLines: rem,
-            isPc: s.isPc,
+            isPc: entryIsPc,
           })
         }
       }
@@ -1057,20 +1079,32 @@ function extractTurnWorkSummary(
           ? "created"
           : "modified"
 
+    const entryIsPc = s.isPc || (s.toolName !== "session_temp_write" && isHostFilesystemPath(openPath || rawPath))
+    const resolvedOpenPath =
+      s.toolName === "session_temp_write"
+        ? openPath || normKey
+        : entryIsPc
+          ? normalizeOpenChangePath(openPath || rawPath) || normKey
+          : normKey
+
     const prev = fileMap.get(normKey)
     if (prev) {
       prev.addedLines += fallbackAdded
       prev.removedLines += removed
       if (action === "deleted") prev.action = "deleted"
       else if (prev.action === "deleted" && isWrite) prev.action = "modified"
+      if (entryIsPc && !prev.isPc) {
+        prev.isPc = true
+        prev.openPath = resolvedOpenPath
+      }
     } else {
       fileMap.set(normKey, {
         path: normKey,
-        openPath: s.isPc || s.toolName === "session_temp_write" ? openPath || normKey : normKey,
+        openPath: resolvedOpenPath,
         action,
         addedLines: fallbackAdded,
         removedLines: removed,
-        isPc: s.isPc,
+        isPc: entryIsPc,
       })
     }
   }

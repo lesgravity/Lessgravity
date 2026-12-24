@@ -88,6 +88,14 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
   openExternal: (url: string) => ipcRenderer.invoke("shell:open-external", url),
   openPath: (targetPath: string) => ipcRenderer.invoke("shell:open-path", targetPath),
   showItemInFolder: (targetPath: string) => ipcRenderer.invoke("shell:show-item-in-folder", targetPath),
+  readLocalFile: (payload: {
+    rawPath: string
+    sessionId?: string
+    projectRootPath?: string
+    localWorkingDir?: string
+    tempDirPath?: string
+    sandboxPath?: string
+  }) => ipcRenderer.invoke("local:read-file", payload),
   revealSandboxFile: (payload: {
     sessionId: string
     relPath: string

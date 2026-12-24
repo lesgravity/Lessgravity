@@ -585,7 +585,22 @@ export const MarkdownContent = memo(function MarkdownContent({
               target="_blank"
               rel="noreferrer"
               onClick={(e) => {
-                if (href && /^https?:\/\//i.test(href) && window.lessgravityDesktop) {
+                if (!href) return
+                if (/^file:\/\//i.test(href)) {
+                  e.preventDefault()
+                  let raw = href.replace(/^file:\/\//i, "").replace(/#L\d+(?:-L?\d+)?$/i, "")
+                  try {
+                    raw = decodeURIComponent(raw)
+                  } catch {
+                    // keep original
+                  }
+                  if (/^\/[a-zA-Z]:\//.test(raw)) raw = raw.slice(1)
+                  window.dispatchEvent(
+                    new CustomEvent("lg:open-file-link", { detail: { path: raw } })
+                  )
+                  return
+                }
+                if (/^https?:\/\//i.test(href) && window.lessgravityDesktop) {
                   e.preventDefault()
                   window.lessgravityDesktop.openExternal(href).catch(() => {})
                 }

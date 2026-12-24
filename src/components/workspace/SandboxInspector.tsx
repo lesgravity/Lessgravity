@@ -60,6 +60,7 @@ export type SandboxPreviewKind =
 
 export interface SandboxPreviewState {
   path: string
+  pcPath?: string
   kind: SandboxPreviewKind
   content?: string
   blobUrl?: string
@@ -958,9 +959,44 @@ export function SandboxInspector({
                       <Maximize2 className="w-3 h-3" />
                     </button>
                   )}
+                  {previewFile.pcPath && window.lessgravityDesktop?.showItemInFolder && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.lessgravityDesktop
+                          ?.showItemInFolder?.(previewFile.pcPath!)
+                          .then((res) => {
+                            if (res && !res.ok) {
+                              toast.error(res.error || "Не удалось открыть расположение файла")
+                            }
+                          })
+                          .catch(() => {})
+                      }}
+                      className="p-1 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-amber-300 cursor-pointer"
+                      title={revealLabel}
+                    >
+                      <FolderOpen className="w-3 h-3" />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onDownloadFile(previewFile.path)}
+                    onClick={() => {
+                      if (previewFile.pcPath && (previewFile.content !== undefined || previewFile.blobUrl)) {
+                        const fileName = previewFile.path.split("/").pop() || "file"
+                        const a = document.createElement("a")
+                        if (previewFile.blobUrl) {
+                          a.href = previewFile.blobUrl
+                        } else {
+                          const blob = new Blob([previewFile.content || ""], { type: "text/plain;charset=utf-8" })
+                          a.href = URL.createObjectURL(blob)
+                          setTimeout(() => URL.revokeObjectURL(a.href), 5_000)
+                        }
+                        a.download = fileName
+                        a.click()
+                        return
+                      }
+                      onDownloadFile(previewFile.path)
+                    }}
                     className="p-1 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-cyan-300 cursor-pointer"
                     title="Скачать файл"
                   >
