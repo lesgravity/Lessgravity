@@ -28,6 +28,7 @@ export interface ClientUpdaterConfig {
   clientAutoUpdatePolicy: AutoUpdatePolicy
   pinnedClientVersion: string
   lastCheckedAt: string | null
+  isLocalDevBuild?: boolean
 }
 
 export interface DesktopReleaseInfo {
@@ -214,12 +215,30 @@ export class DesktopUpdater {
   } | null = null
   private autoCheckInFlight: Promise<ClientUpdateResult | null> | null = null
   private readonly handledVersions = new Set<string>()
+  private readonly localDevBuild: boolean
 
   constructor(userDataDir: string) {
     this.cfgPath = join(userDataDir, "updater-config.json")
     this.stagedRootDir = join(userDataDir, "staged-updates")
     this.stagedMetaPath = join(this.stagedRootDir, "pending.json")
+    this.localDevBuild = this.detectLocalDevBuild()
     this.cleanupAndHydrateStagedOnBoot()
+  }
+
+  private detectLocalDevBuild(): boolean {
+    if (!app.isPackaged) return true
+    try {
+      const metaPath = join(__dirname, "build-meta.json")
+      if (!existsSync(metaPath)) return false
+      const parsed = JSON.parse(readFileSync(metaPath, "utf8")) as { localDevBuild?: boolean }
+      return Boolean(parsed?.localDevBuild)
+    } catch {
+      return false
+    }
+  }
+
+  isLocalDevBuild(): boolean {
+    return this.localDevBuild
   }
 
   hasStagedUpdate(): boolean {
@@ -247,10 +266,29 @@ export class DesktopUpdater {
     // 2. Restore or prune any pending staged update in userData/staged-updates
     try {
       if (!existsSync(this.stagedMetaPath)) return
+      // Local/test builds MUST NEVER auto-apply or keep stale GitHub staged updates (prevents accidental downgrade!)
+      if (this.localDevBuild) {
+        rmSync(this.stagedRootDir, { recursive: true, force: true })
+        this.stagedUpdate = null
+        return
+      }
       const parsed = JSON.parse(readFileSync(this.stagedMetaPath, "utf8")) as StagedUpdateRecord
       const curVer = this.getClientVersion()
+      let currentBundleNewerThanStaged = false
+      try {
+        const asarPath = app.isPackaged ? join(process.resourcesPath, "app.asar") : ""
+        const stagedTs = parsed?.createdAt ? Date.parse(parsed.createdAt) : NaN
+        if (asarPath && existsSync(asarPath) && Number.isFinite(stagedTs)) {
+          if (statSync(asarPath).mtimeMs > stagedTs + 2_000) {
+            currentBundleNewerThanStaged = true
+          }
+        }
+      } catch {
+        // ignore stat errors
+      }
       const valid =
         parsed &&
+        !currentBundleNewerThanStaged &&
         typeof parsed.version === "string" &&
         typeof parsed.stagedPath === "string" &&
         typeof parsed.targetPath === "string" &&
@@ -371,6 +409,7 @@ export class DesktopUpdater {
    * Only runs when no OS admin dialog is needed so quitting is never interrupted.
    */
   applyStagedUpdateSilentlyOnQuit(): void {
+    if (this.localDevBuild) return
     if (this.appliedOnExit || !this.hasStagedUpdate() || !this.stagedUpdate) return
     const staged = this.stagedUpdate
     try {
@@ -438,10 +477,11 @@ export class DesktopUpdater {
   getConfig(): ClientUpdaterConfig {
     if (!existsSync(this.cfgPath)) {
       return {
-        clientAutoUpdateEnabled: true,
-        clientAutoUpdatePolicy: "incompatible_only",
+        clientAutoUpdateEnabled: !this.localDevBuild,
+        clientAutoUpdatePolicy: this.localDevBuild ? "manual" : "incompatible_only",
         pinnedClientVersion: "",
         lastCheckedAt: null,
+        isLocalDevBuild: this.localDevBuild,
       }
     }
     try {
@@ -458,13 +498,15 @@ export class DesktopUpdater {
         clientAutoUpdatePolicy: policy,
         pinnedClientVersion: String(parsed.pinnedClientVersion || ""),
         lastCheckedAt: parsed.lastCheckedAt || null,
+        isLocalDevBuild: this.localDevBuild,
       }
     } catch {
       return {
-        clientAutoUpdateEnabled: true,
-        clientAutoUpdatePolicy: "incompatible_only",
+        clientAutoUpdateEnabled: !this.localDevBuild,
+        clientAutoUpdatePolicy: this.localDevBuild ? "manual" : "incompatible_only",
         pinnedClientVersion: "",
         lastCheckedAt: null,
+        isLocalDevBuild: this.localDevBuild,
       }
     }
   }
@@ -500,6 +542,7 @@ export class DesktopUpdater {
    * Strictly singleflight + deduplicated per version so an update is NEVER downloaded twice.
    */
   async checkAndAutoInstallIfAlways(): Promise<ClientUpdateResult | null> {
+    if (this.localDevBuild) return null
     const cfg = this.getConfig()
     if (cfg.clientAutoUpdatePolicy !== "always") return null
     if (this.autoCheckInFlight) return await this.autoCheckInFlight

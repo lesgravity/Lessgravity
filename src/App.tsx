@@ -900,6 +900,7 @@ export function App() {
       if (
         !cancelled &&
         window.lessgravityDesktop &&
+        !cfg?.isLocalDevBuild &&
         clientPolicy === "always" &&
         updateStatus.clientUpdateAvailable &&
         updateStatus.latestDesktop?.version
@@ -1004,6 +1005,7 @@ export function App() {
       if (
         !cancelled &&
         window.lessgravityDesktop &&
+        !cfg?.isLocalDevBuild &&
         clientAutoOn &&
         clientNeedsSync &&
         !clientAlreadyWorking &&

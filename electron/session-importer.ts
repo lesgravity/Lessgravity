@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpat
 import { createRequire } from "node:module"
 import os from "node:os"
 import { etr } from "./i18n"
-import { basename, dirname, join, relative, resolve } from "node:path"
+import { basename, dirname, extname, join, relative, resolve } from "node:path"
 
 interface SqliteStatementLike {
   all: (...params: unknown[]) => Array<Record<string, unknown>>
@@ -349,6 +349,22 @@ export function isEphemeralOrAppWorkspacePath(rawPath: string | null | undefined
 
 const SKIP_MIGRATE_DIRS = new Set([
   ".git",
+  ".zcode",
+  ".claude",
+  ".codex",
+  ".cursor",
+  ".antigravity",
+  ".gemini",
+  ".opencode",
+  ".video_agent",
+  ".idea",
+  ".vscode",
+  ".lg_tmp",
+  ".cache",
+  ".npm",
+  ".pnpm-store",
+  ".yarn",
+  "__MACOSX",
   "node_modules",
   ".venv",
   "venv",
@@ -359,16 +375,92 @@ const SKIP_MIGRATE_DIRS = new Set([
   "target",
 ])
 
+function isSharedDefaultWorkspacePath(rawPath: string): boolean {
+  const norm = rawPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+  return (
+    /\/workspace\/default$/i.test(norm) ||
+    /\/(?:\.zcode|\.antigravity|\.cursor|\.codex|\.claude)$/i.test(norm) ||
+    /^(?:[a-z]:)?\/(?:users|home)\/[^/]+$/i.test(norm) ||
+    /^\/(?:private\/)?(?:tmp|var\/tmp)$/i.test(norm)
+  )
+}
+
+function buildSessionReferencedTextBlob(messages: ImportedMessagePayload[] | undefined): string {
+  if (!Array.isArray(messages) || messages.length === 0) return ""
+  const chunks: string[] = []
+  let total = 0
+  for (const m of messages) {
+    if (total > 400_000) break
+    if (typeof m.content === "string" && m.content) {
+      const s = m.content.slice(0, 8_000)
+      chunks.push(s)
+      total += s.length
+    }
+    if (Array.isArray(m.toolCalls)) {
+      for (const tc of m.toolCalls) {
+        if (typeof tc.arguments === "string" && tc.arguments) {
+          const s = tc.arguments.slice(0, 4_000)
+          chunks.push(s)
+          total += s.length
+        }
+      }
+    }
+  }
+  return chunks.join("\n").toLowerCase()
+}
+
+/**
+ * Counts how many top-level sessions inside an OpenCode/ZCode SQLite DB share the exact same
+ * `directory`. When >1 sessions share an ephemeral draft folder (e.g. `~/.zcode/workspace/draft-*`),
+ * copying every file blindly would leak files from unrelated sessions into this session!
+ */
+function countOpenCodeDbSessionsForDirectory(dbPath: string, dirPath: string): number {
+  if (!dbPath || !dirPath || !existsSync(dbPath)) return 1
+  const db = openReadOnlySqlite(dbPath)
+  if (!db) return 1
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM session
+         WHERE directory = ?
+           AND (parent_id IS NULL OR parent_id = '')
+           AND (time_deleted IS NULL OR time_deleted = 0)`
+      )
+      .get(dirPath) as { cnt?: number } | undefined
+    return Math.max(1, Number(row?.cnt || 1))
+  } catch {
+    return 1
+  } finally {
+    db.close()
+  }
+}
+
 /**
  * Copies files from a legacy ephemeral AI-app workspace folder (e.g. `~/.zcode/workspace/draft-...`)
  * into Lessgravity's own AppData (`<userDataDir>/session-workspaces/<safeKey>`) and collects a bounded
  * payload of files so they can also be migrated into the server session's sandbox.
+ *
+ * Isolation rules:
+ * - Never copies hidden AI-app/IDE directories (`.zcode`, `.video_agent`, `.idea`, `.claude`, etc.)
+ *   so plans/state from OTHER sessions (e.g. `.zcode/plans/plan-sess_*.md`) never leak!
+ * - If `.zcode/plans/plan-<sessionId>.md` exists for THIS exact session, imports it cleanly into `importedTempFiles`.
+ * - For shared ephemeral folders (`workspace/default` or a `draft-*` shared by >1 sessions), copies ONLY
+ *   files explicitly referenced in this session's messages/toolCalls so unrelated sessions' files never leak.
  */
 function migrateEphemeralWorkspaceFiles(
   sourceDir: string,
   userDataDir: string | undefined,
-  externalKey: string
-): { migratedAppDataDir?: string; importedFiles?: Array<{ path: string; encoding: "base64"; data: string }> } {
+  externalKey: string,
+  opts?: {
+    sessionId?: string
+    messages?: ImportedMessagePayload[]
+    isSharedWorkspace?: boolean
+  }
+): {
+  migratedAppDataDir?: string
+  importedFiles?: Array<{ path: string; encoding: "base64"; data: string }>
+  importedTempFiles?: Array<{ path: string; encoding: "base64"; data: string }>
+} {
   const srcRoot = resolve(sourceDir)
   if (!existsSync(srcRoot)) return {}
   let srcReal: string
@@ -379,11 +471,58 @@ function migrateEphemeralWorkspaceFiles(
     return {}
   }
 
+  const sharedMode = Boolean(opts?.isSharedWorkspace) || isSharedDefaultWorkspacePath(srcReal)
+  const refBlob = sharedMode ? buildSessionReferencedTextBlob(opts?.messages) : ""
+
+  // If ZCode created a plan strictly belonging to THIS session (`plan-<sid>.md`), put it in personal temp/artifacts
+  const importedTempFiles: Array<{ path: string; encoding: "base64"; data: string }> = []
+  const cleanSid = String(opts?.sessionId || "").trim()
+  if (cleanSid) {
+    const zcodePlanDir = join(srcReal, ".zcode", "plans")
+    if (existsSync(zcodePlanDir)) {
+      try {
+        for (const ent of readdirSync(zcodePlanDir, { withFileTypes: true })) {
+          if (!ent.isFile()) continue
+          if (ent.name.includes(cleanSid) && ent.name.toLowerCase().endsWith(".md")) {
+            const fullPlan = join(zcodePlanDir, ent.name)
+            const st = statSync(fullPlan)
+            if (st.size > 0 && st.size <= 512 * 1024) {
+              importedTempFiles.push({
+                path: `artifacts/${ent.name}`,
+                encoding: "base64",
+                data: readFileSync(fullPlan).toString("base64"),
+              })
+            }
+          }
+        }
+      } catch {
+        // ignore unreadable plans dir
+      }
+    }
+  }
+
+  // If this is a shared workspace and the session mentions no files at all, skip workspace dump completely
+  if (sharedMode && !refBlob) {
+    return importedTempFiles.length > 0 ? { importedTempFiles } : {}
+  }
+
   const collected: Array<{ rel: string; full: string; size: number }> = []
   let totalBytes = 0
   const MAX_FILES = 120
   const MAX_FILE_BYTES = 3.5 * 1024 * 1024
   const MAX_TOTAL_BYTES = 24 * 1024 * 1024
+
+  const isReferencedInSession = (relPath: string, fileName: string): boolean => {
+    if (!sharedMode) return true
+    const lowerRel = relPath.toLowerCase()
+    if (refBlob.includes(lowerRel)) return true
+    const lowerName = fileName.toLowerCase()
+    // Avoid matching ultra-short/generic names like `a`, `work`, `main` unless full filename with extension is mentioned
+    if (lowerName.length >= 5 && lowerName.includes(".") && refBlob.includes(lowerName)) {
+      return true
+    }
+    return false
+  }
 
   const walk = (dir: string, depth: number) => {
     if (depth > 6 || collected.length >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) return
@@ -395,7 +534,10 @@ function migrateEphemeralWorkspaceFiles(
     }
     for (const e of entries) {
       if (collected.length >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) break
-      if (SKIP_MIGRATE_DIRS.has(e.name) || e.name === ".DS_Store") continue
+      if (SKIP_MIGRATE_DIRS.has(e.name) || e.name === ".DS_Store" || e.name === "Thumbs.db") continue
+      // Never copy hidden dot-directories (IDE/agent metadata) or stray temp files
+      if (e.isDirectory() && e.name.startsWith(".")) continue
+      if (/\.(?:swp|swo|tmp|bak)$/i.test(e.name)) continue
       const full = join(dir, e.name)
       try {
         if (e.isSymbolicLink()) continue
@@ -403,9 +545,12 @@ function migrateEphemeralWorkspaceFiles(
           walk(full, depth + 1)
         } else if (e.isFile()) {
           const st = statSync(full)
+          // Skip 0-byte extensionless/emoji junk placeholders (e.g. `🔴`, `Using`)
+          if (st.size === 0 && !extname(e.name)) continue
           if (st.size > MAX_FILE_BYTES || totalBytes + st.size > MAX_TOTAL_BYTES) continue
           const rel = relative(srcReal, full).replace(/\\/g, "/")
           if (!rel || rel.startsWith("..")) continue
+          if (!isReferencedInSession(rel, e.name)) continue
           collected.push({ rel, full, size: st.size })
           totalBytes += st.size
         }
@@ -415,7 +560,9 @@ function migrateEphemeralWorkspaceFiles(
     }
   }
   walk(srcReal, 0)
-  if (collected.length === 0) return {}
+  if (collected.length === 0) {
+    return importedTempFiles.length > 0 ? { importedTempFiles } : {}
+  }
 
   let migratedAppDataDir: string | undefined
   if (userDataDir) {
@@ -451,6 +598,7 @@ function migrateEphemeralWorkspaceFiles(
   return {
     ...(migratedAppDataDir ? { migratedAppDataDir } : {}),
     ...(importedFiles.length > 0 ? { importedFiles } : {}),
+    ...(importedTempFiles.length > 0 ? { importedTempFiles } : {}),
   }
 }
 
@@ -4128,10 +4276,31 @@ export function readExternalSessionsForImport(
     const isEphemeral = Boolean(rawRoot) && isEphemeralOrAppWorkspacePath(rawRoot)
     const realProjectRoot = isEphemeral ? "" : rawRoot
     const legacyWorkspaceDir = t.sourceWorkspaceDir || (isEphemeral ? rawRoot : "")
+    let sharedEphemeralCount = 1
+    let sourceSessionId = parsed.harnessSessionId || ""
+    if (!realProjectRoot && legacyWorkspaceDir) {
+      if (t.filePath.includes("#zcode_db:")) {
+        const [dbPath, sid] = t.filePath.split("#zcode_db:")
+        if (sid) sourceSessionId = sid
+        sharedEphemeralCount = countOpenCodeDbSessionsForDirectory(dbPath, legacyWorkspaceDir)
+      } else if (t.filePath.includes("#opencode_db:")) {
+        const [dbPath, sid] = t.filePath.split("#opencode_db:")
+        if (sid) sourceSessionId = sid
+        sharedEphemeralCount = countOpenCodeDbSessionsForDirectory(dbPath, legacyWorkspaceDir)
+      }
+    }
     const migrated =
       !realProjectRoot && legacyWorkspaceDir
-        ? migrateEphemeralWorkspaceFiles(legacyWorkspaceDir, userDataDir, t.externalKey)
+        ? migrateEphemeralWorkspaceFiles(legacyWorkspaceDir, userDataDir, t.externalKey, {
+            sessionId: sourceSessionId,
+            messages: parsed.messages,
+            isSharedWorkspace: sharedEphemeralCount > 1,
+          })
         : {}
+    const mergedImportedTempFiles = [
+      ...(parsed.importedTempFiles || []),
+      ...(migrated.importedTempFiles || []),
+    ]
 
     const normSessModel = splitImportedModelEffort(parsed.model, parsed.reasoningEffort)
     const normalizedMessages = parsed.messages.map((m) => {
@@ -4160,7 +4329,7 @@ export function readExternalSessionsForImport(
         projectRootPath: realProjectRoot || undefined,
         ...(migrated.migratedAppDataDir ? { migratedAppDataDir: migrated.migratedAppDataDir } : {}),
         ...(migrated.importedFiles ? { importedFiles: migrated.importedFiles } : {}),
-        ...(parsed.importedTempFiles ? { importedTempFiles: parsed.importedTempFiles } : {}),
+        ...(mergedImportedTempFiles.length > 0 ? { importedTempFiles: mergedImportedTempFiles } : {}),
         model: normSessModel.model || undefined,
         ...(parsed.runtime ? { runtime: parsed.runtime } : {}),
         ...(parsed.harnessSessionId ? { harnessSessionId: parsed.harnessSessionId } : {}),

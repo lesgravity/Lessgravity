@@ -1908,11 +1908,27 @@ export function WorkspaceView({
     try {
       const res = await client.patch<{ queue: QueuedSessionMessage[] }>(
         `/api/sessions/${activeSessionId}/queue/${itemId}`,
-        { content }
+        { content, paused: false }
       )
       if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
     } catch (err) {
       toast.error(err, tr("Не удалось обновить сообщение в очереди", "Failed to update queued message"))
+    }
+  }
+
+  async function handleSetQueuedItemPaused(itemId: string, paused: boolean) {
+    if (!activeSessionId) return
+    setQueuedMessages((prev) =>
+      prev.map((q) => (q.id === itemId ? { ...q, paused: paused || undefined } : q))
+    )
+    try {
+      const res = await client.patch<{ queue: QueuedSessionMessage[] }>(
+        `/api/sessions/${activeSessionId}/queue/${itemId}`,
+        { paused }
+      )
+      if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
+    } catch (err) {
+      toast.error(err, tr("Не удалось изменить состояние сообщения в очереди", "Failed to update queued item"))
     }
   }
 
@@ -3853,7 +3869,7 @@ export function WorkspaceView({
               isRunning={activeSession?.status === "running"}
             />
           )}
-          {!initialLoading && !sessionLoading && effectiveTurnIndex.length >= 2 && (
+          {!initialLoading && effectiveTurnIndex.length >= 2 && (
             <MessageScrubRail
               sessionId={activeSessionId}
               turns={effectiveTurnIndex}
@@ -3926,6 +3942,7 @@ export function WorkspaceView({
             }
             busy={sending}
             onEdit={handleEditQueuedMessage}
+            onSetItemPaused={handleSetQueuedItemPaused}
             onToggleTriggerPause={handleToggleTriggerPause}
             onDelete={handleDeleteQueuedMessage}
             onReorder={handleReorderQueuedMessages}

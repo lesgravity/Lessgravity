@@ -442,6 +442,8 @@ export interface QueuedSessionMessage {
   permissionMode?: PcPermissionMode
   reasoningEffort?: EffortLevel
   trigger?: QueueMessageTrigger | null
+  /** Held out of active queue dispatch (e.g. while user is editing this message). */
+  paused?: boolean
   createdAt: string
   updatedAt?: string
 }
@@ -1522,6 +1524,7 @@ export interface ClientUpdaterConfig {
   clientAutoUpdatePolicy?: AutoUpdatePolicy
   pinnedClientVersion: string
   lastCheckedAt: string | null
+  isLocalDevBuild?: boolean
 }
 
 export interface ClientUpdateProgress {
