@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
 
@@ -22,9 +23,9 @@ export default {
     // on macOS even when `electronLanguages` is set. Prune everything outside en/ru before signing!
     if (context.electronPlatformName !== "darwin") return
     const appName = `${context.packager.appInfo.productFilename}.app`
+    const appPath = join(context.appOutDir, appName)
     const fwResDir = join(
-      context.appOutDir,
-      appName,
+      appPath,
       "Contents",
       "Frameworks",
       "Electron Framework.framework",
@@ -32,16 +33,31 @@ export default {
       "A",
       "Resources"
     )
-    if (!existsSync(fwResDir)) return
-    let removed = 0
-    for (const entry of readdirSync(fwResDir, { withFileTypes: true })) {
-      if (entry.isDirectory() && entry.name.endsWith(".lproj") && !KEEP_MAC_LOCALES.has(entry.name)) {
-        rmSync(join(fwResDir, entry.name), { recursive: true, force: true })
-        removed++
+    if (existsSync(fwResDir)) {
+      let removed = 0
+      for (const entry of readdirSync(fwResDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name.endsWith(".lproj") && !KEEP_MAC_LOCALES.has(entry.name)) {
+          rmSync(join(fwResDir, entry.name), { recursive: true, force: true })
+          removed++
+        }
+      }
+      if (removed > 0) {
+        console.log(`  • pruned ${removed} unused Electron Framework macOS locale bundles (kept en/ru)`)
       }
     }
-    if (removed > 0) {
-      console.log(`  • pruned ${removed} unused Electron Framework macOS locale bundles (kept en/ru)`)
+
+    // Re-seal the macOS bundle with a valid ad-hoc signature when no Apple Developer ID cert is configured.
+    // Without this, renaming Electron.app, updating Info.plist/app.asar, and pruning .lproj leaves Electron's
+    // upstream signature broken ("code has no resources but signature indicates they must be present"), which
+    // causes macOS Gatekeeper on Apple Silicon to reject downloaded builds as "damaged".
+    if (process.platform === "darwin" && !process.env.CSC_LINK && existsSync(appPath)) {
+      execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", appPath], {
+        stdio: "pipe",
+      })
+      execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath], {
+        stdio: "pipe",
+      })
+      console.log(`  • ad-hoc signed & verified ${appName}`)
     }
   },
 }

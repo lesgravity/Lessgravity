@@ -91,6 +91,11 @@ npm run package:linux  # AppImage + .deb
 
 CI (`.github/workflows/release-desktop.yml`) проверяет типы, собирает артефакты Windows / Linux / macOS с 2-значной версией (`v2.33`…), публикует GitHub Release и запускает пересборку встроенного Web UI в Docker-образе `lesgravity/lessgravity-engine`.
 
+> **Для macOS:** релизные сборки на GitHub подписаны ad-hoc без платной Apple Developer Notarization. Если при первом запуске скачанного `.dmg`/`.zip` macOS Gatekeeper сообщает, что приложение повреждено или не проверено, снимите карантин браузера после копирования `Lessgravity.app` в `/Applications`:
+> ```bash
+> /usr/bin/xattr -cr /Applications/Lessgravity.app
+> ```
+
 ## Структура проекта
 
 ```text

@@ -990,6 +990,20 @@ export class DesktopUpdater {
       } catch {
         // non-fatal
       }
+      // Ensure the extracted macOS bundle has a valid signature (repairs older unsigned GitHub releases).
+      try {
+        await execFileAsync("/usr/bin/codesign", ["--verify", "--deep", "--strict", extractedApp], {
+          timeout: 20_000,
+        })
+      } catch {
+        try {
+          await execFileAsync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", extractedApp], {
+            timeout: 30_000,
+          })
+        } catch {
+          // non-fatal
+        }
+      }
 
       // Prune any older staged update folders before saving pending.json
       for (const entry of readdirSync(this.stagedRootDir, { withFileTypes: true })) {

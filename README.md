@@ -91,6 +91,11 @@ npm run package:linux  # AppImage + .deb
 
 CI (`.github/workflows/release-desktop.yml`) runs type checks, builds Windows / Linux / macOS artifacts using two-part versions (`v2.33`…), publishes a GitHub Release, and triggers a rebuild of the embedded Web UI inside the `lesgravity/lessgravity-engine` Docker image.
 
+> **macOS note:** GitHub Release builds are ad-hoc signed without paid Apple Developer Notarization. If macOS Gatekeeper blocks a downloaded `.dmg`/`.zip` on first launch, clear the browser quarantine flag after copying `Lessgravity.app` to `/Applications`:
+> ```bash
+> /usr/bin/xattr -cr /Applications/Lessgravity.app
+> ```
+
 ## Project Structure
 
 ```text
