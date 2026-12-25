@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process"
+import { execFile, spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import {
   accessSync,
@@ -3215,6 +3215,145 @@ export class PcBridgeClient {
           this.terminals.delete(terminalId)
         }
         return { ok: true, terminalId }
+      }
+
+      case "pc_git_discover": {
+        const rawRoots = Array.isArray(args.rootPaths)
+          ? args.rootPaths.map((r) => String(r || "").trim()).filter(Boolean)
+          : typeof args.rootPath === "string" && args.rootPath.trim()
+            ? [args.rootPath.trim()]
+            : []
+        const maxDepth = Math.max(0, Math.min(3, Number(args.maxDepth ?? 2)))
+        const skipDirs = new Set([
+          "node_modules",
+          ".git",
+          ".next",
+          "dist",
+          "dist-electron",
+          "release",
+          "build",
+          "out",
+          ".cache",
+          ".venv",
+          "venv",
+          "__pycache__",
+          "target",
+          "vendor",
+          "Pods",
+          ".idea",
+          ".vscode",
+        ])
+        const discovered: string[] = []
+        const seen = new Set<string>()
+        const recordRepo = (dirPath: string) => {
+          const norm = resolve(dirPath)
+          if (!seen.has(norm)) {
+            seen.add(norm)
+            discovered.push(norm)
+          }
+        }
+        const scanDir = (dir: string, depth: number) => {
+          if (discovered.length >= 40) return
+          try {
+            if (existsSync(join(dir, ".git"))) {
+              recordRepo(dir)
+              // Do not descend into nested repos if this dir itself is already a git repo (keeps scan fast)
+              if (depth > 0) return
+            }
+          } catch {
+            return
+          }
+          if (depth >= maxDepth) return
+          let entries: Array<{ name: string | Buffer; isDirectory: () => boolean }>
+          try {
+            entries = readdirSync(dir, { withFileTypes: true })
+          } catch {
+            return
+          }
+          for (const entry of entries) {
+            if (discovered.length >= 40) break
+            if (!entry.isDirectory()) continue
+            const name = String(entry.name)
+            if (skipDirs.has(name) || name.startsWith(".") || name.startsWith("._")) continue
+            const child = join(dir, name)
+            if (existsSync(join(child, ".git"))) {
+              recordRepo(child)
+            } else if (depth + 1 < maxDepth) {
+              scanDir(child, depth + 1)
+            }
+          }
+        }
+        for (const rawRoot of rawRoots) {
+          const expanded = expandPcPath(rawRoot, "")
+          if (!expanded || !existsSync(expanded)) continue
+          try {
+            if (statSync(expanded).isDirectory()) {
+              scanDir(expanded, 0)
+            }
+          } catch {
+            // ignore inaccessible paths
+          }
+        }
+        return { ok: true, repos: discovered }
+      }
+
+      case "pc_git_exec": {
+        const cwd = expandPcPath(args.cwd, "")
+        if (!cwd || !existsSync(cwd) || !statSync(cwd).isDirectory()) {
+          throw new Error(`PC Git directory not found: ${String(args.cwd || "")}`)
+        }
+        if (Array.isArray(args.deleteUntracked) && args.deleteUntracked.length > 0) {
+          const baseDir = resolve(cwd)
+          for (const rel of args.deleteUntracked) {
+            const clean = String(rel || "").trim().replace(/\\/g, "/").replace(/^\/+/, "")
+            if (!clean || clean.includes("..")) continue
+            const full = resolve(baseDir, clean)
+            if (full.startsWith(baseDir + sep) && existsSync(full)) {
+              rmSync(full, { recursive: true, force: true })
+            }
+          }
+          return { ok: true, stdout: "", stderr: "", exitCode: 0 }
+        }
+        const gitArgs = Array.isArray(args.args) ? args.args.map((a) => String(a)) : []
+        if (gitArgs.length === 0) {
+          throw new Error("git args are required")
+        }
+        const timeoutMs = Math.max(3_000, Math.min(120_000, Number(args.timeoutMs || 30_000)))
+        const res = await new Promise<{ ok: boolean; stdout: string; stderr: string; exitCode: number }>((resolveExec) => {
+          execFile(
+            "git",
+            ["-c", "safe.directory=*", ...gitArgs],
+            {
+              cwd,
+              env: {
+                ...process.env,
+                LC_ALL: "C",
+                GIT_TERMINAL_PROMPT: "0",
+              },
+              timeout: timeoutMs,
+              maxBuffer: 12 * 1024 * 1024,
+            },
+            (err, stdout, stderr) => {
+              if (err) {
+                const code = typeof (err as { code?: unknown }).code === "number" ? Number((err as { code?: unknown }).code) : 1
+                resolveExec({
+                  ok: false,
+                  stdout: String(stdout ?? ""),
+                  stderr: String(stderr ?? err.message ?? ""),
+                  exitCode: code,
+                })
+                return
+              }
+              resolveExec({
+                ok: true,
+                stdout: String(stdout ?? ""),
+                stderr: String(stderr ?? ""),
+                exitCode: 0,
+              })
+            }
+          )
+        })
+        return res
       }
 
       default:

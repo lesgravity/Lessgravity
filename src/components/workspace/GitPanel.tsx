@@ -22,7 +22,6 @@ import {
   Plus,
   RefreshCw,
   Send,
-  ShieldCheck,
   Sparkles,
   Undo2,
   Unlink,
@@ -78,6 +77,9 @@ const STATUS_BADGE_STYLES: Record<SessionGitFileChange["statusLabel"], string> =
 
 function formatMountLabel(mountPath: string): string {
   const clean = (mountPath || ".").trim()
+  if (clean.startsWith("pc:")) {
+    return clean.slice(3)
+  }
   if (!clean || clean === "." || clean === "./" || clean === "/") return "/workspace"
   return `./${clean.replace(/^\.\/+/, "")}`
 }
@@ -260,6 +262,39 @@ function StatusBadge({ label }: { label: SessionGitFileChange["statusLabel"] }) 
   )
 }
 
+function DiffStatBadge({
+  additions,
+  deletions,
+  isBinary,
+  compact = false,
+}: {
+  additions?: number
+  deletions?: number
+  isBinary?: boolean
+  compact?: boolean
+}) {
+  if (isBinary) {
+    return (
+      <span className="inline-flex items-center px-1 rounded bg-white/[0.05] text-[9px] font-mono text-zinc-400 shrink-0">
+        BIN
+      </span>
+    )
+  }
+  const add = typeof additions === "number" ? additions : 0
+  const del = typeof deletions === "number" ? deletions : 0
+  if (add === 0 && del === 0) return null
+  return (
+    <span
+      className={`inline-flex items-center gap-1 font-mono tabular-nums shrink-0 ${
+        compact ? "text-[9.5px]" : "text-[10px]"
+      }`}
+    >
+      {add > 0 && <span className="text-emerald-400">+{add}</span>}
+      {del > 0 && <span className="text-rose-400">-{del}</span>}
+    </span>
+  )
+}
+
 export function GitPanel({
   client,
   sessionId,
@@ -282,7 +317,9 @@ export function GitPanel({
 
   // Attach Repository inline form
   const [showAttachForm, setShowAttachForm] = useState(false)
+  const [attachMode, setAttachMode] = useState<"https" | "local">("https")
   const [attachUrl, setAttachUrl] = useState("")
+  const [attachLocalPath, setAttachLocalPath] = useState("")
   const [attachMountPath, setAttachMountPath] = useState("")
   const [attachBranch, setAttachBranch] = useState("")
   const [attachCredentialId, setAttachCredentialId] = useState("")
@@ -357,6 +394,32 @@ export function GitPanel({
   )
 
   const totalChangedFiles = status?.files?.length ?? 0
+
+  const diffTotals = useMemo(() => {
+    if (status?.totals) return status.totals
+    let stagedAdditions = 0
+    let stagedDeletions = 0
+    let unstagedAdditions = 0
+    let unstagedDeletions = 0
+    for (const f of status?.files || []) {
+      if (f.staged) {
+        stagedAdditions += f.stagedAdditions || 0
+        stagedDeletions += f.stagedDeletions || 0
+      }
+      if (f.unstaged || f.untracked) {
+        unstagedAdditions += f.unstagedAdditions || 0
+        unstagedDeletions += f.unstagedDeletions || 0
+      }
+    }
+    return {
+      stagedAdditions,
+      stagedDeletions,
+      unstagedAdditions,
+      unstagedDeletions,
+      additions: stagedAdditions + unstagedAdditions,
+      deletions: stagedDeletions + unstagedDeletions,
+    }
+  }, [status?.totals, status?.files])
 
   const loadCredentials = useCallback(async () => {
     setLoadingCreds(true)
@@ -580,8 +643,52 @@ export function GitPanel({
   async function handleAttachRepo(e: React.FormEvent) {
     e.preventDefault()
     if (!sessionId) return
-    const cleanUrl = attachUrl.trim()
-    if (!cleanUrl) {
+    if (attachMode === "local") {
+      const cleanLocal = attachLocalPath.trim()
+      if (!cleanLocal) {
+        toast.warning(L("Укажите путь к папке на ПК", "Enter local folder path"))
+        return
+      }
+      setAttaching(true)
+      ignoreEventsUntilRef.current = Date.now() + 2500
+      try {
+        const res = await client.post<{
+          repo: SessionGitRepoSummary
+          attachedRepos?: SessionGitRepoSummary[]
+          repos: SessionGitRepoSummary[]
+        }>(`/api/sessions/${sessionId}/git/repos`, {
+          localPath: cleanLocal,
+        })
+        const nextRepos = Array.isArray(res.repos) ? res.repos : []
+        const addedCount = Array.isArray(res.attachedRepos) ? res.attachedRepos.length : 1
+        setRepos(nextRepos)
+        const prevMount = selectedMountRef.current
+        selectedMountRef.current = res.repo.mountPath
+        setSelectedMount(res.repo.mountPath)
+        setShowAttachForm(false)
+        setAttachLocalPath("")
+        toast.success(
+          addedCount > 1
+            ? L(`Подключено репозиториев: ${addedCount}`, `Attached ${addedCount} repositories`)
+            : L(`Репозиторий «${res.repo.name}» подключён`, `Repository "${res.repo.name}" attached`)
+        )
+        if (prevMount === res.repo.mountPath) {
+          await loadStatus(res.repo.mountPath)
+        }
+        onChanged?.()
+      } catch (err) {
+        toast.error(err, L("Не удалось подключить папку", "Failed to attach local folder"))
+      } finally {
+        setAttaching(false)
+      }
+      return
+    }
+
+    const urlList = attachUrl
+      .split(/[\r\n,]+/)
+      .map((u) => u.trim())
+      .filter(Boolean)
+    if (urlList.length === 0) {
       toast.warning(L("Введите HTTPS URL репозитория", "Enter repository HTTPS URL"))
       return
     }
@@ -590,14 +697,16 @@ export function GitPanel({
     try {
       const res = await client.post<{
         repo: SessionGitRepoSummary
+        attachedRepos?: SessionGitRepoSummary[]
         repos: SessionGitRepoSummary[]
       }>(`/api/sessions/${sessionId}/git/repos`, {
-        url: cleanUrl,
-        mountPath: attachMountPath.trim() || undefined,
+        ...(urlList.length > 1 ? { urls: urlList } : { url: urlList[0] }),
+        mountPath: urlList.length === 1 ? attachMountPath.trim() || undefined : undefined,
         branch: attachBranch.trim() || undefined,
         credentialId: attachCredentialId || undefined,
       })
       const nextRepos = Array.isArray(res.repos) ? res.repos : []
+      const addedCount = Array.isArray(res.attachedRepos) ? res.attachedRepos.length : 1
       setRepos(nextRepos)
       const prevMount = selectedMountRef.current
       selectedMountRef.current = res.repo.mountPath
@@ -608,11 +717,10 @@ export function GitPanel({
       setAttachBranch("")
       setAttachCredentialId("")
       toast.success(
-        L(
-          `Репозиторий «${res.repo.name}» подключён`,
-          `Repository "${res.repo.name}" attached`
-        ),
-        { description: formatMountLabel(res.repo.mountPath) }
+        addedCount > 1
+          ? L(`Подключено репозиториев: ${addedCount}`, `Attached ${addedCount} repositories`)
+          : L(`Репозиторий «${res.repo.name}» подключён`, `Repository "${res.repo.name}" attached`),
+        { description: addedCount === 1 ? formatMountLabel(res.repo.mountPath) : undefined }
       )
       if (prevMount === res.repo.mountPath) {
         await loadStatus(res.repo.mountPath)
@@ -896,145 +1004,203 @@ export function GitPanel({
     !commitMessage.trim() ||
     (!amendCommit && stagedFiles.length === 0 && (!autoStageAll || totalChangedFiles === 0))
 
-  // Reusable Attach Repository form
+  // Reusable Attach Repository form (supports 1 or multiple HTTPS URLs OR local PC folder)
   function renderAttachForm(opts?: { embeddedInEmpty?: boolean }) {
+    const parsedUrlCount = attachUrl
+      .split(/[\r\n,]+/)
+      .map((u) => u.trim())
+      .filter(Boolean).length
+
     return (
       <form
         onSubmit={handleAttachRepo}
-        className={`flex flex-col gap-2 ${
+        className={`flex flex-col gap-2.5 ${
           opts?.embeddedInEmpty
-            ? "mt-3 text-left"
-            : "p-2.5 border-b border-white/[0.08] bg-[#0f101a] lg-accordion-reveal"
+            ? "text-left"
+            : "p-2.5 border-b border-white/[0.08] bg-[#111115] lg-accordion-reveal"
         }`}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
-            <FolderGit2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-            <span className="text-[11px] font-semibold text-zinc-100 truncate">
-              {L("Подключить Git-репозиторий", "Attach Git Repository")}
+            <FolderGit2 className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+            <span className="text-xs font-semibold text-zinc-100 truncate">
+              {L("Git-репозитории", "Git Repositories")}
             </span>
           </div>
-          {!opts?.embeddedInEmpty && (
-            <button
-              type="button"
-              onClick={() => setShowAttachForm(false)}
-              className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
-              title={L("Закрыть", "Close")}
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-
-        {/* Server-side Git Auth pill */}
-        <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-violet-500/[0.08] border border-violet-500/20 text-[10px] text-violet-200/90">
-          <span className="inline-flex items-center gap-1.5 min-w-0">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="leading-snug">
-              {L(
-                "Доступ через серверный Git Auth (работает без PC Bridge)",
-                "Server-side Git Auth (works without PC Bridge)"
-              )}
-            </span>
-          </span>
-          {onOpenGitSettings && (
-            <button
-              type="button"
-              onClick={onOpenGitSettings}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-violet-200 shrink-0 cursor-pointer transition"
-              title={L("Настройки Git Auth токенов", "Git Auth token settings")}
-            >
-              <KeyRound className="w-2.5 h-2.5" />
-              <span>{L("Токены", "Tokens")}</span>
-            </button>
-          )}
-        </div>
-
-        {/* Repository URL */}
-        <div className="flex flex-col gap-1">
-          <label className="text-[10px] font-medium text-zinc-400">
-            {L("HTTPS URL репозитория", "Repository HTTPS URL")}
-          </label>
-          <input
-            type="url"
-            required
-            value={attachUrl}
-            onChange={(e) => setAttachUrl(e.target.value)}
-            spellCheck={false}
-            placeholder="https://github.com/owner/repo.git"
-            className="w-full rounded-md bg-[#090a10] border border-white/[0.09] px-2 py-1.5 text-[11px] font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/60"
-          />
-        </div>
-
-        {/* Mount path & Branch row */}
-        <div className="grid grid-cols-2 gap-1.5">
-          <div className="flex flex-col gap-1 min-w-0">
-            <label className="text-[10px] font-medium text-zinc-400 truncate">
-              {L("Папка в песочнице", "Mount path")}
-            </label>
-            <input
-              type="text"
-              value={attachMountPath}
-              onChange={(e) => setAttachMountPath(e.target.value)}
-              spellCheck={false}
-              placeholder={L("Авто (напр. repos/frontend)", "Auto (e.g. repos/frontend)")}
-              className="w-full rounded-md bg-[#090a10] border border-white/[0.09] px-2 py-1 text-[11px] font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/60"
-            />
-          </div>
-          <div className="flex flex-col gap-1 min-w-0">
-            <label className="text-[10px] font-medium text-zinc-400 truncate">
-              {L("Ветка (опц.)", "Branch (optional)")}
-            </label>
-            <input
-              type="text"
-              value={attachBranch}
-              onChange={(e) => setAttachBranch(e.target.value)}
-              spellCheck={false}
-              placeholder={L("По умолчанию", "Default")}
-              className="w-full rounded-md bg-[#090a10] border border-white/[0.09] px-2 py-1 text-[11px] font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/60"
-            />
+          <div className="flex items-center gap-1 shrink-0">
+            {onOpenGitSettings && attachMode === "https" && (
+              <button
+                type="button"
+                onClick={onOpenGitSettings}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-[10px] text-zinc-300 hover:text-white cursor-pointer transition"
+                title={L("Токены Git Auth", "Git Auth tokens")}
+              >
+                <KeyRound className="w-2.5 h-2.5" />
+                <span>{L("Токены", "Tokens")}</span>
+              </button>
+            )}
+            {!opts?.embeddedInEmpty && (
+              <button
+                type="button"
+                onClick={() => setShowAttachForm(false)}
+                className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
+                title={L("Закрыть", "Close")}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Credential selector */}
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between">
-            <label className="text-[10px] font-medium text-zinc-400">
-              {L("Учётная запись Git", "Git Credential")}
-            </label>
-            {loadingCreds && <Loader2 className="w-3 h-3 text-zinc-500 animate-spin" />}
-          </div>
-          <select
-            value={attachCredentialId}
-            onChange={(e) => setAttachCredentialId(e.target.value)}
-            className="w-full rounded-md bg-[#090a10] border border-white/[0.09] px-2 py-1 text-[11px] text-zinc-200 focus:outline-none focus:border-violet-500/60 cursor-pointer"
+        {/* Source mode switcher: HTTPS URLs vs Local PC folder */}
+        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#070709] border border-white/[0.08]">
+          <button
+            type="button"
+            onClick={() => setAttachMode("https")}
+            className={`px-2 py-1 rounded-md text-[10.5px] font-medium transition cursor-pointer ${
+              attachMode === "https"
+                ? "bg-[#222228] text-white border border-white/[0.14]"
+                : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+            }`}
           >
-            <option value="">{L("Авто по хосту", "Auto by host")}</option>
-            {credentials.map((cred) => (
-              <option key={cred.id} value={cred.id}>
-                {cred.label || cred.host} ({cred.host}
-                {cred.username ? ` · ${cred.username}` : ""})
-              </option>
-            ))}
-          </select>
+            HTTPS
+          </button>
+          <button
+            type="button"
+            onClick={() => setAttachMode("local")}
+            className={`px-2 py-1 rounded-md text-[10.5px] font-medium transition cursor-pointer ${
+              attachMode === "local"
+                ? "bg-[#222228] text-white border border-white/[0.14]"
+                : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+            }`}
+          >
+            {L("Папка на ПК", "Local PC folder")}
+          </button>
         </div>
+
+        {attachMode === "local" ? (
+          <div className="flex flex-col gap-1">
+            <label className="text-[10px] font-medium text-zinc-400">
+              {L("Путь к репозиторию или общей папке с проектами", "Repository or parent folder path")}
+            </label>
+            <input
+              type="text"
+              required
+              value={attachLocalPath}
+              onChange={(e) => setAttachLocalPath(e.target.value)}
+              spellCheck={false}
+              placeholder="/Users/user/Projects/my-app"
+              className="w-full rounded-lg bg-[#070709] border border-white/[0.1] px-2.5 py-1.5 text-[11px] font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25]"
+            />
+          </div>
+        ) : (
+          <>
+            {/* Repository URL(s) — supports 1 or multiple URLs (one per line) */}
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10px] font-medium text-zinc-400">
+                  {L("HTTPS URL (1 или несколько построчно)", "HTTPS URL(s), one per line")}
+                </label>
+                {parsedUrlCount > 1 && (
+                  <span className="text-[10px] font-mono text-zinc-400">{parsedUrlCount}</span>
+                )}
+              </div>
+              <textarea
+                rows={parsedUrlCount > 1 ? Math.min(4, parsedUrlCount + 1) : 2}
+                required
+                value={attachUrl}
+                onChange={(e) => setAttachUrl(e.target.value)}
+                spellCheck={false}
+                placeholder={"https://github.com/owner/repo.git"}
+                className="w-full resize-none rounded-lg bg-[#070709] border border-white/[0.1] px-2.5 py-1.5 text-[11px] font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25]"
+              />
+            </div>
+
+            {/* Mount path & Branch row */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <div className="flex flex-col gap-1 min-w-0">
+                <label className="text-[10px] font-medium text-zinc-400 truncate">
+                  {L("Папка", "Folder")}
+                </label>
+                <input
+                  type="text"
+                  disabled={parsedUrlCount > 1}
+                  value={attachMountPath}
+                  onChange={(e) => setAttachMountPath(e.target.value)}
+                  spellCheck={false}
+                  placeholder={L("Авто", "Auto")}
+                  className="w-full rounded-lg bg-[#070709] border border-white/[0.1] px-2 py-1 text-[11px] font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-40"
+                />
+              </div>
+              <div className="flex flex-col gap-1 min-w-0">
+                <label className="text-[10px] font-medium text-zinc-400 truncate">
+                  {L("Ветка", "Branch")}
+                </label>
+                <input
+                  type="text"
+                  value={attachBranch}
+                  onChange={(e) => setAttachBranch(e.target.value)}
+                  spellCheck={false}
+                  placeholder={L("По умолчанию", "Default")}
+                  className="w-full rounded-lg bg-[#070709] border border-white/[0.1] px-2 py-1 text-[11px] font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25]"
+                />
+              </div>
+            </div>
+
+            {/* Credential selector */}
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between">
+                <label className="text-[10px] font-medium text-zinc-400">
+                  {L("Учётная запись Git", "Git Credential")}
+                </label>
+                {loadingCreds && <Loader2 className="w-3 h-3 text-zinc-500 animate-spin" />}
+              </div>
+              <select
+                value={attachCredentialId}
+                onChange={(e) => setAttachCredentialId(e.target.value)}
+                className="w-full rounded-lg bg-[#070709] border border-white/[0.1] px-2 py-1.5 text-[11px] text-zinc-200 focus:outline-none focus:border-white/[0.25] cursor-pointer"
+              >
+                <option value="">{L("Авто по хосту", "Auto by host")}</option>
+                {credentials.map((cred) => (
+                  <option key={cred.id} value={cred.id}>
+                    {cred.label || cred.host} ({cred.host}
+                    {cred.username ? ` · ${cred.username}` : ""})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
+        )}
 
         {/* Submit */}
         <div className="flex items-center gap-1.5 pt-0.5">
           <button
             type="submit"
-            disabled={attaching || !attachUrl.trim()}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-violet-600 hover:bg-violet-500 disabled:opacity-45 text-[11px] font-semibold text-white transition cursor-pointer"
+            disabled={
+              attaching ||
+              (attachMode === "local" ? !attachLocalPath.trim() : parsedUrlCount === 0)
+            }
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#24242b] hover:bg-[#303039] border border-white/[0.18] disabled:opacity-45 text-[11px] font-semibold text-white transition cursor-pointer"
           >
             {attaching ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>{L("Клонирование...", "Cloning...")}</span>
+                <span>
+                  {attachMode === "local"
+                    ? L("Сканирование...", "Scanning...")
+                    : L("Клонирование...", "Cloning...")}
+                </span>
               </>
             ) : (
               <>
                 <Plus className="w-3.5 h-3.5" />
-                <span>{L("Клонировать и подключить", "Clone & Attach")}</span>
+                <span>
+                  {attachMode === "local"
+                    ? L("Подключить", "Attach")
+                    : parsedUrlCount > 1
+                      ? L(`Клонировать (${parsedUrlCount})`, `Clone (${parsedUrlCount})`)
+                      : L("Подключить", "Clone & Attach")}
+                </span>
               </>
             )}
           </button>
@@ -1043,7 +1209,7 @@ export function GitPanel({
               type="button"
               disabled={attaching}
               onClick={() => setShowAttachForm(false)}
-              className="px-2.5 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300 transition cursor-pointer"
+              className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300 transition cursor-pointer"
             >
               {L("Отмена", "Cancel")}
             </button>
@@ -1056,10 +1222,10 @@ export function GitPanel({
   // No active session
   if (!sessionId) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#0d0e17] text-zinc-500 gap-2">
+      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#0b0b0e] text-zinc-500 gap-2">
         <GitBranch className="w-7 h-7 text-zinc-600" />
         <div className="text-xs">
-          {L("Выберите или создайте сессию для работы с Git.", "Select or create a session to use Git.")}
+          {L("Выберите сессию", "Select a session")}
         </div>
       </div>
     )
@@ -1068,9 +1234,9 @@ export function GitPanel({
   // Initial loading
   if (loadingRepos && repos.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-[#0d0e17] text-zinc-400 gap-2">
-        <Loader2 className="w-5 h-5 text-violet-400 animate-spin" />
-        <div className="text-[11px]">{L("Загрузка Git-репозиториев...", "Loading Git repositories...")}</div>
+      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-[#0b0b0e] text-zinc-400 gap-2">
+        <Loader2 className="w-5 h-5 text-zinc-300 animate-spin" />
+        <div className="text-[11px]">{L("Поиск репозиториев...", "Scanning repositories...")}</div>
       </div>
     )
   }
@@ -1078,27 +1244,10 @@ export function GitPanel({
   // Empty state (no repositories attached or discovered yet)
   if (repos.length === 0) {
     return (
-      <div className="flex-1 overflow-y-auto p-3 bg-[#0d0e17] flex flex-col justify-start">
-        <div className="rounded-xl border border-white/[0.08] bg-[#11121d] p-3.5 shadow-lg">
-          <div className="flex items-start gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-violet-500/15 border border-violet-500/30 flex items-center justify-center shrink-0">
-              <GitBranch className="w-4 h-4 text-violet-300" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-zinc-100">
-                {L("Подключите Git-репозитории", "Attach Git Repositories")}
-              </div>
-              <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
-                {L(
-                  "Клонируйте 1 или несколько репозиториев в эту сессию для ревью diff, коммитов и push. Работает без PC Bridge.",
-                  "Clone 1 or multiple repositories into this session for diff review, commits, and push. Works without PC Bridge."
-                )}
-              </p>
-            </div>
-          </div>
-
+      <div className="flex-1 overflow-y-auto p-3 bg-[#0b0b0e] flex flex-col justify-start">
+        <div className="rounded-xl border border-white/[0.09] bg-[#141418] p-3.5 shadow-lg">
           {error && (
-            <div className="mt-2.5 px-2.5 py-1.5 rounded-md bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-300 flex items-center gap-1.5">
+            <div className="mb-2.5 px-2.5 py-1.5 rounded-md bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-300 flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span className="break-words">{error}</span>
             </div>
@@ -1111,9 +1260,9 @@ export function GitPanel({
   }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-[#0d0e17] overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col bg-[#0b0b0e] overflow-hidden">
       {/* 1. Multi-Repo Header Bar */}
-      <div className="px-2 py-1.5 border-b border-white/[0.08] bg-[#0b0c14] flex flex-col gap-1.5 shrink-0">
+      <div className="px-2 py-1.5 border-b border-white/[0.08] bg-[#111115] flex flex-col gap-1.5 shrink-0">
         <div className="flex items-center gap-1 min-w-0">
           {/* Repo Pills / Selector */}
           <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
@@ -1125,20 +1274,25 @@ export function GitPanel({
                   type="button"
                   onClick={() => setSelectedMount(r.mountPath)}
                   title={`${r.name} · ${r.branch || "HEAD"} · ${formatMountLabel(r.mountPath)}`}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer shrink-0 max-w-[190px] border ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer shrink-0 max-w-[200px] border ${
                     isSelected
-                      ? "bg-violet-600/20 text-white border-violet-500/40"
-                      : "bg-white/[0.03] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06] border-white/[0.06]"
+                      ? "bg-[#24242b] text-white border-white/[0.2]"
+                      : "bg-white/[0.03] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06] border-white/[0.07]"
                   }`}
                 >
                   <FolderGit2
-                    className={`w-3 h-3 shrink-0 ${isSelected ? "text-violet-300" : "text-zinc-500"}`}
+                    className={`w-3 h-3 shrink-0 ${isSelected ? "text-zinc-100" : "text-zinc-500"}`}
                   />
                   <span className="truncate">{r.name}</span>
+                  {r.target === "pc" && (
+                    <span className="px-1 rounded bg-white/[0.07] text-[8.5px] font-mono text-zinc-300 shrink-0">
+                      PC
+                    </span>
+                  )}
                   {r.branch && (
                     <span
                       className={`text-[9.5px] font-mono truncate max-w-[68px] ${
-                        isSelected ? "text-violet-200/75" : "text-zinc-500"
+                        isSelected ? "text-zinc-300" : "text-zinc-500"
                       }`}
                     >
                       :{r.branch}
@@ -1163,13 +1317,10 @@ export function GitPanel({
             }}
             className={`p-1.5 rounded-md border transition cursor-pointer shrink-0 ${
               showAttachForm
-                ? "bg-violet-600/25 border-violet-500/40 text-violet-200"
+                ? "bg-[#24242b] border-white/[0.2] text-white"
                 : "bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:text-white hover:bg-white/[0.08]"
             }`}
-            title={L(
-              "Подключить ещё один репозиторий (работает без PC Bridge)",
-              "Attach another repository (works without PC Bridge)"
-            )}
+            title={L("Подключить ещё репозиторий", "Attach another repository")}
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -1231,7 +1382,7 @@ export function GitPanel({
               `Detach repository "${detachTarget.name}" (${formatMountLabel(detachTarget.mountPath)}) from this session?`
             )}
           </div>
-          {detachTarget.mountPath !== "." && (
+          {detachTarget.mountPath !== "." && detachTarget.target !== "pc" && (
             <label className="inline-flex items-center gap-1.5 text-[10.5px] text-zinc-300 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -1329,9 +1480,25 @@ export function GitPanel({
               </div>
             )}
 
+            {(diffTotals.additions > 0 || diffTotals.deletions > 0) && (
+              <span
+                className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.07] inline-flex items-center shrink-0"
+                title={L(
+                  `Всего изменений: +${diffTotals.additions} / -${diffTotals.deletions}`,
+                  `Total diff: +${diffTotals.additions} / -${diffTotals.deletions}`
+                )}
+              >
+                <DiffStatBadge
+                  additions={diffTotals.additions}
+                  deletions={diffTotals.deletions}
+                  compact
+                />
+              </span>
+            )}
+
             {/* Branch Dropdown Popover */}
             {branchMenuOpen && (
-              <div className="absolute left-0 top-full mt-1 z-30 w-60 rounded-lg border border-white/[0.12] bg-[#121320] shadow-2xl overflow-hidden">
+              <div className="absolute left-0 top-full mt-1 z-30 w-60 rounded-lg border border-white/[0.12] bg-[#141418] shadow-2xl overflow-hidden">
                 {(status?.branches.length ?? 0) > 5 && (
                   <div className="p-1.5 border-b border-white/[0.06]">
                     <input
@@ -1871,13 +2038,18 @@ export function GitPanel({
                 {stagedFiles.length > 0 && (
                   <div className="flex flex-col gap-0.5">
                     <div className="px-1 py-0.5 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
                           {L("Индексировано (Staged)", "Staged Changes")}
                         </span>
                         <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-300 text-[9.5px] font-mono tabular-nums">
                           {stagedFiles.length}
                         </span>
+                        <DiffStatBadge
+                          additions={diffTotals.stagedAdditions}
+                          deletions={diffTotals.stagedDeletions}
+                          compact
+                        />
                       </div>
                       <button
                         type="button"
@@ -1921,6 +2093,13 @@ export function GitPanel({
                             )}
                           </button>
 
+                          <DiffStatBadge
+                            additions={file.stagedAdditions}
+                            deletions={file.stagedDeletions}
+                            isBinary={file.stagedBinary}
+                            compact
+                          />
+
                           <button
                             type="button"
                             disabled={Boolean(busyFileKey)}
@@ -1943,7 +2122,7 @@ export function GitPanel({
                 {/* UNSTAGED / UNTRACKED CHANGES SECTION */}
                 <div className="flex flex-col gap-0.5">
                   <div className="px-1 py-0.5 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                         {L("Изменения", "Changes")}
                       </span>
@@ -1952,6 +2131,11 @@ export function GitPanel({
                           {unstagedFiles.length}
                         </span>
                       )}
+                      <DiffStatBadge
+                        additions={diffTotals.unstagedAdditions}
+                        deletions={diffTotals.unstagedDeletions}
+                        compact
+                      />
                     </div>
                     {unstagedFiles.length > 0 && (
                       <button
@@ -2013,6 +2197,15 @@ export function GitPanel({
                               </span>
                             )}
                           </button>
+
+                          {!isConfirmingDiscard && (
+                            <DiffStatBadge
+                              additions={file.unstagedAdditions}
+                              deletions={file.unstagedDeletions}
+                              isBinary={file.unstagedBinary}
+                              compact
+                            />
+                          )}
 
                           {isConfirmingDiscard ? (
                             <div className="inline-flex items-center gap-1 shrink-0">

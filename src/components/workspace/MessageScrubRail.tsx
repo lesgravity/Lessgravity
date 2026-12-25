@@ -526,7 +526,9 @@ export function MessageScrubRail({
   return (
     <div
       ref={outerRef}
-      className="hidden sm:flex absolute right-1.5 top-3 bottom-3 z-40 items-center select-none pointer-events-none"
+      className={`hidden sm:flex absolute right-1.5 top-3 bottom-3 items-center select-none pointer-events-none ${
+        hoveredEntry ? "z-50" : "z-20"
+      }`}
     >
       {/* Left floating preview (single today message) OR interactive Day card */}
       {hoveredEntry && (
@@ -612,11 +614,7 @@ export function MessageScrubRail({
         onMouseLeave={scheduleClosePopover}
         role="navigation"
         aria-label={L("Навигация по сообщениям в чате", "Chat message navigator")}
-        className={`pointer-events-auto flex flex-col items-center py-1 px-0.5 rounded-full border transition-colors duration-150 ${
-          hoveredKey !== null
-            ? "bg-[#14151c]/88 border-white/[0.1] shadow-xl shadow-black/70 backdrop-blur-md"
-            : "bg-transparent border-transparent hover:bg-[#14151c]/65"
-        }`}
+        className="pointer-events-auto flex flex-col items-center py-1 px-0.5 bg-transparent"
       >
         {(canScrollUp || canScrollDown) && (
           <button

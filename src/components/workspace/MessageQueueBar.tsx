@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   ArrowDown,
   ArrowUp,
@@ -21,19 +21,31 @@ import {
   X,
   Zap,
 } from "lucide-react"
-import type { QueueMessageTrigger, QueuedSessionMessage } from "../../types"
+import type { AgentSession, QueueMessageTrigger, QueuedSessionMessage, SanitizedAccount } from "../../types"
 import { useI18n } from "../../i18n"
 
 interface MessageQueueBarProps {
   queue: QueuedSessionMessage[]
   isRunning: boolean
   busy?: boolean
+  sessions?: AgentSession[]
+  activeSessionId?: string | null
+  accounts?: SanitizedAccount[]
+  onlinePcs?: Array<{ clientId: string; hostname: string }>
   onEdit: (itemId: string, content: string) => Promise<void> | void
   onSetItemPaused?: (itemId: string, paused: boolean) => Promise<void> | void
   onToggleTriggerPause?: (itemId: string, paused: boolean) => Promise<void> | void
+  onUpdateTrigger?: (itemId: string, trigger: QueueMessageTrigger | null) => Promise<void> | void
   onDelete: (itemId: string) => Promise<void> | void
   onReorder: (orderedIds: string[]) => Promise<void> | void
   onRunNext?: (itemId?: string) => Promise<void> | void
+}
+
+function toLocalDatetimeInputValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`
 }
 
 function formatTriggerCountdown(
@@ -178,14 +190,24 @@ export function MessageQueueBar({
   queue,
   isRunning,
   busy,
+  sessions = [],
+  activeSessionId = null,
+  accounts = [],
+  onlinePcs = [],
   onEdit,
   onSetItemPaused,
   onToggleTriggerPause,
+  onUpdateTrigger,
   onDelete,
   onReorder,
   onRunNext,
 }: MessageQueueBarProps) {
   const { L } = useI18n()
+  const containerRef = useRef<HTMLDivElement>(null)
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null)
+  const [widgetWidth, setWidgetWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? Math.min(760, window.innerWidth) : 640
+  )
   const [collapsed, setCollapsed] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState("")
@@ -193,6 +215,53 @@ export function MessageQueueBar({
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: string; position: "before" | "after" } | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
+
+  // Inline schedule / trigger editor for any queued message
+  const [schedulingId, setSchedulingId] = useState<string | null>(null)
+  const [schedKind, setSchedKind] = useState<QueueMessageTrigger["kind"]>("delay")
+  const [schedDelayStr, setSchedDelayStr] = useState(() =>
+    toLocalDatetimeInputValue(new Date(Date.now() + 15 * 60_000))
+  )
+  const [schedCron, setSchedCron] = useState("0 9 * * *")
+  const [schedQuotaAccId, setSchedQuotaAccId] = useState("")
+  const [schedQuotaPct, setSchedQuotaPct] = useState(20)
+  const [schedQuotaWaitReset, setSchedQuotaWaitReset] = useState(true)
+  const [schedPcId, setSchedPcId] = useState("")
+  const [schedTargetSessionId, setSchedTargetSessionId] = useState("")
+  const [savingScheduleId, setSavingScheduleId] = useState<string | null>(null)
+
+  // Track widget width dynamically so queue preview clamp & edit height adapt to panel size
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el || typeof ResizeObserver === "undefined") return
+    const update = () => {
+      const w = el.getBoundingClientRect().width
+      if (w > 0) setWidgetWidth(Math.round(w))
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [queue.length])
+
+  // Auto-size the editing textarea dynamically to its content & available viewport height
+  useEffect(() => {
+    const ta = editTextareaRef.current
+    if (!ta || !editingId) return
+    ta.style.height = "auto"
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800
+    const maxH = Math.max(92, Math.min(340, Math.round(vh * 0.34)))
+    ta.style.height = `${Math.max(54, Math.min(ta.scrollHeight, maxH))}px`
+  }, [editDraft, editingId, widgetWidth])
+
+  // Adaptive preview line clamp based on widget width
+  const previewLineClamp = widgetWidth >= 820 ? 4 : widgetWidth >= 560 ? 3 : 2
+  const previewClampStyle: React.CSSProperties = {
+    display: "-webkit-box",
+    WebkitBoxOrient: "vertical",
+    WebkitLineClamp: previewLineClamp,
+    overflow: "hidden",
+  }
 
   // Items actively queued vs items temporarily pulled out of the queue (being edited / paused)
   const editingItem = editingId ? queue.find((q) => q.id === editingId) || null : null
@@ -277,11 +346,104 @@ export function MessageQueueBar({
     applyMove(sourceId, targetId, delta < 0 ? "before" : "after")
   }
 
+  function openScheduleEditor(item: QueuedSessionMessage) {
+    if (schedulingId === item.id) {
+      setSchedulingId(null)
+      return
+    }
+    setSchedulingId(item.id)
+    setCollapsed(false)
+    const t = item.trigger
+    if (t) {
+      setSchedKind(t.kind)
+      if (t.fireAt && Number.isFinite(Date.parse(t.fireAt))) {
+        setSchedDelayStr(toLocalDatetimeInputValue(new Date(t.fireAt)))
+      } else {
+        setSchedDelayStr(toLocalDatetimeInputValue(new Date(Date.now() + 15 * 60_000)))
+      }
+      setSchedCron(t.cronExpr || "0 9 * * *")
+      setSchedQuotaAccId(t.accountId || "")
+      setSchedQuotaPct(t.minQuotaPct ?? 20)
+      setSchedQuotaWaitReset(t.waitForReset !== false)
+      setSchedPcId(t.pcId || "")
+      setSchedTargetSessionId(t.targetSessionId || "")
+    } else {
+      setSchedKind("delay")
+      setSchedDelayStr(toLocalDatetimeInputValue(new Date(Date.now() + 15 * 60_000)))
+      setSchedCron("0 9 * * *")
+      setSchedQuotaAccId("")
+      setSchedQuotaPct(20)
+      setSchedQuotaWaitReset(true)
+      setSchedPcId("")
+      const otherSess = sessions.find((s) => s.id !== activeSessionId)
+      setSchedTargetSessionId(otherSess?.id || "")
+    }
+  }
+
+  function buildEditedTrigger(): QueueMessageTrigger | null {
+    if (schedKind === "delay") {
+      const ts = Date.parse(schedDelayStr)
+      if (!Number.isFinite(ts)) return null
+      return {
+        kind: "delay",
+        fireAt: new Date(Math.max(ts, Date.now() + 5_000)).toISOString(),
+        notifyOnFire: true,
+      }
+    }
+    if (schedKind === "cron") {
+      const expr = schedCron.trim()
+      if (expr.split(/\s+/).length !== 5) return null
+      return { kind: "cron", cronExpr: expr, notifyOnFire: true }
+    }
+    if (schedKind === "quota_reset") {
+      const acc = schedQuotaAccId ? accounts.find((a) => a.id === schedQuotaAccId) : null
+      return {
+        kind: "quota_reset",
+        accountId: acc ? acc.id : null,
+        accountName: acc ? acc.label || acc.email || acc.provider : null,
+        minQuotaPct: Math.max(1, Math.min(100, Math.round(schedQuotaPct || 15))),
+        waitForReset: schedQuotaWaitReset,
+        notifyOnFire: true,
+      }
+    }
+    if (schedKind === "pc_online") {
+      const pc = schedPcId ? onlinePcs.find((p) => p.clientId === schedPcId) : null
+      return {
+        kind: "pc_online",
+        pcId: pc ? pc.clientId : null,
+        pcName: pc ? pc.hostname : null,
+        notifyOnFire: true,
+      }
+    }
+    if (schedKind === "session_idle") {
+      const target = sessions.find((s) => s.id === schedTargetSessionId)
+      if (!target) return null
+      return {
+        kind: "session_idle",
+        targetSessionId: target.id,
+        targetSessionTitle: target.title,
+        notifyOnFire: true,
+      }
+    }
+    return null
+  }
+
+  async function saveScheduleForItem(itemId: string, nextTrigger: QueueMessageTrigger | null) {
+    if (!onUpdateTrigger) return
+    setSavingScheduleId(itemId)
+    try {
+      await onUpdateTrigger(itemId, nextTrigger)
+      setSchedulingId(null)
+    } finally {
+      setSavingScheduleId(null)
+    }
+  }
+
   return (
-    <div className="mx-4 mb-2 space-y-2 lg-fade-up">
+    <div ref={containerRef} className="mx-4 mb-2 space-y-2 lg-fade-up">
       {/* Editing Draft Card — strictly OUTSIDE the active queue so it can NEVER auto-send mid-edit */}
       {editingItem && (
-        <div className="rounded-xl border border-amber-500/35 bg-[#151423]/95 backdrop-blur-xl shadow-lg shadow-black/50 p-3 space-y-2">
+        <div className="rounded-xl border border-amber-500/35 bg-[#141418]/98 shadow-lg shadow-black/50 p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Pencil className="w-3.5 h-3.5 text-amber-300 shrink-0" />
@@ -294,6 +456,7 @@ export function MessageQueueBar({
             </span>
           </div>
           <textarea
+            ref={editTextareaRef}
             autoFocus
             rows={2}
             value={editDraft}
@@ -301,13 +464,14 @@ export function MessageQueueBar({
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault()
+                e.stopPropagation()
                 cancelEdit()
               } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 void commitEdit(editingItem.id)
               }
             }}
-            className="w-full resize-none rounded-lg border border-amber-500/40 bg-[#0a0b14] px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none leading-relaxed"
+            className="w-full resize-y rounded-lg border border-amber-500/40 bg-[#070709] px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none leading-relaxed overflow-y-auto"
           />
           <div className="flex items-center justify-between gap-2">
             <button
@@ -348,7 +512,7 @@ export function MessageQueueBar({
 
       {/* Active Queue Panel */}
       {(activeQueue.length > 0 || heldItems.length > 0) && (
-        <div className="rounded-xl border border-violet-500/25 bg-[#111323]/95 backdrop-blur-xl shadow-lg shadow-black/50 overflow-hidden">
+        <div className="rounded-xl border border-violet-500/25 bg-[#121216]/98 shadow-lg shadow-black/50 overflow-hidden">
           {/* Full-width clickable Header with unified hover highlight */}
           <div
             role="button"
@@ -488,7 +652,10 @@ export function MessageQueueBar({
                         #{idx + 1}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs text-zinc-200 line-clamp-2 whitespace-pre-wrap break-words leading-snug">
+                        <div
+                          style={previewClampStyle}
+                          className="text-xs text-zinc-200 whitespace-pre-wrap break-words leading-snug"
+                        >
                           {item.content || (
                             <span className="italic text-zinc-500">
                               {L("(только вложения)", "(attachments only)")}
@@ -521,6 +688,24 @@ export function MessageQueueBar({
 
                       {/* Row actions */}
                       <div className="flex items-center gap-0.5 shrink-0 opacity-80 group-hover:opacity-100 transition">
+                        {onUpdateTrigger && (
+                          <button
+                            type="button"
+                            onClick={() => openScheduleEditor(item)}
+                            className={`p-1 rounded-md cursor-pointer transition ${
+                              schedulingId === item.id || trig
+                                ? "text-amber-300 bg-amber-500/10 hover:bg-amber-500/20"
+                                : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+                            }`}
+                            title={
+                              trig
+                                ? L("Изменить или снять отложку", "Edit or remove schedule")
+                                : L("Поставить отложку / триггер", "Schedule / set trigger")
+                            }
+                          >
+                            <CalendarClock className="w-3 h-3" />
+                          </button>
+                        )}
                         {trig && onToggleTriggerPause && (
                           <button
                             type="button"
@@ -593,6 +778,175 @@ export function MessageQueueBar({
                         </button>
                       </div>
                     </div>
+
+                    {/* Inline Schedule / Trigger Editor for this queued message */}
+                    {schedulingId === item.id && onUpdateTrigger && (
+                      <div className="mt-2 rounded-lg border border-white/[0.1] bg-[#0b0b0e] p-2.5 space-y-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(
+                            [
+                              ["delay", L("Отложить", "Delay")],
+                              ["cron", "Cron"],
+                              ["quota_reset", L("Квота", "Quota")],
+                              ["pc_online", L("ПК онлайн", "PC online")],
+                              ["session_idle", L("После сессии", "After session")],
+                            ] as const
+                          ).map(([k, lbl]) => (
+                            <button
+                              key={k}
+                              type="button"
+                              onClick={() => setSchedKind(k)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-medium border transition cursor-pointer ${
+                                schedKind === k
+                                  ? "bg-[#24242b] border-white/[0.2] text-white"
+                                  : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200"
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+
+                        {schedKind === "delay" && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {[5, 15, 30, 60].map((mins) => (
+                              <button
+                                key={mins}
+                                type="button"
+                                onClick={() =>
+                                  setSchedDelayStr(
+                                    toLocalDatetimeInputValue(new Date(Date.now() + mins * 60_000))
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-[10px] font-mono text-zinc-300 cursor-pointer"
+                              >
+                                +{mins >= 60 ? "1ч" : `${mins}м`}
+                              </button>
+                            ))}
+                            <input
+                              type="datetime-local"
+                              value={schedDelayStr}
+                              onChange={(e) => setSchedDelayStr(e.target.value)}
+                              className="rounded-md bg-[#070709] border border-white/[0.12] px-2 py-1 text-[11px] font-mono text-zinc-100 focus:outline-none focus:border-white/[0.25]"
+                            />
+                          </div>
+                        )}
+
+                        {schedKind === "cron" && (
+                          <input
+                            type="text"
+                            value={schedCron}
+                            onChange={(e) => setSchedCron(e.target.value)}
+                            placeholder="0 9 * * *"
+                            className="w-full rounded-md bg-[#070709] border border-white/[0.12] px-2 py-1 text-[11px] font-mono text-zinc-100 focus:outline-none focus:border-white/[0.25]"
+                          />
+                        )}
+
+                        {schedKind === "quota_reset" && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              value={schedQuotaAccId}
+                              onChange={(e) => setSchedQuotaAccId(e.target.value)}
+                              className="rounded-md bg-[#070709] border border-white/[0.12] px-2 py-1 text-[11px] text-zinc-200"
+                            >
+                              <option value="">{L("Любой аккаунт", "Any account")}</option>
+                              {accounts.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.label || a.email || a.provider}
+                                </option>
+                              ))}
+                            </select>
+                            <label className="inline-flex items-center gap-1 text-[10.5px] text-zinc-400">
+                              <span>≥</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                value={schedQuotaPct}
+                                onChange={(e) => setSchedQuotaPct(Number(e.target.value) || 15)}
+                                className="w-14 rounded-md bg-[#070709] border border-white/[0.12] px-1.5 py-0.5 text-[11px] font-mono text-zinc-100"
+                              />
+                              <span>%</span>
+                            </label>
+                            <label className="inline-flex items-center gap-1 text-[10.5px] text-zinc-400 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={schedQuotaWaitReset}
+                                onChange={(e) => setSchedQuotaWaitReset(e.target.checked)}
+                              />
+                              <span>{L("Ждать сброса", "Wait for reset")}</span>
+                            </label>
+                          </div>
+                        )}
+
+                        {schedKind === "pc_online" && (
+                          <select
+                            value={schedPcId}
+                            onChange={(e) => setSchedPcId(e.target.value)}
+                            className="w-full rounded-md bg-[#070709] border border-white/[0.12] px-2 py-1 text-[11px] text-zinc-200"
+                          >
+                            <option value="">{L("Любой мой ПК", "Any connected PC")}</option>
+                            {onlinePcs.map((pc) => (
+                              <option key={pc.clientId} value={pc.clientId}>
+                                {pc.hostname}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        {schedKind === "session_idle" && (
+                          <select
+                            value={schedTargetSessionId}
+                            onChange={(e) => setSchedTargetSessionId(e.target.value)}
+                            className="w-full rounded-md bg-[#070709] border border-white/[0.12] px-2 py-1 text-[11px] text-zinc-200"
+                          >
+                            <option value="">{L("Выберите сессию...", "Select session...")}</option>
+                            {sessions
+                              .filter((s) => s.id !== activeSessionId)
+                              .map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.title}
+                                </option>
+                              ))}
+                          </select>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <div>
+                            {trig && (
+                              <button
+                                type="button"
+                                disabled={savingScheduleId === item.id}
+                                onClick={() => void saveScheduleForItem(item.id, null)}
+                                className="px-2 py-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[10.5px] text-rose-200 cursor-pointer transition"
+                              >
+                                {L("Снять отложку", "Clear schedule")}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSchedulingId(null)}
+                              className="px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.1] text-[10.5px] text-zinc-300 cursor-pointer"
+                            >
+                              {L("Отмена", "Cancel")}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingScheduleId === item.id || buildEditedTrigger() === null}
+                              onClick={() => {
+                                const built = buildEditedTrigger()
+                                if (built) void saveScheduleForItem(item.id, built)
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#24242b] hover:bg-[#303039] border border-white/[0.18] disabled:opacity-40 text-[10.5px] font-semibold text-white cursor-pointer"
+                            >
+                              <Check className="w-3 h-3" /> {L("Применить", "Save")}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )
               })}
@@ -608,13 +962,21 @@ export function MessageQueueBar({
                       {L("Пауза", "Held")}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs text-zinc-300 line-clamp-2 whitespace-pre-wrap break-words leading-snug">
+                      <div
+                        style={previewClampStyle}
+                        className="text-xs text-zinc-300 whitespace-pre-wrap break-words leading-snug"
+                      >
                         {item.content || (
                           <span className="italic text-zinc-500">
                             {L("(только вложения)", "(attachments only)")}
                           </span>
                         )}
                       </div>
+                      {item.trigger && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <TriggerBadge trigger={item.trigger} nowMs={nowMs} />
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">
                       {onSetItemPaused && (

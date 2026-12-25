@@ -178,6 +178,7 @@ export interface DesktopBridgeApi {
   }) => Promise<{
     ok: boolean
     resolvedPath?: string
+    isDirectory?: boolean
     kind?: "text" | "markdown" | "image" | "pdf" | "audio" | "video" | "binary"
     content?: string
     base64?: string
@@ -453,6 +454,8 @@ export interface SessionGitRepoBinding {
   url: string
   name: string
   mountPath: string
+  target?: "sandbox" | "pc"
+  hostPath?: string
   branch?: string
   credentialId?: string | null
   lastSyncedAt?: string | null
@@ -470,6 +473,15 @@ export interface SessionGitFileChange {
   untracked: boolean
   conflicted: boolean
   statusLabel: "M" | "A" | "D" | "R" | "U" | "?"
+  stagedAdditions?: number
+  stagedDeletions?: number
+  stagedBinary?: boolean
+  unstagedAdditions?: number
+  unstagedDeletions?: number
+  unstagedBinary?: boolean
+  additions?: number
+  deletions?: number
+  isBinary?: boolean
 }
 
 export interface SessionGitCommitEntry {
@@ -484,6 +496,8 @@ export interface SessionGitRepoSummary {
   id: string
   name: string
   mountPath: string
+  target?: "sandbox" | "pc"
+  hostPath?: string
   url: string
   credentialId?: string | null
   attached: boolean
@@ -500,6 +514,15 @@ export interface SessionGitRepoSummary {
   lastCommitHash?: string | null
 }
 
+export interface SessionGitStatusTotals {
+  stagedAdditions: number
+  stagedDeletions: number
+  unstagedAdditions: number
+  unstagedDeletions: number
+  additions: number
+  deletions: number
+}
+
 export interface SessionGitStatusDetail {
   repo: SessionGitRepoSummary
   files: SessionGitFileChange[]
@@ -507,6 +530,7 @@ export interface SessionGitStatusDetail {
   commits: SessionGitCommitEntry[]
   remoteUrl: string
   hasRemote: boolean
+  totals?: SessionGitStatusTotals
 }
 
 export interface SessionGitDiffResponse {

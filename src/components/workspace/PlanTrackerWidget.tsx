@@ -15,6 +15,7 @@ import { useI18n } from "../../i18n"
 interface PlanTrackerWidgetProps {
   plan: SessionPlan | null
   isRunning?: boolean
+  hasScrubRail?: boolean
 }
 
 function StepStatusIcon({ status, isRunning }: { status: SessionPlanStepStatus; isRunning?: boolean }) {
@@ -36,7 +37,7 @@ function StepStatusIcon({ status, isRunning }: { status: SessionPlanStepStatus; 
   }
 }
 
-export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
+export function PlanTrackerWidget({ plan, isRunning, hasScrubRail = false }: PlanTrackerWidgetProps) {
   const { L } = useI18n()
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     const saved = localStorage.getItem("lg:planTracker:collapsed")
@@ -96,7 +97,13 @@ export function PlanTrackerWidget({ plan, isRunning }: PlanTrackerWidgetProps) {
 
   // Single unified collapsible top-right floating card (never splits into two separate boxes)
   return (
-    <div className="absolute top-1.5 right-2 left-2 sm:left-auto sm:top-2.5 sm:right-4 z-35 pointer-events-none flex justify-end max-w-[calc(100%-1rem)] sm:max-w-[calc(100%-2rem)]">
+    <div
+      className={`absolute top-1.5 right-2 left-2 sm:left-auto sm:top-2.5 ${
+        hasScrubRail
+          ? "sm:right-10 sm:max-w-[calc(100%-3.5rem)]"
+          : "sm:right-4 sm:max-w-[calc(100%-2rem)]"
+      } z-30 pointer-events-none flex justify-end max-w-[calc(100%-1rem)]`}
+    >
       <div
         className={`pointer-events-auto rounded-2xl border backdrop-blur-xl shadow-2xl shadow-black/80 overflow-hidden transition-[width,border-color,background-color] duration-200 ${
           collapsed ? "w-auto max-w-full sm:max-w-[340px]" : "w-full sm:w-[340px] max-w-full"

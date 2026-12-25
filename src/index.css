@@ -679,14 +679,20 @@
 }
 
 /* Tier 0: Deepest carved black troughs, inputs, code pits */
+.bg-\[\#050609\],
+.bg-\[\#06070b\],
 .bg-\[\#06070c\],
+.bg-\[\#07080c\],
 .bg-\[\#07080d\],
+.bg-\[\#07080e\],
 .bg-\[\#08090e\],
 .bg-\[\#08090f\],
 .bg-\[\#080910\],
+.bg-\[\#090a0f\],
 .bg-\[\#090a11\],
 .bg-\[\#090a12\],
-.bg-\[\#090b14\] {
+.bg-\[\#090b14\],
+.bg-\[\#0a0b10\] {
   background-color: var(--lg-void) !important;
   background-image: linear-gradient(180deg, #050507 0%, #0a0a0d 100%) !important;
 }
@@ -748,13 +754,17 @@ aside > div.border-t {
 .bg-\[\#0b0d15\],
 .bg-\[\#0b0d16\],
 .bg-\[\#0b0e16\],
+.bg-\[\#0c0d13\],
 .bg-\[\#0c0d14\],
+.bg-\[\#0d0e14\],
 .bg-\[\#0d0e16\],
 .bg-\[\#0d0e17\],
 .bg-\[\#0d0f17\],
 .bg-\[\#0d0f18\],
 .bg-\[\#0d1614\],
-.bg-\[\#0e1514\] {
+.bg-\[\#0e1017\],
+.bg-\[\#0e1514\],
+.bg-\[\#0f101a\] {
   background-color: #0e0e12 !important;
   background-image: var(--lg-grad-pane) !important;
 }
@@ -794,23 +804,34 @@ aside > div.border-t {
 .bg-\[\#0e1018\],
 .bg-\[\#0e101a\],
 .bg-\[\#0f101b\],
+.bg-\[\#101016\],
+.bg-\[\#101118\],
+.bg-\[\#101119\],
+.bg-\[\#10121a\],
 .bg-\[\#10121e\],
+.bg-\[\#111018\],
 .bg-\[\#11121b\],
 .bg-\[\#11121c\],
+.bg-\[\#11121d\],
 .bg-\[\#111222\],
 .bg-\[\#11131d\],
 .bg-\[\#11131e\],
+.bg-\[\#121319\],
+.bg-\[\#12131c\],
 .bg-\[\#12131d\],
 .bg-\[\#12131e\],
 .bg-\[\#12131f\],
+.bg-\[\#121320\],
 .bg-\[\#121322\],
 .bg-\[\#12141e\],
 .bg-\[\#121422\],
 .bg-\[\#131422\],
 .bg-\[\#131522\],
+.bg-\[\#14151e\],
 .bg-\[\#141524\],
 .bg-\[\#141624\],
-.bg-\[\#141825\] {
+.bg-\[\#141825\],
+.bg-\[\#15161f\] {
   background-color: var(--lg-traffic-low) !important;
   background-image: var(--lg-grad-card) !important;
 }
@@ -833,11 +854,17 @@ aside > div.border-t {
 .bg-\[\#111221\]\/95,
 .bg-\[\#11131e\]\/90,
 .bg-\[\#111323\]\/95,
+.bg-\[\#121319\]\/96,
 .bg-\[\#12131f\]\/95,
 .bg-\[\#13121e\]\/95,
+.bg-\[\#13141c\]\/96,
+.bg-\[\#14151c\]\/65,
+.bg-\[\#14151c\]\/88,
 .bg-\[\#14151f\]\/98,
 .bg-\[\#141726\]\/90,
+.bg-\[\#151722\]\/95,
 .bg-\[\#151727\]\/95,
+.bg-\[\#18191f\]\/96,
 .bg-\[\#191018\]\/95,
 .bg-\[\#19150e\]\/95 {
   background-color: rgba(18, 18, 22, 0.96) !important;
@@ -851,9 +878,12 @@ aside > div.border-t {
 .bg-\[\#16182c\],
 .bg-\[\#171310\],
 .bg-\[\#171320\],
+.bg-\[\#171821\],
+.bg-\[\#191a22\],
 .bg-\[\#1a1c2c\],
 .bg-\[\#1a1d30\],
 .bg-\[\#1c1f35\],
+.bg-\[\#1d2030\],
 .bg-\[\#1e2138\],
 .bg-\[\#22253a\],
 .bg-\[\#241b11\],
@@ -1591,6 +1621,19 @@ button:hover:not(:disabled) svg.lucide-panel-right-close {
   box-shadow: 0 0 12px rgba(255, 255, 255, 0.14);
 }
 
+/* Lock ALL resize drags strictly 1:1 to pointer with zero CSS transition inertia */
+body.lg-resizing,
+body.lg-resizing * {
+  transition: none !important;
+  user-select: none !important;
+}
+body.lg-resizing iframe,
+body.lg-resizing object,
+body.lg-resizing embed,
+body.lg-resizing webview {
+  pointer-events: none !important;
+}
+
 /* =====================================================================
  * CLEAN MONOCHROME FOCUS RINGS
  * ===================================================================== */
@@ -1779,6 +1822,12 @@ html.lg-compact [data-lg-chat-scroll="1"] > [data-lg-chat-feed="1"] > * + * {
 }
 html.lg-compact .lg-chat-bubble {
   padding: 0.5rem 0.75rem !important;
+}
+
+/* Skip offscreen layout & paint cost for settled historical chat turns */
+.lg-turn-row-settled {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
 }
 
 /* Monochrome obsidian skeleton & smooth boot loading primitives */

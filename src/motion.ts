@@ -46,6 +46,8 @@ export function installRegalMotion(): void {
   let rafId = 0
   let lastControl: HTMLElement | null = null
   let lastCard: HTMLElement | null = null
+  let lastClientX = -9999
+  let lastClientY = -9999
 
   const clearLit = () => {
     if (lastControl) {
@@ -92,7 +94,16 @@ export function installRegalMotion(): void {
     pendingEvent = null
     if (!ev) return
 
-    if (document.documentElement.classList.contains("lg-no-spotlight")) {
+    if (Math.abs(ev.clientX - lastClientX) < 3 && Math.abs(ev.clientY - lastClientY) < 3) {
+      return
+    }
+    lastClientX = ev.clientX
+    lastClientY = ev.clientY
+
+    if (
+      document.documentElement.classList.contains("lg-no-spotlight") ||
+      document.body.classList.contains("lg-resizing")
+    ) {
       clearLit()
       return
     }

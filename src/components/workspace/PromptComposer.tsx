@@ -290,32 +290,75 @@ export function PromptComposer({
     return () => window.removeEventListener("lg:ui-prefs-changed", sync)
   }, [])
 
-  function startResizeHeight(e: React.MouseEvent) {
-    e.preventDefault()
-    const startY = e.clientY
-    const startH = textareaHeight
-    setResizingHeight(true)
-    const prevCursor = document.body.style.cursor
-    const prevUserSelect = document.body.style.userSelect
-    document.body.style.cursor = "ns-resize"
-    document.body.style.userSelect = "none"
+  const heightDragRef = useRef<{
+    pointerId: number
+    startY: number
+    startH: number
+    latestH: number
+  } | null>(null)
 
-    let latestH = startH
-    const onMove = (ev: MouseEvent) => {
-      const dy = startY - ev.clientY
-      latestH = Math.max(60, Math.min(420, Math.round(startH + dy)))
-      setTextareaHeight(latestH)
+  useEffect(() => {
+    return () => {
+      if (heightDragRef.current) {
+        heightDragRef.current = null
+        document.body.classList.remove("lg-resizing")
+        document.body.style.cursor = ""
+      }
     }
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove)
-      window.removeEventListener("mouseup", onUp)
-      document.body.style.cursor = prevCursor
-      document.body.style.userSelect = prevUserSelect
-      setResizingHeight(false)
-      localStorage.setItem("lg:composerHeight", String(latestH))
+  }, [])
+
+  function handleResizePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    const ta = textareaRef.current
+    const startH = ta ? ta.getBoundingClientRect().height : textareaHeight
+    heightDragRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startH,
+      latestH: startH,
     }
-    window.addEventListener("mousemove", onMove)
-    window.addEventListener("mouseup", onUp)
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // ignore
+    }
+    document.body.classList.add("lg-resizing")
+    document.body.style.cursor = "ns-resize"
+    setResizingHeight(true)
+  }
+
+  function handleResizePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const sess = heightDragRef.current
+    if (!sess || sess.pointerId !== e.pointerId) return
+    const dy = sess.startY - e.clientY
+    const nextH = Math.max(60, Math.min(480, Math.round(sess.startH + dy)))
+    sess.latestH = nextH
+    if (textareaRef.current) {
+      // Direct 1:1 DOM height update — zero React re-renders during drag
+      textareaRef.current.style.height = `${nextH}px`
+    }
+  }
+
+  function handleResizePointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    const sess = heightDragRef.current
+    if (!sess || sess.pointerId !== e.pointerId) return
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    } catch {
+      // ignore
+    }
+    heightDragRef.current = null
+    document.body.classList.remove("lg-resizing")
+    document.body.style.cursor = ""
+    setResizingHeight(false)
+    setTextareaHeight(sess.latestH)
+    try {
+      localStorage.setItem("lg:composerHeight", String(sess.latestH))
+    } catch {
+      // ignore
+    }
   }
 
   const slashMatches = useMemo(() => {
@@ -468,7 +511,7 @@ export function PromptComposer({
         />
       )}
       {slashMatches.length > 0 && (
-        <div className="pointer-events-auto absolute left-2.5 right-2.5 sm:left-4 sm:right-4 bottom-full mb-1.5 z-40 rounded-xl border border-white/[0.12] bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 p-1.5 space-y-0.5 max-h-[280px] overflow-y-auto lg-pop-in">
+        <div className="pointer-events-auto absolute left-2.5 right-2.5 sm:left-4 sm:right-4 bottom-full mb-1.5 z-40 rounded-xl border border-white/[0.12] bg-[#121216]/98 shadow-2xl shadow-black/75 p-1.5 space-y-0.5 max-h-[280px] overflow-y-auto lg-pop-in">
           {slashMatches.map((item, idx) => {
             const active = idx === Math.min(slashIdx, slashMatches.length - 1)
             return (
@@ -479,19 +522,19 @@ export function PromptComposer({
                 onClick={() => executeSlashMatch(item)}
                 className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer ${
                   active
-                    ? "bg-violet-600/25 border border-violet-500/35 text-white"
+                    ? "bg-white/[0.09] border border-white/[0.16] text-white"
                     : "border border-transparent text-zinc-300 hover:bg-white/[0.04]"
                 }`}
               >
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <code className="font-mono font-semibold text-violet-300 shrink-0">{item.cmd}</code>
+                  <code className="font-mono font-semibold text-zinc-100 shrink-0">{item.cmd}</code>
                   {item.template && (
-                    <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/25 text-[9px] text-cyan-300 shrink-0">
+                    <span className="px-1.5 py-0.2 rounded bg-white/[0.06] border border-white/[0.1] text-[9px] text-zinc-300 shrink-0">
                       {L("шаблон", "template")}
                     </span>
                   )}
                   {(item.varCount ?? 0) > 0 && (
-                    <span className="px-1 py-0.2 rounded bg-violet-500/15 text-[9px] font-mono text-violet-200 shrink-0">
+                    <span className="px-1 py-0.2 rounded bg-white/[0.07] text-[9px] font-mono text-zinc-200 shrink-0">
                       {`{{${item.varCount}}}`}
                     </span>
                   )}
@@ -507,7 +550,7 @@ export function PromptComposer({
                 onPromptChange("")
                 onOpenTemplatesModal()
               }}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 mt-1 border-t border-white/[0.07] text-[11px] text-violet-300 hover:text-violet-200 hover:bg-white/[0.04] rounded-b-lg cursor-pointer transition"
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 mt-1 border-t border-white/[0.07] text-[11px] text-zinc-200 hover:text-white hover:bg-white/[0.05] rounded-b-lg cursor-pointer transition"
             >
               <span className="inline-flex items-center gap-1.5">
                 <BookMarked className="w-3 h-3" />
@@ -520,7 +563,7 @@ export function PromptComposer({
       )}
 
       <div
-        className={`lg-composer-shell pointer-events-auto relative rounded-xl border bg-[#12131f]/95 backdrop-blur-xl shadow-2xl shadow-black/75 transition-colors p-2 sm:p-3 ${
+        className={`lg-composer-shell pointer-events-auto relative rounded-xl border bg-[#12131f]/95 shadow-2xl shadow-black/75 transition-colors p-2 sm:p-3 ${
           resizingHeight
             ? "border-violet-400/70"
             : "border-white/[0.12] focus-within:border-violet-500/55"
@@ -530,7 +573,10 @@ export function PromptComposer({
         <div
           role="separator"
           aria-orientation="horizontal"
-          onMouseDown={startResizeHeight}
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={handleResizePointerUp}
+          onPointerCancel={handleResizePointerUp}
           onDoubleClick={() => {
             setTextareaHeight(84)
             localStorage.setItem("lg:composerHeight", "84")
@@ -539,7 +585,7 @@ export function PromptComposer({
             "Потяните вверх/вниз для изменения высоты поля ввода (двойной клик — сброс)",
             "Drag up/down to resize input height (double-click to reset)"
           )}
-          className="group/resize absolute -top-2 left-3 right-3 h-4 cursor-ns-resize flex items-center justify-center z-20"
+          className="group/resize absolute -top-2 left-3 right-3 h-4 cursor-ns-resize touch-none flex items-center justify-center z-20"
         >
           <span
             className={`h-[3px] rounded-full transition-all ${

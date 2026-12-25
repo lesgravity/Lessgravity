@@ -539,7 +539,7 @@ export function DashboardView({
       </div>
 
       {/* Hero Analytics Card (SessionResourcesModal signature style) */}
-      <div className="rounded-2xl border border-white/[0.09] bg-gradient-to-br from-white/[0.065] via-[#131526]/90 to-white/[0.02] p-4 sm:p-5 shadow-xl shadow-black/30 lg-fade-up">
+      <div className="rounded-2xl border border-white/[0.09] bg-gradient-to-br from-white/[0.06] via-[#141418]/90 to-white/[0.02] p-4 sm:p-5 shadow-xl shadow-black/30 lg-fade-up">
         <div className="flex flex-col lg:flex-row lg:items-center gap-5">
           {/* Left: Radial Quota Pool Gauge */}
           <div className="flex items-center gap-4 lg:pr-5 lg:border-r border-white/[0.08]">

@@ -63,7 +63,7 @@ function renderHighlightedSnippet(snippet: string, matchStart: number, matchLeng
   return (
     <>
       {before}
-      <mark className="bg-violet-500/35 text-violet-100 rounded px-0.5">{match}</mark>
+      <mark className="bg-white/[0.18] text-white rounded px-0.5">{match}</mark>
       {after}
     </>
   )
@@ -327,7 +327,7 @@ export function GlobalSearchModal({
         </div>
 
         {/* Filter Bar */}
-        <div className="px-3.5 py-2 border-b border-white/[0.07] bg-[#0d0e18]/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="px-3.5 py-2 border-b border-white/[0.07] bg-[#0b0b0e] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-1 flex-wrap">
             {roleOptions.map((opt) => {
               const active = role === opt.id
@@ -342,7 +342,7 @@ export function GlobalSearchModal({
                   }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
                     active
-                      ? "bg-violet-600/25 border border-violet-500/40 text-violet-200 shadow-sm shadow-violet-950/40"
+                      ? "bg-[#24242b] border border-white/[0.18] text-white"
                       : "bg-white/[0.03] border border-white/[0.07] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.07]"
                   }`}
                 >
@@ -482,7 +482,7 @@ export function GlobalSearchModal({
                   onClick={() => handleSelect(hit)}
                   className={`w-full text-left px-3 py-2.5 rounded-xl border transition cursor-pointer flex flex-col gap-1.5 ${
                     selected
-                      ? "bg-violet-600/22 border-violet-500/40 shadow-sm shadow-violet-950/40"
+                      ? "bg-[#1c1c22] border-white/[0.18]"
                       : "bg-transparent border-transparent hover:bg-white/[0.04]"
                   }`}
                 >
@@ -539,7 +539,7 @@ export function GlobalSearchModal({
         </div>
 
         {/* Footer Hints */}
-        <div className="px-4 py-2 border-t border-white/[0.07] bg-[#0b0c14] flex items-center justify-between gap-2 text-[10px] text-zinc-500 shrink-0">
+        <div className="px-4 py-2 border-t border-white/[0.07] bg-[#0b0b0e] flex items-center justify-between gap-2 text-[10px] text-zinc-500 shrink-0">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="inline-flex items-center gap-1">
               <kbd className="px-1 py-0.5 rounded bg-white/[0.06] border border-white/[0.1] font-mono text-zinc-400">

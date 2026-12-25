@@ -653,6 +653,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     ): Promise<{
       ok: boolean
       resolvedPath?: string
+      isDirectory?: boolean
       kind?: "text" | "markdown" | "image" | "pdf" | "audio" | "video" | "binary"
       content?: string
       base64?: string
@@ -663,7 +664,10 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       try {
         let raw = String(payload?.rawPath || "").trim()
         if (!raw) return { ok: false, error: etr("Пустой путь к файлу", "Empty file path") }
-        raw = raw.replace(/^file:\/\//i, "").replace(/#L\d+(?:-L?\d+)?$/i, "")
+        raw = raw
+          .replace(/^(?:file|pc|sandbox):\/\//i, "")
+          .replace(/#L\d+(?:-L?\d+)?$/i, "")
+          .replace(/:(\d+)(?::\d+)?$/, "")
         try {
           raw = decodeURIComponent(raw)
         } catch {
@@ -726,6 +730,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 
         let foundPath: string | null = null
         let foundStat: ReturnType<typeof statSync> | null = null
+        let foundDirPath: string | null = null
         for (const cand of candidates) {
           try {
             if (existsSync(cand)) {
@@ -735,14 +740,20 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
                 foundStat = st
                 break
               }
+              if (st.isDirectory() && !foundDirPath) {
+                foundDirPath = cand
+              }
             }
           } catch {
             // continue
           }
         }
 
+        if (!foundPath && foundDirPath) {
+          return { ok: true, resolvedPath: foundDirPath, isDirectory: true }
+        }
         if (!foundPath || !foundStat) {
-          return { ok: false, error: etr("Файл не найден на ПК", "File not found on PC") }
+          return { ok: false, error: etr("Файл или папка не найдены на ПК", "File or folder not found on PC") }
         }
 
         const ext = extname(foundPath).toLowerCase()

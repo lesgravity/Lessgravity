@@ -2076,7 +2076,7 @@ export function PluginsView({
                                   className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition ${
                                     hp.enabled
                                       ? isDefault
-                                        ? "border-indigo-500/35 bg-gradient-to-br from-indigo-500/[0.09] via-[#141825] to-[#141825]"
+                                        ? "border-white/[0.16] bg-gradient-to-br from-[#212127] via-[#15151a] to-[#101014]"
                                         : "border-white/[0.09] bg-[#141825]"
                                       : "border-white/[0.05] bg-[#0e1019]/70 opacity-70"
                                   }`}

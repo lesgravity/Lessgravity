@@ -190,7 +190,7 @@ function renderContentWithVariableHighlights(content: string): ReactNode[] {
     nodes.push(
       <span
         key={`var-${keyIdx++}`}
-        className="inline-block rounded-md bg-violet-500/20 border border-violet-400/35 px-1.5 py-[1px] text-violet-200 font-mono text-[11px]"
+        className="inline-block rounded-md bg-white/[0.09] border border-white/[0.18] px-1.5 py-[1px] text-white font-mono text-[11px]"
       >
         {rawToken}
       </span>
@@ -657,13 +657,13 @@ export function PromptTemplatesModal({
       aria-label={L("Библиотека шаблонов промптов", "Prompt templates library")}
     >
       <div
-        className="w-full max-w-5xl h-[90dvh] max-h-[760px] flex flex-col rounded-2xl border border-white/[0.13] bg-[#12131f] shadow-2xl shadow-black/80 overflow-hidden lg-modal-panel"
+        className="w-full max-w-5xl h-[90dvh] max-h-[760px] flex flex-col rounded-2xl border border-white/[0.12] bg-[#111115] shadow-2xl shadow-black/80 overflow-hidden lg-modal-panel"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0 bg-[#10111c]">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0 bg-[#141418]">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-500/25 to-cyan-500/20 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-[#1c1c21] border border-white/[0.12] flex items-center justify-center text-zinc-200 shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]">
               <BookOpen className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -699,12 +699,12 @@ export function PromptTemplatesModal({
           <div
             className={`${
               mobileShowDetail ? "hidden md:flex" : "flex"
-            } flex-col min-h-0 border-r border-white/[0.08] bg-[#0e0f19]`}
+            } flex-col min-h-0 border-r border-white/[0.08] bg-[#0b0b0e]`}
           >
             {/* Search & New Button */}
             <div className="p-3 border-b border-white/[0.07] space-y-2.5 shrink-0">
               <div className="flex items-center gap-2">
-                <div className="flex-1 flex items-center gap-2 rounded-xl bg-[#090a12] border border-white/[0.1] px-2.5 py-1.5 focus-within:border-violet-500/60 transition">
+                <div className="flex-1 flex items-center gap-2 rounded-xl bg-[#070709] border border-white/[0.1] px-2.5 py-1.5 focus-within:border-white/[0.25] transition">
                   <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                   <input
                     ref={searchInputRef}
@@ -726,7 +726,7 @@ export function PromptTemplatesModal({
                 <button
                   type="button"
                   onClick={() => openCreateForm()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shadow-sm shadow-violet-950/50 transition cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#24242b] hover:bg-[#303039] border border-white/[0.18] text-white text-xs font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition cursor-pointer shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{L("Новый", "New")}</span>
@@ -744,7 +744,7 @@ export function PromptTemplatesModal({
                       onClick={() => setCategoryFilter(cat)}
                       className={`px-2 py-0.5 rounded-lg text-[10px] font-medium transition cursor-pointer ${
                         active
-                          ? "bg-violet-600/25 border border-violet-500/40 text-violet-200"
+                          ? "bg-[#222228] border border-white/[0.2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
                           : "bg-white/[0.03] border border-white/[0.07] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.07]"
                       }`}
                     >
@@ -783,7 +783,7 @@ export function PromptTemplatesModal({
                           title: search.trim(),
                         })
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/35 text-[11px] text-violet-200 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#222228] hover:bg-[#2c2c34] border border-white/[0.16] text-[11px] text-zinc-100 cursor-pointer"
                     >
                       <Plus className="w-3 h-3" />
                       {L("Создать шаблон", "Create template")}
@@ -816,24 +816,24 @@ export function PromptTemplatesModal({
                       }}
                       className={`group rounded-xl border p-2.5 transition cursor-pointer space-y-1.5 ${
                         isSelected
-                          ? "bg-violet-600/20 border-violet-500/40 shadow-sm shadow-violet-950/30"
-                          : "bg-[#12131f]/70 border-white/[0.06] hover:border-white/[0.14] hover:bg-white/[0.04]"
+                          ? "bg-[#1c1c21] border-white/[0.2] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                          : "bg-[#121216] border-white/[0.06] hover:border-white/[0.14] hover:bg-[#17171c]"
                       }`}
                     >
                       {/* Top Line: /slug, badges, usage, quick Use */}
                       <div className="flex items-center justify-between gap-1.5">
                         <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                          <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-200 truncate max-w-[140px]">
+                          <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-white/[0.07] border border-white/[0.13] text-zinc-100 truncate max-w-[140px]">
                             /{tpl.slug}
                           </span>
                           {tpl.isBuiltin ? (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-cyan-500/12 border border-cyan-500/25 text-[9px] font-medium text-cyan-300">
-                              <Sparkles className="w-2.5 h-2.5" />
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.09] text-[9px] font-medium text-zinc-300">
+                              <Sparkles className="w-2.5 h-2.5 text-zinc-400" />
                               {L("Встроенный", "Built-in")}
                             </span>
                           ) : tpl.isShared ? (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/25 text-[9px] font-medium text-emerald-300">
-                              <Globe className="w-2.5 h-2.5" />
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.09] text-[9px] font-medium text-zinc-300">
+                              <Globe className="w-2.5 h-2.5 text-zinc-400" />
                               {L("Общий", "Shared")}
                             </span>
                           ) : null}
@@ -842,7 +842,7 @@ export function PromptTemplatesModal({
                               title={L("Использований", "Usage count")}
                               className="inline-flex items-center gap-0.5 text-[10px] text-zinc-500 tabular-nums"
                             >
-                              <Zap className="w-2.5 h-2.5 text-amber-400/80" />
+                              <Zap className="w-2.5 h-2.5 text-zinc-400" />
                               {tpl.usageCount}
                             </span>
                           )}
@@ -855,7 +855,7 @@ export function PromptTemplatesModal({
                             handleUse(tpl)
                           }}
                           title={L("Использовать шаблон", "Use template")}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/30 border border-violet-500/30 text-[10px] font-medium text-violet-200 transition cursor-pointer shrink-0"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#222228] hover:bg-[#2d2d35] border border-white/[0.14] text-[10px] font-medium text-zinc-100 transition cursor-pointer shrink-0"
                         >
                           <CornerDownLeft className="w-2.5 h-2.5" />
                           {L("Вставить", "Use")}
@@ -884,7 +884,7 @@ export function PromptTemplatesModal({
                           {vars.slice(0, 4).map((v) => (
                             <span
                               key={v.name}
-                              className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] font-mono text-[10px] text-cyan-300/90"
+                              className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] font-mono text-[10px] text-zinc-300"
                             >
                               {`{{${v.name}}}`}
                             </span>
@@ -907,10 +907,10 @@ export function PromptTemplatesModal({
           <div
             className={`${
               mobileShowDetail ? "flex" : "hidden md:flex"
-            } flex-col min-h-0 bg-[#12131f] overflow-hidden`}
+            } flex-col min-h-0 bg-[#111115] overflow-hidden`}
           >
             {/* Mobile Back Button */}
-            <div className="md:hidden px-4 py-2 border-b border-white/[0.07] bg-[#0e0f19] shrink-0">
+            <div className="md:hidden px-4 py-2 border-b border-white/[0.07] bg-[#0b0b0e] shrink-0">
               <button
                 type="button"
                 onClick={() => setMobileShowDetail(false)}
@@ -938,7 +938,7 @@ export function PromptTemplatesModal({
               >
                 <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
                   <div className="flex items-center gap-2 min-w-0">
-                    <Pencil className="w-4 h-4 text-violet-400 shrink-0" />
+                    <Pencil className="w-4 h-4 text-zinc-300 shrink-0" />
                     <h3 className="text-sm font-semibold text-white truncate">
                       {mode === "edit"
                         ? L("Редактирование шаблона", "Edit Template")
@@ -966,8 +966,8 @@ export function PromptTemplatesModal({
 
                 <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-xs">
                   {forkedFromBuiltinSlug && (
-                    <div className="rounded-xl bg-cyan-500/10 border border-cyan-500/25 px-3 py-2 flex items-start gap-2 text-[11px] text-cyan-200">
-                      <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
+                    <div className="rounded-xl bg-white/[0.04] border border-white/[0.1] px-3 py-2 flex items-start gap-2 text-[11px] text-zinc-300">
+                      <Info className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-0.5" />
                       <span>
                         {L(
                           `Оставьте команду /${forkedFromBuiltinSlug}, чтобы переопределить встроенный шаблон для вашего аккаунта, или задайте новый /slug для отдельной копии.`,
@@ -995,7 +995,7 @@ export function PromptTemplatesModal({
                         }}
                         maxLength={120}
                         placeholder={L("Например: Code Review PR", "e.g. Code Review PR")}
-                        className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/60"
+                        className="w-full rounded-xl bg-[#070709] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25]"
                       />
                     </label>
 
@@ -1003,8 +1003,8 @@ export function PromptTemplatesModal({
                       <span className="block text-[11px] font-medium text-zinc-300">
                         {L("Slash-команда", "Slash slug")}
                       </span>
-                      <div className="flex items-center rounded-xl bg-[#090a12] border border-white/[0.1] focus-within:border-violet-500/60 overflow-hidden">
-                        <span className="pl-3 pr-1 font-mono text-xs font-semibold text-violet-400 select-none">
+                      <div className="flex items-center rounded-xl bg-[#070709] border border-white/[0.1] focus-within:border-white/[0.25] overflow-hidden">
+                        <span className="pl-3 pr-1 font-mono text-xs font-semibold text-zinc-400 select-none">
                           /
                         </span>
                         <input
@@ -1025,7 +1025,7 @@ export function PromptTemplatesModal({
                               ? "text-rose-400"
                               : slugValidation.kind === "warn"
                                 ? "text-amber-300"
-                                : "text-cyan-300"
+                                : "text-zinc-300"
                           }`}
                         >
                           {slugValidation.kind === "info" ? (
@@ -1050,7 +1050,7 @@ export function PromptTemplatesModal({
                         onChange={(e) => setCategory(e.target.value)}
                         maxLength={48}
                         placeholder="engineering"
-                        className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/60"
+                        className="w-full rounded-xl bg-[#070709] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25]"
                       />
                     </label>
                     <div className="flex items-center gap-1 flex-wrap">
@@ -1063,7 +1063,7 @@ export function PromptTemplatesModal({
                             onClick={() => setCategory(cat)}
                             className={`px-2 py-0.5 rounded-md text-[10px] transition cursor-pointer ${
                               active
-                                ? "bg-violet-500/25 border border-violet-500/40 text-violet-200"
+                                ? "bg-[#24242b] border border-white/[0.2] text-white"
                                 : "bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-zinc-200"
                             }`}
                           >
@@ -1087,7 +1087,7 @@ export function PromptTemplatesModal({
                         "Короткое пояснение, что делает этот шаблон",
                         "Short explanation of what this template does"
                       )}
-                      className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/60"
+                      className="w-full rounded-xl bg-[#070709] border border-white/[0.1] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25]"
                     />
                   </label>
 
@@ -1100,7 +1100,7 @@ export function PromptTemplatesModal({
                       <button
                         type="button"
                         onClick={handleInsertVariableSnippet}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-[10px] font-mono text-violet-200 transition cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.12] text-[10px] font-mono text-zinc-200 transition cursor-pointer"
                       >
                         <Braces className="w-3 h-3" />
                         + {"{{var}}"}
@@ -1115,7 +1115,7 @@ export function PromptTemplatesModal({
                         "Например: Проверь {{target:последние изменения}} на баги и проблемы производительности...",
                         "e.g. Review {{target:recent changes}} for bugs, edge cases, and performance issues..."
                       )}
-                      className="w-full rounded-xl bg-[#090a12] border border-white/[0.1] px-3 py-2.5 text-xs font-mono leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/60 resize-y min-h-[140px]"
+                      className="w-full rounded-xl bg-[#070709] border border-white/[0.1] px-3 py-2.5 text-xs font-mono leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] resize-y min-h-[140px]"
                     />
                     <div className="text-[11px] text-zinc-500">
                       {L(
@@ -1126,10 +1126,10 @@ export function PromptTemplatesModal({
                   </div>
 
                   {/* Live Detected Variables Preview */}
-                  <div className="rounded-xl bg-[#0b0c14] border border-white/[0.08] p-3 space-y-2">
+                  <div className="rounded-xl bg-[#0b0b0e] border border-white/[0.08] p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
-                        <Braces className="w-3.5 h-3.5 text-cyan-400" />
+                        <Braces className="w-3.5 h-3.5 text-zinc-400" />
                         {L("Обнаруженные переменные", "Detected variables")}
                       </span>
                       <span className="text-[10px] font-mono text-zinc-500">
@@ -1148,11 +1148,11 @@ export function PromptTemplatesModal({
                         {draftVariables.map((v) => (
                           <span
                             key={v.name}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-violet-500/12 border border-violet-500/30 font-mono text-[11px] text-violet-200"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] border border-white/[0.12] font-mono text-[11px] text-zinc-100"
                           >
                             <span>{`{{${v.name}}}`}</span>
                             {v.defaultValue && (
-                              <span className="text-cyan-300/80 text-[10px]">
+                              <span className="text-zinc-400 text-[10px]">
                                 = {v.defaultValue}
                               </span>
                             )}
@@ -1164,16 +1164,16 @@ export function PromptTemplatesModal({
 
                   {/* Admin-only Shared Checkbox */}
                   {isAdmin && (
-                    <label className="flex items-start gap-2.5 rounded-xl bg-[#0b0c14] border border-white/[0.08] px-3 py-2.5 cursor-pointer hover:border-white/[0.15] transition">
+                    <label className="flex items-start gap-2.5 rounded-xl bg-[#0b0b0e] border border-white/[0.08] px-3 py-2.5 cursor-pointer hover:border-white/[0.15] transition">
                       <input
                         type="checkbox"
                         checked={isShared}
                         onChange={(e) => setIsShared(e.target.checked)}
-                        className="mt-0.5 rounded border-white/20 bg-[#090a12] text-violet-500 focus:ring-violet-500/50 cursor-pointer"
+                        className="mt-0.5 rounded border-white/20 bg-[#070709] accent-zinc-200 cursor-pointer"
                       />
                       <div className="space-y-0.5">
                         <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
-                          <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                          <Globe className="w-3.5 h-3.5 text-zinc-400" />
                           {L("Общий для всех пользователей", "Shared with all users")}
                         </div>
                         <div className="text-[11px] text-zinc-500">
@@ -1188,7 +1188,7 @@ export function PromptTemplatesModal({
                 </div>
 
                 {/* Form Footer */}
-                <div className="px-5 py-3 border-t border-white/[0.08] bg-[#0e0f19] flex items-center justify-between gap-2 shrink-0">
+                <div className="px-5 py-3 border-t border-white/[0.08] bg-[#0e0e12] flex items-center justify-between gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -1204,7 +1204,7 @@ export function PromptTemplatesModal({
                   <button
                     type="submit"
                     disabled={saving || slugValidation.kind === "error"}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-white shadow-sm shadow-violet-950/60 transition cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#24242b] hover:bg-[#303039] border border-white/[0.18] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition cursor-pointer"
                   >
                     {saving ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1225,20 +1225,20 @@ export function PromptTemplatesModal({
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-1.5">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-lg bg-violet-500/20 border border-violet-500/35 text-violet-200">
+                        <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-lg bg-white/[0.08] border border-white/[0.15] text-white">
                           /{selectedTemplate.slug}
                         </span>
                         <span className="px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.08] text-[10px] font-medium text-zinc-300">
                           {getCategoryLabel(selectedTemplate.category || "general")}
                         </span>
                         {selectedTemplate.isBuiltin ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/12 border border-cyan-500/25 text-[10px] font-medium text-cyan-300">
-                            <Sparkles className="w-3 h-3" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.1] text-[10px] font-medium text-zinc-300">
+                            <Sparkles className="w-3 h-3 text-zinc-400" />
                             {L("Встроенный", "Built-in")}
                           </span>
                         ) : selectedTemplate.isShared ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/25 text-[10px] font-medium text-emerald-300">
-                            <Globe className="w-3 h-3" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.1] text-[10px] font-medium text-zinc-300">
+                            <Globe className="w-3 h-3 text-zinc-400" />
                             {L("Общий", "Shared")}
                           </span>
                         ) : (
@@ -1261,7 +1261,7 @@ export function PromptTemplatesModal({
                     <button
                       type="button"
                       onClick={() => handleUse(selectedTemplate)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white shadow-sm shadow-violet-950/60 transition cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#24242b] hover:bg-[#303039] border border-white/[0.18] text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition cursor-pointer shrink-0"
                     >
                       <CornerDownLeft className="w-3.5 h-3.5" />
                       {L("Использовать", "Use template")}
@@ -1275,7 +1275,7 @@ export function PromptTemplatesModal({
                         <button
                           type="button"
                           onClick={() => handleCustomizeOrDuplicate(selectedTemplate)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/12 hover:bg-cyan-500/22 border border-cyan-500/30 text-[11px] font-medium text-cyan-200 transition cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.11] text-[11px] font-medium text-zinc-200 transition cursor-pointer"
                         >
                           <Copy className="w-3 h-3" />
                           {L("Настроить / Дублировать", "Customize / Duplicate")}
@@ -1337,7 +1337,7 @@ export function PromptTemplatesModal({
                     <div className="flex items-center gap-3 text-[10px] text-zinc-500">
                       {!selectedTemplate.isBuiltin && (
                         <span className="inline-flex items-center gap-1">
-                          <Zap className="w-3 h-3 text-amber-400/80" />
+                          <Zap className="w-3 h-3 text-zinc-400" />
                           {L(
                             `Использований: ${selectedTemplate.usageCount}`,
                             `Used ${selectedTemplate.usageCount}×`
@@ -1357,9 +1357,9 @@ export function PromptTemplatesModal({
                 <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
                   {/* Detected Variables */}
                   {selectedVariables.length > 0 && (
-                    <div className="rounded-xl bg-[#0b0c14] border border-white/[0.08] p-3.5 space-y-2">
+                    <div className="rounded-xl bg-[#0b0b0e] border border-white/[0.08] p-3.5 space-y-2">
                       <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
-                        <Braces className="w-3.5 h-3.5 text-cyan-400" />
+                        <Braces className="w-3.5 h-3.5 text-zinc-400" />
                         {L("Переменные шаблона", "Template variables")}
                         <span className="text-zinc-500 font-normal">
                           ({selectedVariables.length})
@@ -1369,11 +1369,11 @@ export function PromptTemplatesModal({
                         {selectedVariables.map((v) => (
                           <div
                             key={v.name}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/12 border border-violet-500/30 font-mono text-[11px]"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/[0.12] font-mono text-[11px]"
                           >
-                            <span className="text-violet-200">{`{{${v.name}}}`}</span>
+                            <span className="text-zinc-100">{`{{${v.name}}}`}</span>
                             {v.defaultValue ? (
-                              <span className="text-cyan-300/85 text-[10px]">
+                              <span className="text-zinc-400 text-[10px]">
                                 = {v.defaultValue}
                               </span>
                             ) : (
@@ -1411,7 +1411,7 @@ export function PromptTemplatesModal({
                         )}
                       </button>
                     </div>
-                    <div className="rounded-xl bg-[#090a12] border border-white/[0.09] p-4 text-xs leading-relaxed text-zinc-200 whitespace-pre-wrap break-words font-mono">
+                    <div className="rounded-xl bg-[#070709] border border-white/[0.09] p-4 text-xs leading-relaxed text-zinc-200 whitespace-pre-wrap break-words font-mono shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)]">
                       {renderContentWithVariableHighlights(selectedTemplate.content)}
                     </div>
                   </div>
@@ -1420,7 +1420,7 @@ export function PromptTemplatesModal({
             ) : (
               /* EMPTY RIGHT PANE */
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-                <div className="w-11 h-11 rounded-2xl bg-violet-500/12 border border-violet-500/25 flex items-center justify-center text-violet-400">
+                <div className="w-11 h-11 rounded-2xl bg-[#1c1c21] border border-white/[0.12] flex items-center justify-center text-zinc-300">
                   <BookOpen className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
@@ -1437,7 +1437,7 @@ export function PromptTemplatesModal({
                 <button
                   type="button"
                   onClick={() => openCreateForm()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#24242b] hover:bg-[#303039] border border-white/[0.18] text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   {L("Новый шаблон", "New Template")}

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   ArrowDown,
@@ -42,11 +42,13 @@ import {
 } from "./ContextMenu"
 import {
   AgentTurnCard,
+  applyLiveOverlayToEntries,
   formatHarnessBadgeLabel,
   formatMessageTimestamp,
   groupSessionMessages,
   type LiveStageEvent,
   type LiveToolEvent,
+  type LiveTurnMetrics,
 } from "./AgentTimeline"
 import { ResizeHandle, useResizableWidth } from "./ResizeHandle"
 import { ProjectModal, SessionSettingsModal } from "./WorkspaceModals"
@@ -226,10 +228,15 @@ export function WorkspaceView({
   const [streamingThinking, setStreamingThinking] = useState("")
   const [activeTools, setActiveTools] = useState<Record<string, LiveToolEvent>>({})
   const [liveStage, setLiveStage] = useState<LiveStageEvent | null>(null)
+  const [liveMetrics, setLiveMetrics] = useState<LiveTurnMetrics | null>(null)
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null)
   const textDeltaBufRef = useRef("")
   const thinkingDeltaBufRef = useRef("")
+  const streamTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const streamRafRef = useRef<number | null>(null)
+  const pendingToolsPatchRef = useRef<Array<{ kind: "call" | "result" | "remove"; tcId: string; payload?: Record<string, unknown> }>>([])
+  const pendingMessagesRef = useRef<SessionMessage[]>([])
+  const wsBatchRafRef = useRef<number | null>(null)
   const sessionsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const modelsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const harnessesRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -291,7 +298,10 @@ export function WorkspaceView({
     }
   }, [isMobile])
   const sessionsPanel = useResizableWidth("lg:panel:sessionsWidth", 256, 190, 440)
-  const sandboxPanel = useResizableWidth("lg:panel:sandboxWidth", 380, 280, 840)
+  const sandboxPanel = useResizableWidth("lg:panel:sandboxWidth", 380, 280, 1400)
+  const preExpandSandboxWidthRef = useRef<number>(380)
+  const lastEscAtRef = useRef<number>(0)
+  const editMsgTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [rightPanelTab, setRightPanelTab] = useState<SandboxInspectorTab>(
     canUseSandbox ? "files" : "subagents"
   )
@@ -450,15 +460,46 @@ export function WorkspaceView({
     [models, activeSession?.model, activeSession?.metadata?.reasoningEffort, selectedModel, selectedEffort]
   )
 
-  const timelineEntries = useMemo(
+  // Split timeline computation:
+  // 1) Heavy historical grouping runs ONLY when committed `messages` change (never on streaming frames!).
+  // 2) Live streaming/tool/stage overlay applies in O(1) to the last entry ONLY, preserving reference equality
+  //    for all completed turns so React.memo skips re-rendering historical Markdown/code/diff cards.
+  const committedTimelineEntries = useMemo(
     () =>
       groupSessionMessages(messages, {
+        sessionStatus: "idle",
+        streamingThinking: "",
+        streamingText: "",
+        activeTool: null,
+        activeTools: undefined,
+        liveStage: null,
+        sending: false,
+        activeModel: activeSession?.model || selectedModel,
+        activeEffort: activeEffectiveEffort,
+        activeHarness: normalizeClientHarnessId(activeSession?.runtime || selectedHarness),
+        runStartedAt: null,
+      }),
+    [
+      messages,
+      activeSession?.model,
+      activeSession?.runtime,
+      selectedModel,
+      selectedHarness,
+      activeEffectiveEffort,
+      lang,
+    ]
+  )
+
+  const timelineEntries = useMemo(
+    () =>
+      applyLiveOverlayToEntries(committedTimelineEntries, {
         sessionStatus: activeSession?.status,
         streamingThinking,
         streamingText,
         activeTool: Object.values(activeTools)[0] || null,
         activeTools,
         liveStage,
+        liveMetrics,
         sending,
         activeModel: activeSession?.model || selectedModel,
         activeEffort: activeEffectiveEffort,
@@ -466,7 +507,7 @@ export function WorkspaceView({
         runStartedAt,
       }),
     [
-      messages,
+      committedTimelineEntries,
       activeSession?.status,
       activeSession?.model,
       activeSession?.runtime,
@@ -474,6 +515,7 @@ export function WorkspaceView({
       streamingText,
       activeTools,
       liveStage,
+      liveMetrics,
       sending,
       selectedModel,
       selectedHarness,
@@ -621,7 +663,30 @@ export function WorkspaceView({
         loadedSessionForScrollRef.current = sessionId
       }
       const nextMsgs = detail.messages || []
-      setMessages(nextMsgs)
+      // Preserve unchanged message object references so background detail refreshes never force
+      // full Markdown/KaTeX/Highlight re-parses across already-rendered historical turns!
+      setMessages((prev) => {
+        if (prev.length === 0) return nextMsgs
+        const prevById = new Map(prev.map((m) => [m.id, m]))
+        let allSame = prev.length === nextMsgs.length
+        const merged = nextMsgs.map((m, idx) => {
+          const old = prevById.get(m.id)
+          if (
+            old &&
+            old.seq === m.seq &&
+            old.content === m.content &&
+            old.thinking === m.thinking &&
+            (old.toolCalls?.length ?? 0) === (m.toolCalls?.length ?? 0) &&
+            old.createdAt === m.createdAt
+          ) {
+            if (allSame && prev[idx] !== old) allSame = false
+            return old
+          }
+          allSame = false
+          return m
+        })
+        return allSame ? prev : merged
+      })
       setHasMoreMessages(Boolean(detail.hasMoreMessages))
       setTotalMessages(
         typeof detail.totalMessages === "number" ? detail.totalMessages : nextMsgs.length
@@ -923,9 +988,30 @@ export function WorkspaceView({
     setSandboxFiles(r.files || [])
   }
 
+  function takeSmoothChunk(buf: string, maxCharsPerTick: number): { chunk: string; rest: string } {
+    if (buf.length <= maxCharsPerTick) {
+      return { chunk: buf, rest: "" }
+    }
+    // Snap forward slightly to a natural whitespace boundary when close so words never split mid-character
+    let cut = maxCharsPerTick
+    const lookAheadEnd = Math.min(buf.length, maxCharsPerTick + 14)
+    for (let i = maxCharsPerTick; i < lookAheadEnd; i++) {
+      const ch = buf[i]
+      if (ch === " " || ch === "\n" || ch === "\t") {
+        cut = i + 1
+        break
+      }
+    }
+    return { chunk: buf.slice(0, cut), rest: buf.slice(cut) }
+  }
+
   function resetStreamingBuffers() {
     textDeltaBufRef.current = ""
     thinkingDeltaBufRef.current = ""
+    if (streamTimerRef.current !== null) {
+      clearTimeout(streamTimerRef.current)
+      streamTimerRef.current = null
+    }
     if (streamRafRef.current !== null) {
       cancelAnimationFrame(streamRafRef.current)
       streamRafRef.current = null
@@ -935,15 +1021,117 @@ export function WorkspaceView({
   }
 
   function scheduleStreamFlush() {
-    if (streamRafRef.current !== null) return
-    streamRafRef.current = requestAnimationFrame(() => {
-      streamRafRef.current = null
-      const textChunk = textDeltaBufRef.current
-      const thinkChunk = thinkingDeltaBufRef.current
-      textDeltaBufRef.current = ""
-      thinkingDeltaBufRef.current = ""
-      if (textChunk) setStreamingText((prev) => prev + textChunk)
-      if (thinkChunk) setStreamingThinking((prev) => prev + thinkChunk)
+    if (streamTimerRef.current !== null || streamRafRef.current !== null) return
+    // Adaptive 33ms (~30fps) pacer:
+    // - Small token deltas appear immediately on the next tick.
+    // - Paragraph-sized bursts (e.g. Gemini thought summary blocks) reveal smoothly over ~180–280ms
+    //   instead of jarring whole-paragraph teleports, while always catching up rapidly on large backlogs.
+    streamTimerRef.current = setTimeout(() => {
+      streamTimerRef.current = null
+      streamRafRef.current = requestAnimationFrame(() => {
+        streamRafRef.current = null
+        const rawText = textDeltaBufRef.current
+        const rawThink = thinkingDeltaBufRef.current
+
+        if (rawText) {
+          const sliceSize = rawText.length <= 40 ? rawText.length : Math.max(24, Math.ceil(rawText.length / 5))
+          const { chunk, rest } = takeSmoothChunk(rawText, sliceSize)
+          textDeltaBufRef.current = rest
+          if (chunk) setStreamingText((prev) => prev + chunk)
+        }
+        if (rawThink) {
+          const sliceSize = rawThink.length <= 36 ? rawThink.length : Math.max(22, Math.ceil(rawThink.length / 6))
+          const { chunk, rest } = takeSmoothChunk(rawThink, sliceSize)
+          thinkingDeltaBufRef.current = rest
+          if (chunk) setStreamingThinking((prev) => prev + chunk)
+        }
+        if (textDeltaBufRef.current.length > 0 || thinkingDeltaBufRef.current.length > 0) {
+          scheduleStreamFlush()
+        }
+      })
+    }, 33)
+  }
+
+  function flushWsBatchNow() {
+    if (wsBatchRafRef.current !== null) {
+      cancelAnimationFrame(wsBatchRafRef.current)
+      wsBatchRafRef.current = null
+    }
+    const toolPatches = pendingToolsPatchRef.current
+    if (toolPatches.length > 0) {
+      pendingToolsPatchRef.current = []
+      setActiveTools((prev) => {
+        let next = prev
+        let changed = false
+        for (const patch of toolPatches) {
+          if (patch.kind === "remove") {
+            if (patch.tcId in next) {
+              if (!changed) {
+                next = { ...next }
+                changed = true
+              }
+              delete next[patch.tcId]
+            }
+          } else if (patch.kind === "call") {
+            const p = patch.payload || {}
+            const existing = next[patch.tcId]
+            const incomingArgs = (p.args as Record<string, unknown>) || {}
+            const mergedArgs =
+              Object.keys(incomingArgs).length > 0 ? incomingArgs : existing?.args || {}
+            if (!changed) {
+              next = { ...next }
+              changed = true
+            }
+            next[patch.tcId] = {
+              toolCallId: patch.tcId,
+              name: String(p.name || existing?.name || "tool"),
+              args: mergedArgs,
+              status: existing?.status === "done" || existing?.status === "error" ? existing.status : "running",
+              ...(existing?.resultRaw !== undefined ? { resultRaw: existing.resultRaw } : {}),
+            }
+          } else if (patch.kind === "result") {
+            const p = patch.payload || {}
+            const existing = next[patch.tcId]
+            const rawRes = p.result
+            const resultRaw =
+              typeof rawRes === "string"
+                ? rawRes
+                : rawRes !== undefined
+                  ? JSON.stringify(rawRes)
+                  : null
+            const isErr = Boolean(p.isError)
+            if (!changed) {
+              next = { ...next }
+              changed = true
+            }
+            next[patch.tcId] = {
+              toolCallId: patch.tcId,
+              name: String(p.name || existing?.name || "tool"),
+              args: existing?.args || {},
+              status: isErr ? "error" : "done",
+              resultRaw,
+            }
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+    const msgs = pendingMessagesRef.current
+    if (msgs.length > 0) {
+      pendingMessagesRef.current = []
+      setMessages((prev) => {
+        const existingIds = new Set(prev.map((m) => m.id))
+        const unique = msgs.filter((m) => !existingIds.has(m.id))
+        return unique.length > 0 ? [...prev, ...unique] : prev
+      })
+    }
+  }
+
+  function scheduleWsBatchFlush() {
+    if (wsBatchRafRef.current !== null) return
+    wsBatchRafRef.current = requestAnimationFrame(() => {
+      wsBatchRafRef.current = null
+      flushWsBatchNow()
     })
   }
 
@@ -1001,7 +1189,9 @@ export function WorkspaceView({
       })
       .catch(() => {})
     return () => {
+      if (streamTimerRef.current !== null) clearTimeout(streamTimerRef.current)
       if (streamRafRef.current !== null) cancelAnimationFrame(streamRafRef.current)
+      if (wsBatchRafRef.current !== null) cancelAnimationFrame(wsBatchRafRef.current)
       if (sessionsRefreshTimerRef.current) clearTimeout(sessionsRefreshTimerRef.current)
       if (modelsRefreshTimerRef.current) clearTimeout(modelsRefreshTimerRef.current)
       if (harnessesRefreshTimerRef.current) clearTimeout(harnessesRefreshTimerRef.current)
@@ -1050,6 +1240,12 @@ export function WorkspaceView({
         return
       }
       resetStreamingBuffers()
+      pendingToolsPatchRef.current = []
+      pendingMessagesRef.current = []
+      if (wsBatchRafRef.current !== null) {
+        cancelAnimationFrame(wsBatchRafRef.current)
+        wsBatchRafRef.current = null
+      }
       pendingInstantScrollRef.current = true
       pendingJumpToSeqRef.current = null
       loadingOlderRef.current = false
@@ -1063,6 +1259,7 @@ export function WorkspaceView({
       setSessionLoading(true)
       setActiveTools({})
       setLiveStage(null)
+      setLiveMetrics(null)
       setActivePlan(null)
       setQueuedMessages([])
       setPendingQuestion(null)
@@ -1099,7 +1296,27 @@ export function WorkspaceView({
         if (activeSessionId) loadSessionDetails(activeSessionId).catch(() => {})
         return
       }
+      const eventProjectId =
+        typeof event.payload?.projectId === "string" ? event.payload.projectId : null
+      const matchesActiveScope =
+        event.sessionId === activeSessionId ||
+        Boolean(activeSession?.projectId && eventProjectId && eventProjectId === activeSession.projectId)
+
       if (event.type === "session.stage" && event.sessionId === activeSessionId) {
+        const rawMetrics = event.payload?.liveMetrics as Partial<LiveTurnMetrics> | undefined
+        if (rawMetrics && typeof rawMetrics === "object") {
+          setLiveMetrics({
+            inputTokens: Number(rawMetrics.inputTokens || 0),
+            outputTokens: Number(rawMetrics.outputTokens || 0),
+            cachedTokens: Number(rawMetrics.cachedTokens || 0),
+            costUsd: Number(rawMetrics.costUsd || 0),
+            llmSteps: Number(rawMetrics.llmSteps || 0),
+            accountLabel: typeof rawMetrics.accountLabel === "string" ? rawMetrics.accountLabel : undefined,
+          })
+        }
+        if (event.payload?.metricsOnly === true) {
+          return
+        }
         const phase = String(event.payload?.phase || "working")
         if (phase === "retrying") {
           resetStreamingBuffers()
@@ -1142,49 +1359,21 @@ export function WorkspaceView({
         }
       } else if (event.type === "session.tool_call" && event.sessionId === activeSessionId) {
         const tcId = String(event.payload?.toolCallId || `live_${Date.now()}`)
-        const incomingArgs = (event.payload?.args as Record<string, unknown>) || {}
-        setActiveTools((prev) => {
-          const existing = prev[tcId]
-          // Don't regress a tool that already transitioned to done/error back to running
-          const mergedArgs =
-            Object.keys(incomingArgs).length > 0 ? incomingArgs : existing?.args || {}
-          return {
-            ...prev,
-            [tcId]: {
-              toolCallId: tcId,
-              name: String(event.payload?.name || existing?.name || "tool"),
-              args: mergedArgs,
-              status: existing?.status === "done" || existing?.status === "error" ? existing.status : "running",
-              ...(existing?.resultRaw !== undefined ? { resultRaw: existing.resultRaw } : {}),
-            },
-          }
+        pendingToolsPatchRef.current.push({
+          kind: "call",
+          tcId,
+          payload: (event.payload || {}) as Record<string, unknown>,
         })
+        scheduleWsBatchFlush()
       } else if (event.type === "session.tool_result" && event.sessionId === activeSessionId) {
         const tcId = String(event.payload?.toolCallId || "")
         if (!tcId) return
-        const rawRes = event.payload?.result
-        const resultRaw =
-          typeof rawRes === "string"
-            ? rawRes
-            : rawRes !== undefined
-              ? JSON.stringify(rawRes)
-              : null
-        const isErr = Boolean(event.payload?.isError)
-        // Keep completed live tools visible in «Ход действий» until the persisted `session.message`
-        // (`role === "tool"`) arrives or the run completes — preventing steps from vanishing!
-        setActiveTools((prev) => {
-          const existing = prev[tcId]
-          return {
-            ...prev,
-            [tcId]: {
-              toolCallId: tcId,
-              name: String(event.payload?.name || existing?.name || "tool"),
-              args: existing?.args || {},
-              status: isErr ? "error" : "done",
-              resultRaw,
-            },
-          }
+        pendingToolsPatchRef.current.push({
+          kind: "result",
+          tcId,
+          payload: (event.payload || {}) as Record<string, unknown>,
         })
+        scheduleWsBatchFlush()
       } else if (event.type === "session.context" && event.sessionId === activeSessionId) {
         const nextContext = event.payload?.context as SessionContextStatus | undefined
         if (nextContext) setContextStatus(nextContext)
@@ -1198,7 +1387,7 @@ export function WorkspaceView({
         if (Array.isArray(nextQueue)) {
           setQueuedMessages(nextQueue as QueuedSessionMessage[])
         }
-      } else if (event.type === "session.git" && event.sessionId === activeSessionId) {
+      } else if (event.type === "session.git" && matchesActiveScope && activeSessionId) {
         setGitRefreshTick((n) => n + 1)
         refreshGitDirtyCount(activeSessionId).catch(() => {})
         scheduleSandboxRefresh(activeSessionId, 250)
@@ -1208,11 +1397,13 @@ export function WorkspaceView({
       } else if (event.type === "session.question_resolved" && event.sessionId === activeSessionId) {
         const qId = String(event.payload?.questionId || "")
         setPendingQuestion((prev) => (!qId || prev?.id === qId ? null : prev))
-      } else if (event.type === "session.terminal" && event.sessionId === activeSessionId) {
+      } else if (event.type === "session.terminal" && matchesActiveScope) {
         const list = event.payload?.terminals
         if (Array.isArray(list)) {
           setTerminals(list as SessionTerminalInfo[])
         }
+      } else if (event.type === "followg.synced" && matchesActiveScope && activeSessionId) {
+        scheduleSandboxRefresh(activeSessionId, 200)
       } else if (event.type === "session.message" && event.sessionId === activeSessionId) {
         const msg = event.payload?.message as SessionMessage | undefined
         if (msg) {
@@ -1220,14 +1411,10 @@ export function WorkspaceView({
             resetStreamingBuffers()
           }
           if (msg.role === "tool" && msg.toolCallId) {
-            setActiveTools((prev) => {
-              if (!(msg.toolCallId! in prev)) return prev
-              const next = { ...prev }
-              delete next[msg.toolCallId!]
-              return next
-            })
+            pendingToolsPatchRef.current.push({ kind: "remove", tcId: msg.toolCallId })
           }
-          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
+          pendingMessagesRef.current.push(msg)
+          scheduleWsBatchFlush()
         }
       } else if (event.type === "session.status" || event.type === "session.updated") {
         const st = String(event.payload?.status || "")
@@ -1255,9 +1442,11 @@ export function WorkspaceView({
           if (st === "running") {
             setRunStartedAt((prev) => prev ?? Date.now())
           } else if (st === "idle" || st === "error") {
+            flushWsBatchNow()
             resetStreamingBuffers()
             setActiveTools({})
             setLiveStage(null)
+            setLiveMetrics(null)
             setRunStartedAt(null)
           }
         }
@@ -1277,6 +1466,8 @@ export function WorkspaceView({
           } else if (st === "idle" || st === "error" || event.type === "session.updated") {
             scheduleSandboxRefresh(activeSessionId, 300)
           }
+        } else if (activeSessionId && matchesActiveScope && event.type === "session.updated") {
+          scheduleSandboxRefresh(activeSessionId, 300)
         }
         // Only reload session/model lists when a run finishes or session metadata/list changed (not on every running tick!)
         if (st === "idle" || st === "error" || event.type === "session.updated") {
@@ -1519,6 +1710,43 @@ export function WorkspaceView({
     }
   }
 
+  // Stable callback ref so React.memo on AgentTurnCard never invalidates historical turns on streaming frames
+  const turnCardHandlersRef = useRef({
+    onCopy: (_id: string, _text: string) => {},
+    onRegenerate: (_msg: SessionMessage) => {},
+    onRevert: (_msg: SessionMessage) => {},
+    onDelete: (_msg: SessionMessage) => {},
+    onFork: (_msg: SessionMessage) => {},
+    onOpenFile: (_p: string, _isPc?: boolean) => {},
+    onInspectSubagent: (_subId: string) => {},
+  })
+  turnCardHandlersRef.current = {
+    onCopy: handleCopyText,
+    onRegenerate: handleRegenerateMessage,
+    onRevert: (msg) => handleRevertMessage(msg, true),
+    onDelete: (msg) => {
+      handleDeleteSingleMessage(msg, "turn").catch(() => {})
+    },
+    onFork: (msg) => {
+      handleForkSession(msg.seq).catch(() => {})
+    },
+    onOpenFile: (p, isPc) => {
+      handleOpenFileFromTimeline(p, isPc).catch(() => {})
+    },
+    onInspectSubagent: (subId) => {
+      toggleSandboxPane(true)
+      setRightPanelTab("subagents")
+      setSelectedSubagentId(subId)
+    },
+  }
+  const stableTurnOnCopy = useCallback((id: string, text: string) => turnCardHandlersRef.current.onCopy(id, text), [])
+  const stableTurnOnRegenerate = useCallback((msg: SessionMessage) => turnCardHandlersRef.current.onRegenerate(msg), [])
+  const stableTurnOnRevert = useCallback((msg: SessionMessage) => turnCardHandlersRef.current.onRevert(msg), [])
+  const stableTurnOnDelete = useCallback((msg: SessionMessage) => turnCardHandlersRef.current.onDelete(msg), [])
+  const stableTurnOnFork = useCallback((msg: SessionMessage) => turnCardHandlersRef.current.onFork(msg), [])
+  const stableTurnOnOpenFile = useCallback((p: string, isPc?: boolean) => turnCardHandlersRef.current.onOpenFile(p, isPc), [])
+  const stableTurnOnInspectSubagent = useCallback((subId: string) => turnCardHandlersRef.current.onInspectSubagent(subId), [])
+
   // Global actions from Command Palette & keyboard shortcuts (⌘N, ⌘B, ⌘\, Esc)
   useEffect(() => {
     const onAction = (ev: Event) => {
@@ -1557,13 +1785,41 @@ export function WorkspaceView({
     }
     const onEsc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return
+      if (e.defaultPrevented) return
+      const targetEl = e.target as HTMLElement | null
+      const tag = targetEl?.tagName?.toUpperCase()
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || targetEl?.isContentEditable) {
+        return
+      }
       if (openPicker) {
         setOpenPicker(null)
         return
       }
-      if (projectModalState.open || settingsSession || lightboxImage || globalSearchOpen || templatesModalOpen) return
+      if (
+        projectModalState.open ||
+        settingsSession ||
+        lightboxImage ||
+        globalSearchOpen ||
+        templatesModalOpen ||
+        importModalOpen ||
+        editingMsgId !== null ||
+        Boolean(document.querySelector('[role="dialog"], [aria-modal="true"]'))
+      ) {
+        return
+      }
       if (activeSession?.status === "running") {
-        handleStop().catch(() => {})
+        // Require double-Esc within 700ms so an accidental single Esc (e.g. closing a menu/tooltip)
+        // NEVER aborts a running agent mid-work!
+        const now = Date.now()
+        if (now - lastEscAtRef.current < 700) {
+          lastEscAtRef.current = 0
+          handleStop().catch(() => {})
+        } else {
+          lastEscAtRef.current = now
+          toast.info(
+            tr("Нажмите Esc ещё раз, чтобы остановить агента", "Press Esc again to stop the agent")
+          )
+        }
       }
     }
     window.addEventListener("lg:action", onAction)
@@ -1582,6 +1838,8 @@ export function WorkspaceView({
     lightboxImage,
     globalSearchOpen,
     templatesModalOpen,
+    importModalOpen,
+    editingMsgId,
     canUseSandbox,
     messages,
   ])
@@ -1868,6 +2126,7 @@ export function WorkspaceView({
       const res = await client.post<{
         queued?: boolean
         queue?: QueuedSessionMessage[]
+        userMessage?: SessionMessage
       }>(`/api/sessions/${sid}/messages`, {
         content: text,
         ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
@@ -1886,6 +2145,10 @@ export function WorkspaceView({
             `Added to queue (#${res.queue?.length || queuedMessages.length + 1})`
           )
         )
+      } else if (res?.userMessage) {
+        if (Array.isArray(res.queue)) setQueuedMessages(res.queue)
+        const dispatched = res.userMessage
+        setMessages((prev) => (prev.some((m) => m.id === dispatched.id) ? prev : [...prev, dispatched]))
       } else {
         await loadSessionDetails(sid)
       }
@@ -1970,6 +2233,10 @@ export function WorkspaceView({
   async function handleRunNextQueued(itemId?: string) {
     if (!activeSessionId || sending) return
     setSending(true)
+    resetStreamingBuffers()
+    setActiveTools({})
+    setLiveMetrics(null)
+    isNearBottomRef.current = true
     const now = Date.now()
     setRunStartedAt(now)
     setLiveStage({
@@ -1978,12 +2245,17 @@ export function WorkspaceView({
       startedAt: now,
     })
     try {
-      const res = await client.post<{ queue: QueuedSessionMessage[] }>(
+      const res = await client.post<{ queue: QueuedSessionMessage[]; userMessage?: SessionMessage }>(
         `/api/sessions/${activeSessionId}/queue/run-next`,
         itemId ? { itemId } : {}
       )
       if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
-      await loadSessionDetails(activeSessionId)
+      if (res?.userMessage) {
+        const dispatched = res.userMessage
+        setMessages((prev) => (prev.some((m) => m.id === dispatched.id) ? prev : [...prev, dispatched]))
+      } else {
+        await loadSessionDetails(activeSessionId)
+      }
     } catch (err) {
       setLiveStage(null)
       setRunStartedAt(null)
@@ -2102,6 +2374,24 @@ export function WorkspaceView({
     }
   }
 
+  async function handleUpdateQueuedTrigger(itemId: string, trigger: QueueMessageTrigger | null) {
+    if (!activeSessionId) return
+    try {
+      const res = await client.patch<{ queue: QueuedSessionMessage[] }>(
+        `/api/sessions/${activeSessionId}/queue/${itemId}`,
+        { trigger }
+      )
+      if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
+      toast.success(
+        trigger
+          ? tr("Отложка установлена для сообщения в очереди", "Schedule saved for queued message")
+          : tr("Отложка снята — сообщение вернётся в обычную очередь", "Schedule cleared — returned to regular queue")
+      )
+    } catch (err) {
+      toast.error(err, tr("Не удалось обновить отложку сообщения", "Failed to update message schedule"))
+    }
+  }
+
   async function handleSend() {
     const trimmed = prompt.trim()
     if (!trimmed && pendingAttachments.length === 0) return
@@ -2186,14 +2476,12 @@ export function WorkspaceView({
           : tr("Сессия освобождена", "Session released")
       )
       await loadSessionsAndModels()
-      // Watchdog: if the run is still alive a few seconds later (stuck tool / lost abort),
-      // send one more stop so the session can never stay "running" forever.
-      if (stopWatchdogRef.current) clearTimeout(stopWatchdogRef.current)
-      stopWatchdogRef.current = setTimeout(() => {
+      // NOTE: Server `stopRun()` already has its own runId-scoped force-finalize timer.
+      // Never send a blind delayed second `/stop` from the client — it could kill a new run started right after!
+      if (stopWatchdogRef.current) {
+        clearTimeout(stopWatchdogRef.current)
         stopWatchdogRef.current = null
-        client.post(`/api/sessions/${sid}/stop`).catch(() => {})
-        loadSessionsAndModels().catch(() => {})
-      }, 5000)
+      }
     } catch (err) {
       toast.error(err, tr("Не удалось остановить агента", "Failed to stop agent"))
       loadSessionsAndModels().catch(() => {})
@@ -2406,7 +2694,10 @@ export function WorkspaceView({
     }
   }
 
-  async function tryOpenLocalPcFile(rawPath: string, displayPath?: string): Promise<boolean> {
+  async function tryOpenLocalPcFile(
+    rawPath: string,
+    displayPath?: string
+  ): Promise<"file" | "dir" | false> {
     if (!window.lessgravityDesktop?.readLocalFile) return false
     const sess = activeSession
     const localWorkingDir = activeSessionId
@@ -2422,6 +2713,15 @@ export function WorkspaceView({
         sandboxPath: sess?.sandboxPath || undefined,
       })
       if (!res?.ok || !res.resolvedPath) return false
+      if (res.isDirectory) {
+        if (/\.app$/i.test(res.resolvedPath) && window.lessgravityDesktop.showItemInFolder) {
+          await window.lessgravityDesktop.showItemInFolder(res.resolvedPath)
+        } else {
+          await window.lessgravityDesktop.openPath?.(res.resolvedPath)
+        }
+        toast.info(tr(`Открыто: ${res.resolvedPath}`, `Opened: ${res.resolvedPath}`))
+        return "dir"
+      }
       const kind = res.kind || classifySandboxPreviewKind(res.resolvedPath)
       let blobUrl: string | undefined
       if (res.base64) {
@@ -2442,7 +2742,7 @@ export function WorkspaceView({
         mimeType: res.mimeType,
         size: res.size,
       })
-      return true
+      return "file"
     } catch {
       return false
     }
@@ -2548,9 +2848,17 @@ export function WorkspaceView({
     }
   }
 
-  async function handleOpenFileFromTimeline(rawPath: string, isPc?: boolean) {
+  async function handleOpenFileFromTimeline(
+    rawPath: string,
+    isPc?: boolean,
+    opts?: { target?: "pc" | "sandbox" | "auto"; openNative?: boolean; revealInFolder?: boolean }
+  ) {
     if (!activeSessionId) return
-    const trimmed = String(rawPath || "").trim().replace(/^file:\/\//i, "").replace(/#L\d+(?:-L?\d+)?$/i, "")
+    const trimmed = String(rawPath || "")
+      .trim()
+      .replace(/^(?:file|sandbox|pc):\/\//i, "")
+      .replace(/#L\d+(?:-L?\d+)?$/i, "")
+      .replace(/:(\d+)(?::\d+)?$/, "")
     if (!trimmed) return
     const slashNorm = trimmed.replace(/\\/g, "/")
     // Restore leading slash on Unix host paths whose `/` was stripped (e.g. "Users/artem/...")
@@ -2559,13 +2867,16 @@ export function WorkspaceView({
       /^(?:Users|home|Applications|Volumes|private|opt|var|tmp)\//.test(slashNorm)
         ? `/${slashNorm}`
         : trimmed
+    const preferSandbox = opts?.target === "sandbox" || restoredRaw === "/workspace" || restoredRaw.startsWith("/workspace/")
     const looksLikeHostPath =
-      Boolean(isPc) ||
-      (restoredRaw.startsWith("/") && !restoredRaw.startsWith("/workspace/")) ||
-      /^[a-zA-Z]:[/\\]/.test(restoredRaw) ||
-      restoredRaw.startsWith("~/")
+      !preferSandbox &&
+      (opts?.target === "pc" ||
+        Boolean(isPc) ||
+        (restoredRaw.startsWith("/") && !restoredRaw.startsWith("/workspace/")) ||
+        /^[a-zA-Z]:[/\\]/.test(restoredRaw) ||
+        restoredRaw.startsWith("~/"))
 
-    let relPath = restoredRaw.replace(/\\/g, "/").replace(/^\/workspace\//, "").replace(/^\/+/, "")
+    let relPath = restoredRaw.replace(/\\/g, "/").replace(/^\/workspace\/?/, "").replace(/^\/+/, "").replace(/\/+$/, "")
     const localWorkingDir = resolveLocalWorkingFolder(
       client.baseUrl,
       activeSessionId,
@@ -2578,16 +2889,61 @@ export function WorkspaceView({
       const rootNorm = root.replace(/\\/g, "/").replace(/\/+$/, "")
       const rawNorm = restoredRaw.replace(/\\/g, "/")
       if (rawNorm.startsWith(`${rootNorm}/`)) {
-        relPath = rawNorm.slice(rootNorm.length + 1)
+        relPath = rawNorm.slice(rootNorm.length + 1).replace(/\/+$/, "")
         break
+      }
+    }
+
+    // Native open (Cmd/Ctrl+click) OR Reveal in Finder/Explorer from link context menu
+    if (
+      (opts?.openNative || opts?.revealInFolder) &&
+      window.lessgravityDesktop?.readLocalFile
+    ) {
+      try {
+        const probe = await window.lessgravityDesktop.readLocalFile({
+          rawPath: restoredRaw,
+          sessionId: activeSessionId || undefined,
+          projectRootPath: activeProject?.rootPath || undefined,
+          localWorkingDir: localWorkingDir || undefined,
+          tempDirPath: activeTempDir?.location === "pc_appdata" ? activeTempDir.path : undefined,
+          sandboxPath: activeSession?.sandboxPath || undefined,
+        })
+        if (probe?.ok && probe.resolvedPath) {
+          if (opts.revealInFolder && window.lessgravityDesktop.showItemInFolder) {
+            await window.lessgravityDesktop.showItemInFolder(probe.resolvedPath)
+          } else if (window.lessgravityDesktop.openPath) {
+            await window.lessgravityDesktop.openPath(probe.resolvedPath)
+          }
+          return
+        }
+      } catch {
+        // fall through to normal preview
+      }
+    }
+
+    // 1. If this is an explicit PC/host path on Desktop, read directly from the user's PC first
+    if (looksLikeHostPath) {
+      const localRes = await tryOpenLocalPcFile(restoredRaw, relPath)
+      if (localRes === "dir") {
+        return
+      }
+      if (localRes === "file") {
+        toggleSandboxPane(true)
+        setRightPanelTab("files")
+        return
       }
     }
 
     toggleSandboxPane(true)
     setRightPanelTab("files")
 
-    // 1. If this is an explicit PC/host path on Desktop, read directly from the user's PC first
-    if (looksLikeHostPath && (await tryOpenLocalPcFile(restoredRaw, relPath))) {
+    // 1b. Sandbox root or directory link (e.g. `/workspace`, `sandbox:///src/components`, `temp/`)
+    if (
+      preferSandbox &&
+      (!relPath ||
+        sandboxFiles.some((f) => f.type === "dir" && f.path === relPath) ||
+        sandboxFiles.some((f) => f.path.startsWith(`${relPath}/`)))
+    ) {
       return
     }
 
@@ -2624,19 +2980,42 @@ export function WorkspaceView({
     toast.error(tr(`Файл не найден: ${restoredRaw}`, `File not found: ${restoredRaw}`))
   }
 
-  // Open clickable `[name](file:///...)` Markdown links inside chat messages right in the File Preview inspector
+  // Open clickable `[name](file:///...)`, `[name](sandbox:///...)`, and relative path Markdown links
   const openFileFromLinkRef = useRef(handleOpenFileFromTimeline)
   openFileFromLinkRef.current = handleOpenFileFromTimeline
   useEffect(() => {
     const onOpenFileLink = (e: Event) => {
-      const detail = (e as CustomEvent<{ path?: string }>).detail
+      const detail = (
+        e as CustomEvent<{
+          path?: string
+          target?: "pc" | "sandbox" | "auto"
+          openNative?: boolean
+          revealInFolder?: boolean
+        }>
+      ).detail
       if (detail?.path) {
-        openFileFromLinkRef.current(detail.path, true).catch(() => {})
+        openFileFromLinkRef
+          .current(detail.path, detail.target === "pc", {
+            target: detail.target || "auto",
+            openNative: detail.openNative,
+            revealInFolder: detail.revealInFolder,
+          })
+          .catch(() => {})
       }
     }
     window.addEventListener("lg:open-file-link", onOpenFileLink)
     return () => window.removeEventListener("lg:open-file-link", onOpenFileLink)
   }, [])
+
+  // Auto-size inline chat message edit textarea dynamically to its content & available viewport height
+  useEffect(() => {
+    const ta = editMsgTextareaRef.current
+    if (!ta || !editingMsgId) return
+    ta.style.height = "auto"
+    const maxH =
+      typeof window !== "undefined" ? Math.max(140, Math.round(window.innerHeight * 0.45)) : 360
+    ta.style.height = `${Math.max(48, Math.min(ta.scrollHeight, maxH))}px`
+  }, [editingText, editingMsgId])
 
   async function handleOpenOrCreateFollowg() {
     if (!activeSessionId) return
@@ -2993,7 +3372,9 @@ export function WorkspaceView({
             {sessionsSidebarNode}
             <ResizeHandle
               side="right"
-              onDelta={(dx) => sessionsPanel.setWidth((w) => Math.max(190, Math.min(440, w + dx)))}
+              min={190}
+              max={440}
+              onCommit={sessionsPanel.setWidth}
               onReset={sessionsPanel.reset}
             />
           </>
@@ -3669,8 +4050,9 @@ export function WorkspaceView({
                         )}
                         {isEditingMsg ? (
                           <textarea
+                            ref={editMsgTextareaRef}
                             autoFocus
-                            rows={Math.max(2, Math.min(12, editingText.split("\n").length + 1))}
+                            rows={2}
                             value={editingText}
                             onChange={(e) => setEditingText(e.target.value)}
                             onPaste={(e) => {
@@ -3692,11 +4074,13 @@ export function WorkspaceView({
                                 e.preventDefault()
                                 handleSaveEditedMessage(m.id)
                               } else if (e.key === "Escape") {
+                                e.preventDefault()
+                                e.stopPropagation()
                                 cancelEditingMessage()
                               }
                             }}
                             placeholder={L("Текст сообщения...", "Message text...")}
-                            className="w-full resize-none bg-transparent border-0 p-0 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none whitespace-pre-wrap break-words"
+                            className="w-full resize-y bg-transparent border-0 p-0 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none whitespace-pre-wrap break-words overflow-y-auto"
                           />
                         ) : (
                           m.content && (
@@ -3830,6 +4214,8 @@ export function WorkspaceView({
                   data-lg-turn-min-seq={turnMinSeq}
                   data-lg-turn-max-seq={turnMaxSeq}
                   className={`group flex flex-col items-start w-full min-w-0 lg-msg-in rounded-2xl transition ${
+                    entry.isLive ? "" : "lg-turn-row-settled"
+                  } ${
                     isTurnHighlighted ? "ring-2 ring-violet-400/50 bg-violet-500/[0.04]" : ""
                   }`}
                 >
@@ -3837,23 +4223,13 @@ export function WorkspaceView({
                     turn={entry}
                     copiedId={copiedMsgId}
                     busyId={actionBusyId}
-                    onCopy={handleCopyText}
-                    onRegenerate={handleRegenerateMessage}
-                    onRevert={(msg) => handleRevertMessage(msg, true)}
-                    onDelete={(msg) => {
-                      handleDeleteSingleMessage(msg, "turn").catch(() => {})
-                    }}
-                    onFork={(msg) => {
-                      handleForkSession(msg.seq).catch(() => {})
-                    }}
-                    onOpenFile={(p, isPc) => {
-                      handleOpenFileFromTimeline(p, isPc).catch(() => {})
-                    }}
-                    onInspectSubagent={(subId) => {
-                      toggleSandboxPane(true)
-                      setRightPanelTab("subagents")
-                      setSelectedSubagentId(subId)
-                    }}
+                    onCopy={stableTurnOnCopy}
+                    onRegenerate={stableTurnOnRegenerate}
+                    onRevert={stableTurnOnRevert}
+                    onDelete={stableTurnOnDelete}
+                    onFork={stableTurnOnFork}
+                    onOpenFile={stableTurnOnOpenFile}
+                    onInspectSubagent={stableTurnOnInspectSubagent}
                   />
                 </div>
               )
@@ -3867,6 +4243,7 @@ export function WorkspaceView({
             <PlanTrackerWidget
               plan={activePlan}
               isRunning={activeSession?.status === "running"}
+              hasScrubRail={!initialLoading && effectiveTurnIndex.length >= 2}
             />
           )}
           {!initialLoading && effectiveTurnIndex.length >= 2 && (
@@ -3892,10 +4269,12 @@ export function WorkspaceView({
                   behavior: "smooth",
                 })
               }}
-              className="absolute bottom-4 right-5 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/35 bg-[#151727]/95 backdrop-blur-md hover:bg-[#1e2138] shadow-lg shadow-black/60 text-xs font-medium text-zinc-200 cursor-pointer transition lg-scale-in"
+              className={`absolute bottom-4 ${
+                !initialLoading && effectiveTurnIndex.length >= 2 ? "right-4 sm:right-10" : "right-5"
+              } z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/[0.14] bg-[#16161a]/95 backdrop-blur-md hover:bg-[#1f1f25] shadow-lg shadow-black/60 text-xs font-medium text-zinc-200 cursor-pointer transition lg-scale-in`}
               title={L("Прокрутить вниз к последнему сообщению", "Scroll down to latest message")}
             >
-              <ArrowDown className="w-3.5 h-3.5 text-violet-400" />
+              <ArrowDown className="w-3.5 h-3.5 text-zinc-300" />
               {L("Вниз", "Bottom")}
             </button>
           )}
@@ -3941,9 +4320,14 @@ export function WorkspaceView({
               activeSession?.status === "awaiting_user_input"
             }
             busy={sending}
+            sessions={sessions}
+            activeSessionId={activeSessionId}
+            accounts={userAccounts}
+            onlinePcs={onlinePcs}
             onEdit={handleEditQueuedMessage}
             onSetItemPaused={handleSetQueuedItemPaused}
             onToggleTriggerPause={handleToggleTriggerPause}
+            onUpdateTrigger={handleUpdateQueuedTrigger}
             onDelete={handleDeleteQueuedMessage}
             onReorder={handleReorderQueuedMessages}
             onRunNext={handleRunNextQueued}
@@ -4126,6 +4510,19 @@ export function WorkspaceView({
             tempDirPath={activeTempDir?.location === "pc_appdata" ? activeTempDir.path : undefined}
             projectRootPath={activeProject?.rootPath || undefined}
             sandboxPath={activeSession?.sandboxPath || undefined}
+            isWideExpanded={
+              typeof window !== "undefined" && sandboxPanel.width >= Math.round(window.innerWidth * 0.58)
+            }
+            onToggleExpandWidth={() => {
+              const vw = typeof window !== "undefined" ? window.innerWidth : 1280
+              const wideTarget = Math.max(640, Math.round(vw * 0.68))
+              if (sandboxPanel.width >= Math.round(vw * 0.58)) {
+                sandboxPanel.setWidth(Math.max(280, Math.min(wideTarget - 120, preExpandSandboxWidthRef.current || 380)))
+              } else {
+                preExpandSandboxWidthRef.current = sandboxPanel.width
+                sandboxPanel.setWidth(wideTarget)
+              }
+            }}
           />
         )
 
@@ -4149,7 +4546,13 @@ export function WorkspaceView({
           <>
             <ResizeHandle
               side="left"
-              onDelta={(dx) => sandboxPanel.setWidth((w) => Math.max(280, Math.min(620, w + dx)))}
+              min={280}
+              max={() =>
+                typeof window !== "undefined"
+                  ? Math.max(620, Math.round(window.innerWidth * 0.84))
+                  : 1200
+              }
+              onCommit={sandboxPanel.setWidth}
               onReset={sandboxPanel.reset}
             />
             {inspectorNode}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   Bot,
   Braces,
@@ -24,6 +24,7 @@ import {
   Link2,
   Loader2,
   Maximize2,
+  Minimize2,
   PanelRightClose,
   Paperclip,
   RefreshCw,
@@ -279,6 +280,8 @@ interface SandboxInspectorProps {
   tempDirPath?: string
   projectRootPath?: string
   sandboxPath?: string
+  isWideExpanded?: boolean
+  onToggleExpandWidth?: () => void
 }
 
 export function SandboxInspector({
@@ -324,6 +327,8 @@ export function SandboxInspector({
   tempDirPath,
   projectRootPath,
   sandboxPath,
+  isWideExpanded = false,
+  onToggleExpandWidth,
 }: SandboxInspectorProps) {
   const { L } = useI18n()
   const [internalTab, setInternalTab] = useState<SandboxInspectorTab>(
@@ -339,6 +344,110 @@ export function SandboxInspector({
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
   const [mdMode, setMdMode] = useState<"rendered" | "code">("rendered")
   const [imgDims, setImgDims] = useState<{ w: number; h: number } | null>(null)
+  const filesTabContainerRef = useRef<HTMLDivElement>(null)
+  const previewPaneRef = useRef<HTMLDivElement>(null)
+  const previewDragRef = useRef<{
+    pointerId: number
+    startY: number
+    startHeightPx: number
+    containerHeight: number
+    latestPct: number
+  } | null>(null)
+  const [previewHeightPct, setPreviewHeightPct] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("lg:panel:previewHeightPct"))
+      if (Number.isFinite(saved) && saved >= 15 && saved <= 100) return saved
+    } catch {
+      // ignore
+    }
+    return 54
+  })
+  const [resizingPreview, setResizingPreview] = useState(false)
+  const preMaximizePctRef = useRef<number>(54)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("lg:panel:previewHeightPct", String(Math.round(previewHeightPct)))
+    } catch {
+      // ignore
+    }
+  }, [previewHeightPct])
+
+  useEffect(() => {
+    return () => {
+      if (previewDragRef.current) {
+        previewDragRef.current = null
+        document.body.classList.remove("lg-resizing")
+        document.body.style.cursor = ""
+      }
+    }
+  }, [])
+
+  function handlePreviewResizePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    const container = filesTabContainerRef.current
+    const previewEl = previewPaneRef.current
+    if (!container || !previewEl) return
+    const containerHeight = container.getBoundingClientRect().height
+    if (containerHeight <= 0) return
+    const startHeightPx = previewEl.getBoundingClientRect().height
+    previewDragRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startHeightPx,
+      containerHeight,
+      latestPct: (startHeightPx / containerHeight) * 100,
+    }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // ignore
+    }
+    document.body.classList.add("lg-resizing")
+    document.body.style.cursor = "row-resize"
+    setResizingPreview(true)
+  }
+
+  function handlePreviewResizePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const sess = previewDragRef.current
+    const previewEl = previewPaneRef.current
+    if (!sess || sess.pointerId !== e.pointerId || !previewEl) return
+    const deltaY = sess.startY - e.clientY
+    const minPx = Math.min(120, sess.containerHeight * 0.25)
+    const nextPx = Math.max(minPx, Math.min(sess.containerHeight, sess.startHeightPx + deltaY))
+    const nextPct = (nextPx / sess.containerHeight) * 100
+    sess.latestPct = nextPct
+    // Direct 1:1 DOM height update — zero React re-render during drag, locked strictly to cursor
+    previewEl.style.height = `${nextPct}%`
+  }
+
+  function endPreviewResize(e?: React.PointerEvent<HTMLDivElement>) {
+    const sess = previewDragRef.current
+    if (!sess) return
+    if (e) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      } catch {
+        // ignore
+      }
+    }
+    previewDragRef.current = null
+    document.body.classList.remove("lg-resizing")
+    document.body.style.cursor = ""
+    setResizingPreview(false)
+    setPreviewHeightPct(Math.max(15, Math.min(100, Number(sess.latestPct.toFixed(2)))))
+  }
+
+  function toggleMaximizePreviewHeight() {
+    if (previewHeightPct >= 98) {
+      setPreviewHeightPct(Math.max(25, Math.min(82, preMaximizePctRef.current || 54)))
+    } else {
+      preMaximizePctRef.current = previewHeightPct
+      setPreviewHeightPct(100)
+    }
+  }
 
   const activeTerminalCount = useMemo(
     () => terminals.filter((t) => t.status !== "closed").length,
@@ -865,6 +974,20 @@ export function SandboxInspector({
             )}
           </button>
         </div>
+        {onToggleExpandWidth && !fullWidth && (
+          <button
+            type="button"
+            onClick={onToggleExpandWidth}
+            className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+            title={
+              isWideExpanded
+                ? L("Вернуть обычную ширину панели", "Restore sidebar width")
+                : L("Развернуть панель на большую часть экрана", "Expand sidebar width")
+            }
+          >
+            {isWideExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+        )}
         <button
           type="button"
           onClick={onClose}
@@ -989,22 +1112,53 @@ export function SandboxInspector({
             )}
           </div>
 
-          {/* Nested File Tree */}
-          <div className="flex-1 overflow-y-auto px-1.5 py-1.5 select-none">
-            {visibleTree.length === 0 ? (
-              <div className="p-5 text-center text-xs text-zinc-500">
-                {isSearching
-                  ? L("Файлы не найдены", "No files found")
-                  : L("Файлы песочницы появятся здесь.", "Sandbox files will appear here.")}
-              </div>
-            ) : (
-              renderNodes(visibleTree, 0)
-            )}
-          </div>
+          {/* Split container: File Tree + Resizable Preview (1:1 cursor-locked drag up to 100% height) */}
+          <div ref={filesTabContainerRef} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {/* Nested File Tree (always mounted with flex-1 min-h-0 so height shrinks smoothly to 0 without jumps) */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-1.5 py-1.5 select-none">
+              {visibleTree.length === 0 ? (
+                <div className="p-5 text-center text-xs text-zinc-500">
+                  {isSearching
+                    ? L("Файлы не найдены", "No files found")
+                    : L("Файлы песочницы появятся здесь.", "Sandbox files will appear here.")}
+                </div>
+              ) : (
+                renderNodes(visibleTree, 0)
+              )}
+            </div>
 
-          {/* Native Multi-Format File Preview / .followg & .ignoreg Inline Editor */}
-          {previewFile && (
-            <div className="h-[52%] min-h-[160px] border-t border-white/[0.08] bg-[#08090e] flex flex-col">
+            {/* Native Multi-Format File Preview / .followg & .ignoreg Inline Editor */}
+            {previewFile && (
+              <div
+                ref={previewPaneRef}
+                style={{ height: `${previewHeightPct}%` }}
+                className="shrink-0 min-h-[120px] max-h-full bg-[#08090e] flex flex-col overflow-hidden"
+              >
+                {/* Vertical Drag Resize Bar */}
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  onPointerDown={handlePreviewResizePointerDown}
+                  onPointerMove={handlePreviewResizePointerMove}
+                  onPointerUp={endPreviewResize}
+                  onPointerCancel={endPreviewResize}
+                  onDoubleClick={toggleMaximizePreviewHeight}
+                  title={L(
+                    "Потяните для изменения высоты просмотра (двойной клик — на максимум/вернуть)",
+                    "Drag to resize preview height (double-click to maximize/restore)"
+                  )}
+                  className={`h-2.5 shrink-0 cursor-row-resize touch-none flex items-center justify-center border-t transition-colors group ${
+                    resizingPreview
+                      ? "border-white/35 bg-white/[0.08]"
+                      : "border-white/[0.08] hover:border-white/[0.22] hover:bg-white/[0.04]"
+                  }`}
+                >
+                  <span
+                    className={`w-9 h-[3px] rounded-full transition-colors ${
+                      resizingPreview ? "bg-white/60" : "bg-white/[0.15] group-hover:bg-white/40"
+                    }`}
+                  />
+                </div>
               <div className="px-2.5 py-1.5 border-b border-white/[0.06] flex items-center justify-between gap-2 text-[11px] font-mono text-violet-300">
                 <span className="truncate" title={previewFile.path}>
                   {previewFile.path}
@@ -1108,6 +1262,22 @@ export function SandboxInspector({
                             : L("Сохранить", "Save")}
                       </button>
                     )}
+                  <button
+                    type="button"
+                    onClick={toggleMaximizePreviewHeight}
+                    className="p-1 rounded hover:bg-white/[0.08] text-zinc-400 hover:text-white cursor-pointer"
+                    title={
+                      previewHeightPct >= 98
+                        ? L("Свернуть высоту просмотра", "Restore preview height")
+                        : L("Развернуть просмотр на всю высоту", "Maximize preview height")
+                    }
+                  >
+                    {previewHeightPct >= 98 ? (
+                      <Minimize2 className="w-3 h-3" />
+                    ) : (
+                      <Maximize2 className="w-3 h-3" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={onClosePreview}
@@ -1266,6 +1436,7 @@ export function SandboxInspector({
               )}
             </div>
           )}
+          </div>
         </div>
       )}
     </div>

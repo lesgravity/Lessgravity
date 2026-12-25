@@ -234,6 +234,7 @@ export function App() {
   })
   const [autoCollapsedByWidth, setAutoCollapsedByWidth] = useState(false)
   const mainSidebar = useResizableWidth("lg:panel:mainNavWidth", 224, 156, 340)
+  const mainNavAsideRef = useRef<HTMLElement>(null)
 
   // Automatically collapse sidebar to icon rail on narrow windows, and expand back when widened
   useEffect(() => {
@@ -2670,8 +2671,9 @@ export function App() {
 
       {/* Desktop Left Navigation Sidebar — Collapses into a sleek 62px Icon Rail instead of disappearing! */}
       <aside
+        ref={mainNavAsideRef}
         style={{ width: navCollapsed ? 62 : mainSidebar.width }}
-        className="hidden md:flex shrink-0 border-r border-white/[0.07] bg-[#0b0c12] flex-col min-w-0 transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
+        className="hidden md:flex shrink-0 border-r border-white/[0.07] bg-[#0b0c12] flex-col min-w-0 transition-[width] duration-200 ease-out"
       >
         <div
           className={`flex items-center border-b border-white/[0.06] electron-drag ${
@@ -3100,22 +3102,33 @@ export function App() {
       <div className="hidden md:flex">
         <ResizeHandle
           side="right"
-          onDelta={(dx) => {
+          panelRef={mainNavAsideRef}
+          min={156}
+          max={340}
+          onDragRawWidth={(rawWidth, clampedWidth) => {
             if (navCollapsed) {
-              if (dx > 18) {
+              if (rawWidth >= 118) {
                 toggleNavCollapsed(false)
-                mainSidebar.setWidth(185)
+                if (mainNavAsideRef.current) {
+                  mainNavAsideRef.current.style.width = `${clampedWidth}px`
+                }
+                return false
               }
-              return
+              return true
             }
-            mainSidebar.setWidth((w) => {
-              const next = w + dx
-              if (next < 142) {
-                toggleNavCollapsed(true)
-                return 210
+            if (rawWidth < 118) {
+              toggleNavCollapsed(true)
+              if (mainNavAsideRef.current) {
+                mainNavAsideRef.current.style.width = "62px"
               }
-              return Math.max(156, Math.min(340, next))
-            })
+              return true
+            }
+            return false
+          }}
+          onCommit={(finalWidth) => {
+            if (!navCollapsed) {
+              mainSidebar.setWidth(finalWidth)
+            }
           }}
           onReset={() => {
             toggleNavCollapsed(false)

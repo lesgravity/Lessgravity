@@ -77,9 +77,9 @@ export function AgentQuestionCard({ prompt, onSubmit }: AgentQuestionCardProps) 
   }
 
   return (
-    <div className="mx-4 mb-2 rounded-2xl border border-cyan-500/35 bg-gradient-to-b from-[#13172b]/98 to-[#0f1120]/98 backdrop-blur-xl shadow-2xl shadow-black/60 overflow-hidden lg-scale-in">
+    <div className="mx-4 mb-2 rounded-2xl border border-white/[0.14] bg-gradient-to-b from-[#1a1a20]/98 to-[#0e0e12]/98 shadow-2xl shadow-black/60 overflow-hidden lg-scale-in">
       {/* Header */}
-      <div className="px-4 py-2.5 border-b border-white/[0.07] bg-cyan-500/[0.08] flex items-center justify-between gap-2">
+      <div className="px-4 py-2.5 border-b border-white/[0.07] bg-white/[0.03] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className="w-6 h-6 rounded-lg bg-cyan-500/20 border border-cyan-400/35 flex items-center justify-center shrink-0">
             <HelpCircle className="w-3.5 h-3.5 text-cyan-300" />

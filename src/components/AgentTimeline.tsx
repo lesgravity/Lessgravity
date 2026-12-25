@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { memo, useEffect, useRef, useState } from "react"
 import { DiffLines } from "./workspace/CodeView"
 import {
   AlertTriangle,
@@ -49,6 +49,15 @@ export interface LiveStageEvent {
   detail?: string
   resolvedModel?: string
   startedAt: number
+}
+
+export interface LiveTurnMetrics {
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+  costUsd: number
+  llmSteps: number
+  accountLabel?: string
 }
 
 export type ToolIconKind =
@@ -1256,17 +1265,23 @@ export function groupSessionMessages(
     const firstAssistant = assistantMsgs[0] || turnMsgs[0] || null
     const lastAssistant = assistantMsgs[assistantMsgs.length - 1] || null
 
-    // The final message is the last assistant message if it did not emit tool calls.
-    // Fallback for completed/imported turns where the assistant attached final text onto a
-    // tool-calling message (e.g. ZCode, Copilot, Codex, Antigravity `ask_question` / `update_steps`):
-    // promote the last non-empty assistant `content` to visible `finalText` instead of hiding it inside collapsed steps!
+    // The final message is the last assistant message ONLY if it did not emit tool calls.
+    // Never promote an EARLIER intermediate narration message ("I will now check files...") that was
+    // followed by subsequent tool steps into the bottom final-answer bubble — keep every intermediate
+    // narration inside `steps` in chronological order!
+    // Only allow promoting `lastAssistant` itself when it is the very last message of a completed turn
+    // (e.g. a final `ask_question` / `update_steps` call that has no later steps after it).
     const pureFinalMessage =
       lastAssistant && (!lastAssistant.toolCalls || lastAssistant.toolCalls.length === 0)
         ? lastAssistant
         : null
     const promotedTextMsg =
-      !pureFinalMessage && !isLiveTurn
-        ? [...assistantMsgs].reverse().find((am) => Boolean(am.content && am.content.trim())) || null
+      !pureFinalMessage &&
+      !isLiveTurn &&
+      lastAssistant &&
+      Boolean(lastAssistant.content && lastAssistant.content.trim()) &&
+      turnMsgs[turnMsgs.length - 1]?.id === lastAssistant.id
+        ? lastAssistant
         : null
     const finalMessage = pureFinalMessage || promotedTextMsg
 
@@ -1533,6 +1548,11 @@ export function groupSessionMessages(
         (prevUserCreatedAt > 0 ? prevUserCreatedAt : null)
       : null
 
+    const nonCarrierAssistantCount = assistantMsgs.filter((am) => {
+      const u = (am.usage || {}) as Record<string, unknown>
+      return !(u.harnessToolCarrier === true && Number(u.inputTokens || 0) === 0 && Number(u.outputTokens || 0) === 0)
+    }).length
+
     entries.push({
       kind: "agent_turn",
       id: firstAssistant?.id || `turn_${i}`,
@@ -1558,7 +1578,7 @@ export function groupSessionMessages(
         cachedTokens,
         costUsd,
         durationMs: resolvedDurationMs,
-        llmSteps: llmSteps || assistantMsgs.length,
+        llmSteps: llmSteps || nonCarrierAssistantCount,
         accountLabel,
         orchestratorRoles,
       },
@@ -1660,6 +1680,319 @@ export function groupSessionMessages(
   return entries
 }
 
+export interface LiveOverlayState {
+  sessionStatus?: string
+  streamingThinking: string
+  streamingText: string
+  activeTool: LiveToolEvent | null
+  activeTools?: Record<string, LiveToolEvent>
+  liveStage?: LiveStageEvent | null
+  liveMetrics?: LiveTurnMetrics | null
+  sending?: boolean
+  activeModel?: string
+  activeEffort?: string
+  activeHarness?: string
+  runStartedAt?: number | null
+}
+
+/**
+ * O(1) live streaming overlay on top of already-grouped committed timeline entries.
+ * Preserves 100% object reference equality for every historical turn so React.memo
+ * skips re-rendering all completed turns on every streaming delta / stage tick!
+ */
+export function applyLiveOverlayToEntries(
+  committedEntries: ChatTimelineEntry[],
+  live: LiveOverlayState
+): ChatTimelineEntry[] {
+  const activeToolList: LiveToolEvent[] = live.activeTools
+    ? Object.values(live.activeTools)
+    : live.activeTool
+      ? [live.activeTool]
+      : []
+  const activeToolIds = new Set(
+    activeToolList
+      .filter((t) => t.status !== "done" && t.status !== "error")
+      .map((t) => t.toolCallId)
+  )
+  const isSessionActive =
+    live.sessionStatus === "running" ||
+    live.sessionStatus === "awaiting_pc_approval" ||
+    Boolean(live.sending) ||
+    Boolean(live.liveStage) ||
+    Boolean(live.streamingThinking) ||
+    Boolean(live.streamingText) ||
+    activeToolIds.size > 0
+
+  if (!isSessionActive) {
+    return committedEntries
+  }
+
+  const lastEntry = committedEntries[committedEntries.length - 1]
+  // Attach live overlay onto the last entry ONLY if it's an agent_turn whose finalMessage hasn't sealed a separate reply
+  // (or it's currently still executing tool steps / thinking in the active turn)
+  if (lastEntry && lastEntry.kind === "agent_turn") {
+    const steps: TimelineStep[] = [...lastEntry.steps]
+    // Mark matching committed tool steps that are still active as running
+    for (let idx = 0; idx < steps.length; idx++) {
+      const s = steps[idx]
+      if (s.kind === "tool" && activeToolIds.has(s.id) && s.status !== "running") {
+        steps[idx] = { ...s, status: "running" }
+      }
+    }
+    if (live.streamingThinking.trim()) {
+      steps.push({
+        kind: "thinking",
+        id: "live_thinking",
+        text: live.streamingThinking.trim(),
+        isLive: true,
+      })
+    }
+    for (const liveTool of activeToolList) {
+      if (!steps.some((s) => s.kind === "tool" && s.id === liveTool.toolCallId)) {
+        const argsRaw = JSON.stringify(liveTool.args || {})
+        const liveResultRaw = liveTool.resultRaw ?? null
+        const desc = describeToolAction(liveTool.name, argsRaw, liveResultRaw)
+        const liveStatus: "running" | "done" | "error" =
+          liveTool.status === "error" || (liveTool.status === "done" && desc.failed)
+            ? "error"
+            : liveTool.status === "done"
+              ? "done"
+              : "running"
+        steps.push({
+          kind: "tool",
+          id: liveTool.toolCallId,
+          toolName: liveTool.name,
+          title: desc.title,
+          target: desc.target,
+          summary: liveStatus === "running" ? "" : desc.summary,
+          addedLines: desc.addedLines,
+          removedLines: desc.removedLines,
+          icon: desc.icon,
+          status: liveStatus,
+          argsRaw,
+          resultRaw: liveResultRaw,
+          isPc: normalizeToolName(liveTool.name).startsWith("pc_"),
+        })
+      }
+    }
+
+    const runningTool = [...steps].reverse().find((s) => s.kind === "tool" && s.status === "running")
+    const liveStatusLabel =
+      live.liveStage?.label ||
+      (live.sessionStatus === "awaiting_pc_approval"
+        ? tr("Ожидает подтверждения доступа к ПК...", "Awaiting PC access approval...")
+        : runningTool && runningTool.kind === "tool"
+          ? `${tr("Выполняет:", "Running:")} ${runningTool.title}${runningTool.target ? ` (${runningTool.target})` : ""}`
+          : live.streamingThinking
+            ? tr("Модель размышляет...", "Model is thinking...")
+            : live.streamingText
+              ? tr("Формирование ответа...", "Generating response...")
+              : tr("Ожидание ответа от API...", "Waiting for API response..."))
+
+    const liveStageModelMatch =
+      live.liveStage?.resolvedModel ||
+      (live.liveStage?.label?.startsWith("Модель: ")
+        ? live.liveStage.label.slice("Модель: ".length).trim()
+        : "")
+    const resolvedModel =
+      (lastEntry.model && lastEntry.model !== "auto" ? lastEntry.model : "") ||
+      liveStageModelMatch ||
+      lastEntry.model ||
+      live.activeModel ||
+      ""
+    const firstMsgTs = lastEntry.firstMessage?.createdAt ? Date.parse(lastEntry.firstMessage.createdAt) : 0
+    const prevEntry = committedEntries[committedEntries.length - 2]
+    const prevUserCreatedAt =
+      prevEntry && prevEntry.kind === "user" ? Date.parse(prevEntry.message.createdAt) : 0
+    const liveStartedAt =
+      live.runStartedAt ||
+      (Number.isFinite(firstMsgTs) && firstMsgTs > 0 ? firstMsgTs : null) ||
+      live.liveStage?.startedAt ||
+      (Number.isFinite(prevUserCreatedAt) && prevUserCreatedAt > 0 ? prevUserCreatedAt : null)
+
+    const lm = live.liveMetrics
+    const mergedMetrics = lm
+      ? {
+          ...lastEntry.metrics,
+          inputTokens: Math.max(lastEntry.metrics.inputTokens, lm.inputTokens || 0),
+          outputTokens: Math.max(lastEntry.metrics.outputTokens, lm.outputTokens || 0),
+          cachedTokens: Math.max(lastEntry.metrics.cachedTokens, lm.cachedTokens || 0),
+          costUsd: Math.max(lastEntry.metrics.costUsd, lm.costUsd || 0),
+          llmSteps: Math.max(lastEntry.metrics.llmSteps, lm.llmSteps || 0),
+          accountLabel: lastEntry.metrics.accountLabel || lm.accountLabel || "",
+        }
+      : lastEntry.metrics
+
+    const hasRunningTools = activeToolIds.size > 0
+    const isToolPhase =
+      hasRunningTools ||
+      live.liveStage?.phase === "tool" ||
+      live.liveStage?.phase === "tool_running" ||
+      live.liveStage?.phase === "preparing_tool"
+    // If tools are actively running/preparing while live text arrived earlier, render that text
+    // as an intermediate note step inside the timeline instead of showing it as the final answer bubble!
+    if (isToolPhase && live.streamingText.trim()) {
+      steps.push({
+        kind: "note",
+        id: "live_note",
+        text: live.streamingText.trim(),
+      })
+    }
+    const nextLast: Extract<ChatTimelineEntry, { kind: "agent_turn" }> = {
+      ...lastEntry,
+      steps,
+      isLive: true,
+      liveText: isToolPhase ? "" : live.streamingText,
+      liveThinkingLength: live.streamingThinking.length,
+      liveStatusLabel,
+      liveStage: live.liveStage || null,
+      liveStartedAt,
+      model: resolvedModel,
+      effort: lastEntry.effort || live.activeEffort || undefined,
+      metrics: mergedMetrics,
+    }
+    return [...committedEntries.slice(0, -1), nextLast]
+  }
+
+  // Otherwise append a fresh pending live agent turn card right below the last user message
+  const liveSteps: TimelineStep[] = []
+  if (live.streamingThinking.trim()) {
+    liveSteps.push({
+      kind: "thinking",
+      id: "live_thinking",
+      text: live.streamingThinking.trim(),
+      isLive: true,
+    })
+  }
+  for (const liveTool of activeToolList) {
+    const argsRaw = JSON.stringify(liveTool.args || {})
+    const liveResultRaw = liveTool.resultRaw ?? null
+    const desc = describeToolAction(liveTool.name, argsRaw, liveResultRaw)
+    const liveStatus: "running" | "done" | "error" =
+      liveTool.status === "error" || (liveTool.status === "done" && desc.failed)
+        ? "error"
+        : liveTool.status === "done"
+          ? "done"
+          : "running"
+    liveSteps.push({
+      kind: "tool",
+      id: liveTool.toolCallId,
+      toolName: liveTool.name,
+      title: desc.title,
+      target: desc.target,
+      summary: liveStatus === "running" ? "" : desc.summary,
+      addedLines: desc.addedLines,
+      removedLines: desc.removedLines,
+      icon: desc.icon,
+      status: liveStatus,
+      argsRaw,
+      resultRaw: liveResultRaw,
+      isPc: normalizeToolName(liveTool.name).startsWith("pc_"),
+    })
+  }
+  const firstLiveTool = activeToolList[0]
+  const liveStatusLabel =
+    live.liveStage?.label ||
+    (live.sessionStatus === "awaiting_pc_approval"
+      ? tr("Ожидает подтверждения доступа к ПК...", "Awaiting PC access approval...")
+      : firstLiveTool
+        ? `${tr("Выполняет:", "Running:")} ${describeToolAction(firstLiveTool.name, JSON.stringify(firstLiveTool.args || {}), null).title}`
+        : live.streamingThinking
+          ? tr("Модель размышляет...", "Model is thinking...")
+          : live.streamingText
+            ? tr("Формирование ответа...", "Generating response...")
+            : tr("Ожидание ответа от API...", "Waiting for API response..."))
+
+  const lastUserTs =
+    lastEntry && lastEntry.kind === "user" ? Date.parse(lastEntry.message.createdAt) : 0
+  const pendingStartedAt =
+    live.runStartedAt ||
+    live.liveStage?.startedAt ||
+    (Number.isFinite(lastUserTs) && lastUserTs > 0 ? lastUserTs : null)
+  const pendingHarness =
+    live.activeHarness && live.activeHarness !== "vanilla" && live.activeHarness !== "native"
+      ? live.activeHarness
+      : undefined
+  const pendingStageModel =
+    live.liveStage?.resolvedModel ||
+    (live.liveStage?.label?.startsWith("Модель: ")
+      ? live.liveStage.label.slice("Модель: ".length).trim()
+      : "")
+
+  return [
+    ...committedEntries,
+    {
+      kind: "agent_turn",
+      id: "live_pending_turn",
+      firstMessage: null,
+      finalMessage: null,
+      steps: liveSteps,
+      workSummary: null,
+      finalText: "",
+      isErrorFinal: false,
+      isLive: true,
+      liveText: live.streamingText,
+      liveThinkingLength: live.streamingThinking.length,
+      liveStatusLabel,
+      liveStage: live.liveStage || null,
+      liveStartedAt: pendingStartedAt,
+      model: pendingStageModel || live.activeModel || "",
+      effort: live.activeEffort || undefined,
+      harness: pendingHarness,
+      createdAt: pendingStartedAt ? new Date(pendingStartedAt).toISOString() : undefined,
+      metrics: {
+        inputTokens: live.liveMetrics?.inputTokens || 0,
+        outputTokens: live.liveMetrics?.outputTokens || 0,
+        cachedTokens: live.liveMetrics?.cachedTokens || 0,
+        costUsd: live.liveMetrics?.costUsd || 0,
+        durationMs: 0,
+        llmSteps: live.liveMetrics?.llmSteps || 0,
+        accountLabel: live.liveMetrics?.accountLabel || "",
+        orchestratorRoles: [],
+      },
+    },
+  ]
+}
+
+const LiveStageElapsed = memo(function LiveStageElapsed({ anchor }: { anchor?: number | null }) {
+  const [elapsedMs, setElapsedMs] = useState(() => (anchor ? Math.max(0, Date.now() - anchor) : 0))
+  useEffect(() => {
+    if (!anchor) {
+      setElapsedMs(0)
+      return
+    }
+    const tick = () => setElapsedMs(Math.max(0, Date.now() - anchor))
+    tick()
+    const id = setInterval(tick, 500)
+    return () => clearInterval(id)
+  }, [anchor])
+  const label = elapsedMs >= 300 ? formatDurationMs(elapsedMs) : ""
+  if (!label) return null
+  return <span className="font-mono text-[10px] text-zinc-400">{label}</span>
+})
+
+const LiveTurnElapsed = memo(function LiveTurnElapsed({
+  anchor,
+  title,
+}: {
+  anchor: number
+  title: string
+}) {
+  const [elapsedMs, setElapsedMs] = useState(() => Math.max(0, Date.now() - anchor))
+  useEffect(() => {
+    const tick = () => setElapsedMs(Math.max(0, Date.now() - anchor))
+    tick()
+    const id = setInterval(tick, 500)
+    return () => clearInterval(id)
+  }, [anchor])
+  return (
+    <span className="inline-flex items-center gap-0.5 text-zinc-300" title={title}>
+      <Clock className="w-2.5 h-2.5 text-violet-400" />
+      {formatLiveElapsedMs(elapsedMs)}
+    </span>
+  )
+})
+
 function ToolActionIcon({ kind }: { kind: ToolIconKind }) {
   const cls = "w-3.5 h-3.5 shrink-0 text-zinc-400"
   switch (kind) {
@@ -1724,7 +2057,7 @@ function StageIcon({ phase }: { phase?: string }) {
   }
 }
 
-export function AgentTurnCard({
+const AgentTurnCardInner = function AgentTurnCard({
   turn,
   copiedId,
   busyId,
@@ -1751,11 +2084,10 @@ export function AgentTurnCard({
   )
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
   const [showAllFiles, setShowAllFiles] = useState(false)
-  const [stageElapsedMs, setStageElapsedMs] = useState<number>(0)
-  const [liveTurnElapsedMs, setLiveTurnElapsedMs] = useState<number>(0)
   const liveTurnMountAnchorRef = useRef<number>(Date.now())
   const timelineCardRef = useRef<HTMLDivElement>(null)
   const stickySentinelRef = useRef<HTMLDivElement>(null)
+  const liveThinkingScrollRef = useRef<HTMLDivElement>(null)
   const [isHeaderStuck, setIsHeaderStuck] = useState(false)
 
   const prevIsLiveRef = useRef(turn.isLive)
@@ -1770,32 +2102,19 @@ export function AgentTurnCard({
     prevIsLiveRef.current = turn.isLive
   }, [turn.isLive])
 
-  // Live elapsed timer for the current active execution stage
+  // Keep live thinking viewport scrolled cleanly to latest reasoning line while streaming
   useEffect(() => {
-    if (!turn.isLive || !turn.liveStage?.startedAt) {
-      setStageElapsedMs(0)
-      return
+    if (!turn.isLive || !turn.liveThinkingLength) return
+    const el = liveThinkingScrollRef.current
+    if (!el) return
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distFromBottom < 72) {
+      el.scrollTop = el.scrollHeight
     }
-    const anchor = turn.liveStage.startedAt
-    const tick = () => setStageElapsedMs(Math.max(0, Date.now() - anchor))
-    tick()
-    const id = setInterval(tick, 200)
-    return () => clearInterval(id)
-  }, [turn.isLive, turn.liveStage?.startedAt])
+  }, [turn.isLive, turn.liveThinkingLength])
 
-  // Smooth live elapsed timer for the overall turn footer (ticks every 200ms)
-  useEffect(() => {
-    if (!turn.isLive) {
-      setLiveTurnElapsedMs(0)
-      return
-    }
-    const anchor =
-      turn.liveStartedAt || turn.liveStage?.startedAt || liveTurnMountAnchorRef.current
-    const tick = () => setLiveTurnElapsedMs(Math.max(0, Date.now() - anchor))
-    tick()
-    const id = setInterval(tick, 200)
-    return () => clearInterval(id)
-  }, [turn.isLive, turn.liveStartedAt, turn.liveStage?.startedAt])
+  const liveElapsedAnchor =
+    turn.liveStartedAt || turn.liveStage?.startedAt || liveTurnMountAnchorRef.current
 
   const toolCount = turn.steps.filter((s) => s.kind === "tool").length
   const thoughtCount = turn.steps.filter((s) => s.kind === "thinking").length
@@ -1870,7 +2189,6 @@ export function AgentTurnCard({
       ? Math.min(100, Math.round((turn.metrics.cachedTokens / cacheDenom) * 100))
       : 0
   const durationLabel = formatDurationMs(turn.metrics.durationMs)
-  const stageElapsedLabel = stageElapsedMs >= 300 ? formatDurationMs(stageElapsedMs) : ""
 
   const modelBadgeNode =
     displayModel || harnessLabel ? (
@@ -1897,10 +2215,10 @@ export function AgentTurnCard({
     liveMetadataItems.push({
       key: "live_elapsed",
       node: (
-        <span className="inline-flex items-center gap-0.5 text-zinc-300" title={L("Время выполнения", "Elapsed time")}>
-          <Clock className="w-2.5 h-2.5 text-violet-400" />
-          {formatLiveElapsedMs(liveTurnElapsedMs)}
-        </span>
+        <LiveTurnElapsed
+          anchor={liveElapsedAnchor}
+          title={L("Время выполнения", "Elapsed time")}
+        />
       ),
     })
     if (totalTok > 0 && liveStreamEstTok > 0) {
@@ -1910,14 +2228,26 @@ export function AgentTurnCard({
           <span
             className="text-zinc-400"
             title={L(
-              `Завершённые шаги: ${turn.metrics.inputTokens}↓ / ${turn.metrics.outputTokens}↑ · Поток: ~${liveStreamEstTok} tok`,
-              `Completed steps: ${turn.metrics.inputTokens}↓ / ${turn.metrics.outputTokens}↑ · Stream: ~${liveStreamEstTok} tok`
+              `Завершённые шаги: ${turn.metrics.inputTokens}↓ / ${turn.metrics.outputTokens}↑${
+                turn.metrics.cachedTokens > 0 ? ` · Кэш: ${turn.metrics.cachedTokens}` : ""
+              } · Поток: ~${liveStreamEstTok} tok`,
+              `Completed steps: ${turn.metrics.inputTokens}↓ / ${turn.metrics.outputTokens}↑${
+                turn.metrics.cachedTokens > 0 ? ` · Cache: ${turn.metrics.cachedTokens}` : ""
+              } · Stream: ~${liveStreamEstTok} tok`
             )}
           >
             ~{formatTokens(totalTok + liveStreamEstTok)} tok
             <span className="text-zinc-600 ml-1">
               ({formatTokens(turn.metrics.inputTokens)}↓/~{formatTokens(turn.metrics.outputTokens + liveStreamEstTok)}↑)
             </span>
+            {cachedPct > 0 && (
+              <span
+                className="ml-1.5 px-1 py-0.2 rounded bg-amber-500/10 text-amber-300/90"
+                title={`${L("Прочитано из кэша промпта:", "Read from prompt cache:")} ${formatTokens(turn.metrics.cachedTokens)} tok`}
+              >
+                ⚡{cachedPct}% {L("кэш", "cache")}
+              </span>
+            )}
           </span>
         ),
       })
@@ -1925,11 +2255,24 @@ export function AgentTurnCard({
       liveMetadataItems.push({
         key: "live_tokens",
         node: (
-          <span className="text-zinc-400">
+          <span
+            className="text-zinc-400"
+            title={`${L("Вход:", "Input:")} ${turn.metrics.inputTokens} · ${L("Выход:", "Output:")} ${turn.metrics.outputTokens}${
+              turn.metrics.cachedTokens > 0 ? ` · ${L("Кэш:", "Cache:")} ${turn.metrics.cachedTokens}` : ""
+            }`}
+          >
             {formatTokens(totalTok)} tok
             <span className="text-zinc-600 ml-1">
               ({formatTokens(turn.metrics.inputTokens)}↓/{formatTokens(turn.metrics.outputTokens)}↑)
             </span>
+            {cachedPct > 0 && (
+              <span
+                className="ml-1.5 px-1 py-0.2 rounded bg-amber-500/10 text-amber-300/90"
+                title={`${L("Прочитано из кэша промпта:", "Read from prompt cache:")} ${formatTokens(turn.metrics.cachedTokens)} tok`}
+              >
+                ⚡{cachedPct}% {L("кэш", "cache")}
+              </span>
+            )}
           </span>
         ),
       })
@@ -2187,9 +2530,7 @@ export function AgentTurnCard({
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0 text-zinc-500">
-              {turn.isLive && stageElapsedLabel && (
-                <span className="font-mono text-[10px] text-zinc-400">{stageElapsedLabel}</span>
-              )}
+              {turn.isLive && <LiveStageElapsed anchor={turn.liveStage?.startedAt} />}
               {!turn.isLive && canToggleBody && (
                 <span className="text-[10px] text-zinc-500">
                   {isExpanded ? L("Скрыть", "Hide") : L("Показать", "Show")}
@@ -2209,7 +2550,10 @@ export function AgentTurnCard({
             <div className="px-2.5 py-2 space-y-1 rounded-b-xl lg-accordion-reveal">
               {hasThinkingOnly && turn.steps.length === 1 && turn.steps[0].kind === "thinking" ? (
                 // Single thinking block: expanding the header immediately reveals the full thought text (no second click needed!)
-                <div className="px-2 py-1 text-[11px] font-mono text-violet-100/80 whitespace-pre-wrap max-h-72 overflow-y-auto leading-relaxed">
+                <div
+                  ref={turn.steps[0].isLive ? liveThinkingScrollRef : undefined}
+                  className="px-2 py-1 text-[11px] font-mono text-violet-100/80 whitespace-pre-wrap max-h-72 overflow-y-auto leading-relaxed"
+                >
                   {turn.steps[0].text}
                 </div>
               ) : (
@@ -2250,7 +2594,10 @@ export function AgentTurnCard({
                           </span>
                         </button>
                         {(stepOpen || step.isLive) && (
-                          <div className="px-3 pb-2.5 pt-1.5 text-[11px] font-mono text-violet-100/80 whitespace-pre-wrap border-t border-violet-500/10 max-h-60 overflow-y-auto leading-relaxed lg-accordion-reveal">
+                          <div
+                            ref={step.isLive ? liveThinkingScrollRef : undefined}
+                            className="px-3 pb-2.5 pt-1.5 text-[11px] font-mono text-violet-100/80 whitespace-pre-wrap border-t border-violet-500/10 max-h-60 overflow-y-auto leading-relaxed lg-accordion-reveal"
+                          >
                             {step.text}
                           </div>
                         )}
@@ -2262,9 +2609,9 @@ export function AgentTurnCard({
                     return (
                       <div
                         key={step.id}
-                        className="flex items-start gap-2 px-2.5 py-1 text-xs text-zinc-400 leading-relaxed"
+                        className="flex items-start gap-2 rounded-lg border border-white/[0.06] bg-white/[0.025] px-2.5 py-2 text-xs text-zinc-200 leading-relaxed"
                       >
-                        <Sparkles className="w-3 h-3 text-indigo-400/80 shrink-0 mt-1" />
+                        <Sparkles className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-0.5" />
                         <div className="min-w-0 flex-1">
                           <MarkdownContent content={step.text} compact />
                         </div>
@@ -2613,7 +2960,7 @@ export function AgentTurnCard({
             }
             className="lg-chat-bubble rounded-2xl rounded-bl-sm border border-white/[0.08] bg-[#12131e] px-4 py-3 text-sm text-zinc-100 leading-relaxed min-w-0 break-words"
           >
-            <MarkdownContent content={displayAnswer} />
+            <MarkdownContent content={displayAnswer} streaming={Boolean(turn.isLive && turn.liveText)} />
             {turn.isLive && turn.liveText && (
               <span className="inline-block w-1.5 h-4 mt-1 bg-cyan-400 animate-pulse align-middle" />
             )}
@@ -2754,12 +3101,6 @@ export function AgentTurnCard({
               </span>
             ))}
           </div>
-          <span
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/10 border border-violet-500/20 text-[10px] text-violet-300/90 truncate max-w-[240px] shrink-0"
-            title={turn.liveStage?.label || turn.liveStatusLabel}
-          >
-            {turn.liveStage?.label || turn.liveStatusLabel}
-          </span>
         </div>
       ) : uiPrefs.showMessageFooters ? (
         <div className="flex flex-wrap items-center justify-between gap-2 pl-1 pr-0.5 text-[10px] text-zinc-500">
@@ -2851,3 +3192,29 @@ export function AgentTurnCard({
     </div>
   )
 }
+
+export const AgentTurnCard = memo(AgentTurnCardInner, (prev, next) => {
+  if (prev.turn !== next.turn) return false
+  const prevCopied = prev.copiedId === prev.turn.id
+  const nextCopied = next.copiedId === next.turn.id
+  if (prevCopied !== nextCopied) return false
+  const prevActionId = prev.turn.finalMessage?.id || prev.turn.firstMessage?.id
+  const prevRevertId = prev.turn.firstMessage?.id || prev.turn.finalMessage?.id
+  const nextActionId = next.turn.finalMessage?.id || next.turn.firstMessage?.id
+  const nextRevertId = next.turn.firstMessage?.id || next.turn.finalMessage?.id
+  const prevBusy = Boolean((prevActionId && prev.busyId === prevActionId) || (prevRevertId && prev.busyId === prevRevertId))
+  const nextBusy = Boolean((nextActionId && next.busyId === nextActionId) || (nextRevertId && next.busyId === nextRevertId))
+  if (prevBusy !== nextBusy) return false
+  if (
+    prev.onCopy !== next.onCopy ||
+    prev.onRegenerate !== next.onRegenerate ||
+    prev.onRevert !== next.onRevert ||
+    prev.onDelete !== next.onDelete ||
+    prev.onFork !== next.onFork ||
+    prev.onOpenFile !== next.onOpenFile ||
+    prev.onInspectSubagent !== next.onInspectSubagent
+  ) {
+    return false
+  }
+  return true
+})
