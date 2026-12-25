@@ -3,6 +3,19 @@ import { contextBridge, ipcRenderer } from "electron"
 contextBridge.exposeInMainWorld("lessgravityDesktop", {
   platform: process.platform,
   setAppLanguage: (lang: "ru" | "en") => ipcRenderer.invoke("app:set-language", lang),
+  showNotification: (payload: {
+    title: string
+    body?: string
+    tag?: string
+    silent?: boolean
+    navTarget?: unknown
+  }) => ipcRenderer.invoke("app:show-notification", payload),
+  onNotificationClicked: (cb: (payload: { tag?: string | null; navTarget?: unknown }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, data: { tag?: string | null; navTarget?: unknown }) =>
+      cb(data)
+    ipcRenderer.on("app:notification-clicked", listener)
+    return () => ipcRenderer.removeListener("app:notification-clicked", listener)
+  },
   getInfo: () => ipcRenderer.invoke("desktop:info"),
   listProfiles: () => ipcRenderer.invoke("profiles:list"),
   saveProfiles: (profiles: unknown[]) => ipcRenderer.invoke("profiles:save", profiles),

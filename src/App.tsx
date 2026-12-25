@@ -33,12 +33,22 @@ import { EngineApiClient, saveDisplayCurrency, updateGlobalFxRates, type Display
 import { useIsMobile } from "./hooks/useIsMobile"
 import { BootSplash } from "./components/BootSplash"
 import { applyAppLanguage, useI18n, type AppLanguageSetting } from "./i18n"
-import { saveLocalUiPreferences } from "./theme"
+import { saveLocalUiPreferences, readLocalUiPreferences } from "./theme"
 import {
   subscribeNotificationHistory,
   toast,
   type NotificationHistoryItem,
 } from "./toast"
+import {
+  AccountQuotaTracker,
+  emitAppNotification,
+  formatHealthLabel,
+  formatResetCountdown,
+  loadLocalNotificationPrefs,
+  normalizeNotificationPrefs,
+  ProxyHealthTracker,
+  saveLocalNotificationPrefs,
+} from "./notifications/event-engine"
 import { CommandPalette, ShortcutsModal, type CommandPaletteItem } from "./components/CommandPalette"
 import { ConnectScreen } from "./components/ConnectScreen"
 import { ErrorBoundary } from "./components/ErrorBoundary"
@@ -81,6 +91,8 @@ import type {
   DockerUpdateProgress,
   EffortLevel,
   NavTab,
+  NotificationNavTarget,
+  NotificationPreferences,
   PcBridgeState,
   PcPermissionMode,
   ServerProfile,
@@ -157,9 +169,59 @@ export function App() {
   const alwaysServerUpdateRef = useRef<string | null>(null)
   const relaunchToastShownRef = useRef<string | null>(null)
   const [notificationHistory, setNotificationHistory] = useState<NotificationHistoryItem[]>([])
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(() =>
+    loadLocalNotificationPrefs()
+  )
+  const notifPrefsRef = useRef<NotificationPreferences>(notifPrefs)
+  notifPrefsRef.current = notifPrefs
+  const soundEnabledRef = useRef<boolean>(readLocalUiPreferences().soundEffects)
+  const accountTrackerRef = useRef(new AccountQuotaTracker())
+  const proxyTrackerRef = useRef(new ProxyHealthTracker())
+  const prevPcOnlineRef = useRef<boolean | null>(null)
+  const notifiedCompletedPlansRef = useRef(new Set<string>())
+  const notifiedUpdateKeysRef = useRef(new Set<string>())
 
   useEffect(() => {
     return subscribeNotificationHistory(setNotificationHistory)
+  }, [])
+
+  useEffect(() => {
+    const syncUi = () => {
+      soundEnabledRef.current = readLocalUiPreferences().soundEffects
+    }
+    syncUi()
+    window.addEventListener("lg:ui-prefs-updated", syncUi)
+    window.addEventListener("storage", syncUi)
+    return () => {
+      window.removeEventListener("lg:ui-prefs-updated", syncUi)
+      window.removeEventListener("storage", syncUi)
+    }
+  }, [])
+
+  const navigateFromNotification = (target: NotificationNavTarget) => {
+    if (target.settingsSection) {
+      setSettingsState({ open: true, section: target.settingsSection as SettingsSectionId })
+      return
+    }
+    switchTab(target.tab)
+    if (target.tab === "workspace" && target.sessionId) {
+      setTimeout(() => {
+        window.dispatchEvent(
+          new CustomEvent("lg:action", { detail: { type: "open_session", sessionId: target.sessionId } })
+        )
+      }, 40)
+    }
+  }
+  const navigateFromNotificationRef = useRef(navigateFromNotification)
+  navigateFromNotificationRef.current = navigateFromNotification
+
+  useEffect(() => {
+    if (!window.lessgravityDesktop?.onNotificationClicked) return
+    return window.lessgravityDesktop.onNotificationClicked((payload) => {
+      if (payload?.navTarget) {
+        navigateFromNotificationRef.current(payload.navTarget)
+      }
+    })
   }, [])
   useEffect(() => {
     if (!isMobile && mobileNavOpen) setMobileNavOpen(false)
@@ -427,6 +489,13 @@ export function App() {
     if (typeof p.desktopNotifications === "boolean") {
       localStorage.setItem("lg:desktopNotifications", p.desktopNotifications ? "1" : "0")
     }
+    if (p.notificationPrefs || typeof p.desktopNotifications === "boolean") {
+      const merged = saveLocalNotificationPrefs(
+        normalizeNotificationPrefs(p.notificationPrefs, p.desktopNotifications)
+      )
+      notifPrefsRef.current = merged
+      setNotifPrefs(merged)
+    }
     if (
       p.clientAutoUpdatePolicy === "always" ||
       p.clientAutoUpdatePolicy === "incompatible_only" ||
@@ -454,7 +523,10 @@ export function App() {
     if (typeof p.autoExpandThinking === "boolean") uiPatch.autoExpandThinking = p.autoExpandThinking
     if (typeof p.showMessageFooters === "boolean") uiPatch.showMessageFooters = p.showMessageFooters
     if (typeof p.sendOnEnter === "boolean") uiPatch.sendOnEnter = p.sendOnEnter
-    if (typeof p.soundEffects === "boolean") uiPatch.soundEffects = p.soundEffects
+    if (typeof p.soundEffects === "boolean") {
+      uiPatch.soundEffects = p.soundEffects
+      soundEnabledRef.current = p.soundEffects
+    }
     if (typeof p.subagentLiveStream === "boolean") uiPatch.subagentLiveStream = p.subagentLiveStream
     if (p.defaultReasoningEffort !== undefined) {
       uiPatch.defaultReasoningEffort = p.defaultReasoningEffort as EffortLevel | ""
@@ -1111,13 +1183,296 @@ export function App() {
     }
   }
 
-  // Global server-event notifications (agent finished/errored, .followg file sync, PC approval)
+  // Seed AccountQuotaTracker & ProxyHealthTracker baselines on connect (prevents false alerts on initial boot)
+  const authedUserId = auth?.user?.id || null
+  useEffect(() => {
+    if (!client || !authedUserId) {
+      accountTrackerRef.current.reset()
+      proxyTrackerRef.current.reset()
+      prevPcOnlineRef.current = null
+      return
+    }
+    let cancelled = false
+    accountTrackerRef.current.reset()
+    proxyTrackerRef.current.reset()
+    client
+      .get<{ accounts?: unknown[] }>("/api/accounts")
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.accounts)) {
+          accountTrackerRef.current.seed(res.accounts)
+        }
+      })
+      .catch(() => {})
+    client
+      .get<{ proxies?: unknown[] }>("/api/proxies")
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.proxies)) {
+          proxyTrackerRef.current.seed(res.proxies)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [client, authedUserId])
+
+  // Notify once per newly detected app or server update release
+  useEffect(() => {
+    if (!updateStatus) return
+    const np = notifPrefsRef.current
+    if (updateStatus.clientUpdateAvailable && updateStatus.latestDesktop?.version) {
+      const targetVer = formatTwoDigitVersion(updateStatus.latestDesktop.version)
+      const key = `client_avail:${targetVer}`
+      if (!notifiedUpdateKeysRef.current.has(key)) {
+        notifiedUpdateKeysRef.current.add(key)
+        emitAppNotification({
+          eventKey: "appAndServerUpdates",
+          category: "system",
+          kind: "info",
+          id: `lg:upd:${key}`,
+          title: L(
+            `Доступно обновление Lessgravity v${targetVer}`,
+            `Lessgravity v${targetVer} update available`
+          ),
+          description: L(
+            `Текущая версия клиента: v${runtimeClientVersion}`,
+            `Current client version: v${runtimeClientVersion}`
+          ),
+          navTarget: { tab: "workspace", settingsSection: "app" },
+          prefs: np,
+          soundEnabled: soundEnabledRef.current,
+          onNavigate: (t) => navigateFromNotificationRef.current(t),
+        })
+      }
+    }
+    if (updateStatus.serverUpdateAvailable && updateStatus.latestEngine?.version) {
+      const targetSrv = formatTwoDigitVersion(updateStatus.latestEngine.version)
+      const key = `server_avail:${targetSrv}`
+      if (!notifiedUpdateKeysRef.current.has(key)) {
+        notifiedUpdateKeysRef.current.add(key)
+        emitAppNotification({
+          eventKey: "appAndServerUpdates",
+          category: "system",
+          kind: "info",
+          id: `lg:upd:${key}`,
+          title: L(
+            `Доступно обновление сервера v${targetSrv}`,
+            `Server update v${targetSrv} available`
+          ),
+          description: L(
+            `Текущая версия сервера: v${formatTwoDigitVersion(updateStatus.serverVersion)}`,
+            `Current server version: v${formatTwoDigitVersion(updateStatus.serverVersion)}`
+          ),
+          navTarget: { tab: "workspace", settingsSection: "app" },
+          prefs: np,
+          soundEnabled: soundEnabledRef.current,
+          onNavigate: (t) => navigateFromNotificationRef.current(t),
+        })
+      }
+    }
+  }, [updateStatus, runtimeClientVersion, lang])
+
+  // Global server-event notifications (accounts & quotas, sessions, subagents, PC bridge, Git, proxies, gateway, plugins, harnesses)
   useEffect(() => {
     if (!client) return
     return client.subscribeEvents((event) => {
       const p = event.payload || {}
+      const np = notifPrefsRef.current
+      const soundOn = soundEnabledRef.current
+      const onNav = (target: NotificationNavTarget) => navigateFromNotificationRef.current(target)
 
-      if (event.type === "session.status") {
+      if (event.type === "account.updated") {
+        const action = String(p.action || "updated")
+        if (action === "deleted" && p.accountId) {
+          const delDiff = accountTrackerRef.current.observeDeleted(String(p.accountId))
+          if (delDiff && delDiff.type === "account_deleted") {
+            emitAppNotification({
+              eventKey: "accountAddedOrRemoved",
+              category: "accounts",
+              kind: "info",
+              title: L("Аккаунт удалён", "Account removed"),
+              description: `${delDiff.label} (${delDiff.provider.toUpperCase()})`,
+              navTarget: { tab: "accounts" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          }
+          return
+        }
+
+        if (!p.account) return
+        const diffs = accountTrackerRef.current.observe(p.account, action, {
+          quotaLowThresholdPct: np.quotaLowThresholdPct,
+          quotaDeltaPct: np.quotaDeltaPct,
+          balanceLowThresholdUsd: np.balanceLowThresholdUsd,
+          modelId: typeof p.modelId === "string" ? p.modelId : undefined,
+        })
+
+        for (const diff of diffs) {
+          if (diff.type === "account_created") {
+            emitAppNotification({
+              eventKey: "accountAddedOrRemoved",
+              category: "accounts",
+              kind: "success",
+              title: L("Добавлен новый аккаунт", "New account added"),
+              description: `${diff.account.label} (${diff.account.provider.toUpperCase()})`,
+              navTarget: { tab: "accounts" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          } else if (diff.type === "quota_restored") {
+            const resetTxt = formatResetCountdown(diff.resetAt)
+            emitAppNotification({
+              eventKey: "accountQuotaRestored",
+              category: "accounts",
+              kind: "success",
+              id: `quota_restored:${diff.account.id}:${diff.windowKey}`,
+              title: L(
+                `Лимиты восстановились · ${diff.account.label}`,
+                `Quota restored · ${diff.account.label}`
+              ),
+              description: [
+                `${diff.account.provider.toUpperCase()} · ${diff.windowLabel}: ${diff.beforePct}% → ${diff.afterPct}%`,
+                resetTxt,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+              durationMs: 7500,
+              navTarget: { tab: "dashboard" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          } else if (diff.type === "quota_depleted") {
+            const resetTxt = formatResetCountdown(diff.resetAt)
+            emitAppNotification({
+              eventKey: "accountQuotaDepleted",
+              category: "accounts",
+              kind: "warning",
+              id: `quota_depleted:${diff.account.id}:${diff.windowKey}`,
+              throttleMs: 30_000,
+              title: L(
+                `Квота исчерпана · ${diff.account.label}`,
+                `Quota exhausted · ${diff.account.label}`
+              ),
+              description: [
+                `${diff.account.provider.toUpperCase()} · ${diff.windowLabel}: ${diff.beforePct}% → 0%`,
+                resetTxt,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+              durationMs: 7500,
+              navTarget: { tab: "dashboard" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          } else if (diff.type === "quota_low") {
+            const resetTxt = formatResetCountdown(diff.resetAt)
+            emitAppNotification({
+              eventKey: "accountQuotaLow",
+              category: "accounts",
+              kind: "warning",
+              id: `quota_low:${diff.account.id}:${diff.windowKey}`,
+              title: L(
+                `Низкая квота (${diff.pct}%) · ${diff.account.label}`,
+                `Low quota (${diff.pct}%) · ${diff.account.label}`
+              ),
+              description: [
+                `${diff.account.provider.toUpperCase()} · ${diff.windowLabel} (≤${np.quotaLowThresholdPct}%)`,
+                resetTxt,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+              durationMs: 7000,
+              navTarget: { tab: "dashboard" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          } else if (diff.type === "quota_changed") {
+            const sign = diff.deltaPct > 0 ? `+${diff.deltaPct}%` : `${diff.deltaPct}%`
+            emitAppNotification({
+              eventKey: "accountQuotaChanged",
+              category: "accounts",
+              kind: diff.deltaPct > 0 ? "success" : "info",
+              id: `quota_chg:${diff.account.id}:${diff.windowKey}`,
+              throttleMs: 30_000,
+              title: L(
+                `Квота изменилась (${sign}) · ${diff.account.label}`,
+                `Quota changed (${sign}) · ${diff.account.label}`
+              ),
+              description: `${diff.account.provider.toUpperCase()} · ${diff.windowLabel}: ${diff.beforePct}% → ${diff.afterPct}%`,
+              navTarget: { tab: "dashboard" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          } else if (diff.type === "health_changed") {
+            const okNow = diff.toStatus === "healthy"
+            const errSuffix = !okNow && diff.account.lastError ? ` · ${diff.account.lastError.slice(0, 120)}` : ""
+            emitAppNotification({
+              eventKey: "accountHealthChanged",
+              category: "accounts",
+              kind: okNow ? "success" : diff.toStatus === "rate_limited" ? "warning" : "error",
+              id: `acc_health:${diff.account.id}:${diff.toStatus}`,
+              throttleMs: 15_000,
+              title: L(
+                `Статус аккаунта · ${diff.account.label}`,
+                `Account health · ${diff.account.label}`
+              ),
+              description: `${diff.account.provider.toUpperCase()}: ${formatHealthLabel(diff.fromStatus)} → ${formatHealthLabel(diff.toStatus)}${errSuffix}`,
+              durationMs: 7500,
+              navTarget: { tab: "accounts" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          } else if (diff.type === "balance_changed") {
+            const lowTitle = diff.crossedLowThreshold
+              ? L(
+                  `Низкий баланс (${diff.afterBalance} ${diff.currency}) · ${diff.account.label}`,
+                  `Low balance (${diff.afterBalance} ${diff.currency}) · ${diff.account.label}`
+                )
+              : L(
+                  `Баланс обновлён · ${diff.account.label}`,
+                  `Balance updated · ${diff.account.label}`
+                )
+            emitAppNotification({
+              eventKey: "accountBalanceChanged",
+              category: "accounts",
+              kind: diff.crossedLowThreshold ? "warning" : diff.delta > 0 ? "success" : "info",
+              id: `acc_bal:${diff.account.id}`,
+              throttleMs: diff.crossedLowThreshold ? 0 : 45_000,
+              title: lowTitle,
+              description: `${diff.account.provider.toUpperCase()}: ${diff.beforeBalance} → ${diff.afterBalance} ${diff.currency}`,
+              navTarget: { tab: "accounts" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          } else if (diff.type === "model_unavailable") {
+            emitAppNotification({
+              eventKey: "accountHealthChanged",
+              category: "accounts",
+              kind: "warning",
+              id: `acc_model_unavail:${diff.account.id}:${diff.modelId}`,
+              throttleMs: 60_000,
+              title: L(
+                `Модель недоступна · ${diff.account.label}`,
+                `Model unavailable · ${diff.account.label}`
+              ),
+              description: `${diff.account.provider.toUpperCase()} · ${diff.modelId}`,
+              navTarget: { tab: "accounts" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          }
+        }
+      } else if (event.type === "session.status") {
         const st = String(p.status || "")
         const reason = String(p.reason || "")
         const title =
@@ -1126,20 +1481,176 @@ export function App() {
           const durMs = typeof p.durationMs === "number" ? p.durationMs : 0
           const durText = durMs >= 1000 ? `${(durMs / 1000).toFixed(1)}${lang === "en" ? "s" : "с"}` : ""
           const desc = [title, durText].filter(Boolean).join(" · ")
-          toast.success(L("Агент завершил работу", "Agent finished"), {
+          emitAppNotification({
+            eventKey: "sessionCompleted",
+            category: "sessions",
+            kind: "success",
             id: event.sessionId ? `agent_done:${event.sessionId}` : undefined,
+            title: L("Агент завершил работу", "Agent finished"),
             description: desc || undefined,
+            navTarget: event.sessionId
+              ? { tab: "workspace", sessionId: event.sessionId }
+              : { tab: "workspace" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
           })
         } else if (st === "error") {
           const errMsg =
             typeof p.error === "string" ? p.error : L("Агент завершился с ошибкой", "Agent failed with an error")
-          toast.error(
-            errMsg,
-            title ? L(`Ошибка агента · ${title}`, `Agent error · ${title}`) : L("Ошибка агента", "Agent error")
-          )
+          emitAppNotification({
+            eventKey: "sessionError",
+            category: "sessions",
+            kind: "error",
+            title: title ? L(`Ошибка агента · ${title}`, `Agent error · ${title}`) : L("Ошибка агента", "Agent error"),
+            description: errMsg,
+            navTarget: event.sessionId
+              ? { tab: "workspace", sessionId: event.sessionId }
+              : { tab: "workspace" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        }
+      } else if (event.type === "session.question") {
+        const q = (p.question || {}) as {
+          id?: string
+          title?: string
+          questions?: Array<{ question?: string }>
+        }
+        const promptText = q.questions?.[0]?.question || q.title || ""
+        emitAppNotification({
+          eventKey: "sessionQuestion",
+          category: "sessions",
+          kind: "warning",
+          id: q.id ? `question:${q.id}` : undefined,
+          title: L("Агент ждёт вашего ответа", "Agent is waiting for your answer"),
+          description: promptText ? promptText.slice(0, 180) : undefined,
+          durationMs: 8000,
+          navTarget: event.sessionId
+            ? { tab: "workspace", sessionId: event.sessionId }
+            : { tab: "workspace" },
+          prefs: np,
+          soundEnabled: soundOn,
+          onNavigate: onNav,
+        })
+      } else if (event.type === "session.plan") {
+        const plan = (p.plan || {}) as {
+          title?: string
+          steps?: Array<{ status?: string }>
+        }
+        const steps = Array.isArray(plan.steps) ? plan.steps : []
+        if (steps.length > 0 && steps.every((s) => s.status === "done")) {
+          const fp = `${event.sessionId || ""}:${plan.title || ""}:${steps.length}`
+          if (!notifiedCompletedPlansRef.current.has(fp)) {
+            notifiedCompletedPlansRef.current.add(fp)
+            if (notifiedCompletedPlansRef.current.size > 200) {
+              notifiedCompletedPlansRef.current.clear()
+            }
+            emitAppNotification({
+              eventKey: "sessionPlanCompleted",
+              category: "sessions",
+              kind: "success",
+              id: `plan_done:${event.sessionId || "global"}`,
+              title: L("План выполнения завершён", "Execution plan completed"),
+              description: plan.title
+                ? `${plan.title} (${steps.length}/${steps.length})`
+                : `${steps.length}/${steps.length}`,
+              navTarget: event.sessionId
+                ? { tab: "workspace", sessionId: event.sessionId }
+                : { tab: "workspace" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
+          }
+        }
+      } else if (event.type === "session.updated" && p.action === "context_compacted") {
+        const ctx = (p.context || {}) as { fillPct?: number; coveredMessages?: number }
+        const sess = (p.session || {}) as { title?: string }
+        const fillStr = typeof ctx.fillPct === "number" ? `${Math.round(ctx.fillPct * 100)}%` : ""
+        emitAppNotification({
+          eventKey: "sessionContextCompacted",
+          category: "sessions",
+          kind: "info",
+          id: `compact:${event.sessionId || "global"}`,
+          title: L("Контекст диалога сжат", "Conversation context compacted"),
+          description:
+            [sess.title, fillStr ? `${L("Заполнение", "Fill")}: ${fillStr}` : ""]
+              .filter(Boolean)
+              .join(" · ") || undefined,
+          navTarget: event.sessionId
+            ? { tab: "workspace", sessionId: event.sessionId }
+            : { tab: "workspace" },
+          prefs: np,
+          soundEnabled: soundOn,
+          onNavigate: onNav,
+        })
+      } else if (event.type === "session.subagent") {
+        const status = String(p.status || "")
+        if (status === "completed" || status === "error") {
+          const name = String(p.role || p.agent || "Subagent")
+          const durMs = typeof p.durationMs === "number" ? p.durationMs : 0
+          const durStr = durMs >= 1000 ? `${(durMs / 1000).toFixed(1)}${lang === "en" ? "s" : "с"}` : ""
+          emitAppNotification({
+            eventKey: "sessionSubagent",
+            category: "sessions",
+            kind: status === "error" ? "error" : "success",
+            id: p.subagentId ? `sub:${String(p.subagentId)}` : undefined,
+            title:
+              status === "error"
+                ? L(`Ошибка сабагента · ${name}`, `Subagent failed · ${name}`)
+                : L(`Сабагент завершил работу · ${name}`, `Subagent finished · ${name}`),
+            description:
+              status === "error"
+                ? typeof p.error === "string"
+                  ? p.error.slice(0, 160)
+                  : undefined
+                : [typeof p.model === "string" ? p.model : "", durStr].filter(Boolean).join(" · ") ||
+                  undefined,
+            navTarget: event.sessionId
+              ? { tab: "workspace", sessionId: event.sessionId }
+              : { tab: "workspace" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        }
+      } else if (event.type === "session.terminal") {
+        const term = (p.terminal || {}) as {
+          id?: string
+          name?: string
+          status?: string
+          exitCode?: number | null
+          target?: string
+        }
+        const action = String(p.action || term.status || "")
+        if (
+          (action === "exited" || action === "closed") &&
+          typeof term.exitCode === "number" &&
+          term.exitCode !== 0
+        ) {
+          emitAppNotification({
+            eventKey: "sessionTerminalExited",
+            category: "sessions",
+            kind: "warning",
+            id: term.id ? `term_err:${term.id}` : undefined,
+            title: L(
+              `Терминал завершился с ошибкой (${term.exitCode})`,
+              `Terminal exited with error (${term.exitCode})`
+            ),
+            description: [term.name || term.id, term.target === "pc" ? "PC" : "Sandbox"]
+              .filter(Boolean)
+              .join(" · "),
+            navTarget: event.sessionId
+              ? { tab: "workspace", sessionId: event.sessionId }
+              : { tab: "workspace" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
         }
       } else if (event.type === "followg.synced") {
-        // Manual syncs already manage their own toast in WorkspaceView; background auto-syncs only notify when files actually changed!
         const manual = Boolean(p.manual)
         if (manual) return
         const pcOnline = Boolean(p.pcOnline)
@@ -1157,9 +1668,47 @@ export function App() {
             parts.push(`${L("с ПК", "from PC")}: ${toSb.length === 1 ? toSb[0] : toSb.length}`)
           if (deleted.length > 0)
             parts.push(`${L("удалено", "deleted")}: ${deleted.length === 1 ? deleted[0] : deleted.length}`)
-          toast.success(L("Файлы синхронизированы", "Files synced"), {
+          emitAppNotification({
+            eventKey: "followgSynced",
+            category: "pc",
+            kind: "success",
             id,
+            title: L("Файлы синхронизированы", "Files synced"),
             description: parts.join(" · "),
+            navTarget: event.sessionId
+              ? { tab: "workspace", sessionId: event.sessionId }
+              : { tab: "workspace" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        }
+      } else if (event.type === "session.git") {
+        const action = String(p.action || "")
+        const mount = typeof p.mountPath === "string" && p.mountPath !== "." ? p.mountPath : ""
+        const hash = typeof p.hash === "string" ? p.hash : ""
+        const labelMap: Record<string, [string, string]> = {
+          commit: ["Git-коммит создан", "Git commit created"],
+          push: ["Git push выполнен", "Git push completed"],
+          pull: ["Git pull выполнен", "Git pull completed"],
+          sync: ["Git-репозиторий синхронизирован", "Git repository synced"],
+          attached: ["Git-репозиторий подключён", "Git repository attached"],
+          detached: ["Git-репозиторий отключён", "Git repository detached"],
+        }
+        const pair = labelMap[action]
+        if (pair) {
+          emitAppNotification({
+            eventKey: "gitEvents",
+            category: "pc",
+            kind: "success",
+            title: L(pair[0], pair[1]),
+            description: [mount, hash ? `#${hash}` : ""].filter(Boolean).join(" · ") || undefined,
+            navTarget: event.sessionId
+              ? { tab: "workspace", sessionId: event.sessionId }
+              : { tab: "workspace" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
           })
         }
       } else if (event.type === "pc_bridge.status") {
@@ -1173,6 +1722,31 @@ export function App() {
             server: { ...prev.server, pcOnline: nextOnline },
           }
         })
+        const prevOnline = prevPcOnlineRef.current
+        prevPcOnlineRef.current = nextOnline
+        if (prevOnline !== null && prevOnline !== nextOnline) {
+          const hostLabel =
+            nextClients && nextClients[0]?.hostname
+              ? nextClients[0].hostname
+              : typeof p.hostname === "string"
+                ? p.hostname
+                : ""
+          emitAppNotification({
+            eventKey: "pcBridgeStatus",
+            category: "pc",
+            kind: nextOnline ? "success" : "warning",
+            id: "lg:pc-bridge-online-state",
+            throttleMs: 5000,
+            title: nextOnline
+              ? L("PC Bridge подключён", "PC Bridge online")
+              : L("PC Bridge отключён", "PC Bridge offline"),
+            description: hostLabel || undefined,
+            navTarget: { tab: "workspace", settingsSection: "app" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        }
       } else if (event.type === "user.preferences.updated") {
         const updatedPrefs = p.preferences as Partial<UserAgentPreferences> | undefined
         if (updatedPrefs) {
@@ -1181,9 +1755,20 @@ export function App() {
       } else if (event.type === "pc_approval.requested") {
         const toolName = typeof p.toolName === "string" ? p.toolName : L("действие на ПК", "PC action")
         const reason = typeof p.reason === "string" ? p.reason : toolName
-        toast.warning(L("Требуется подтверждение на ПК", "PC approval required"), {
+        emitAppNotification({
+          eventKey: "pcApprovalRequested",
+          category: "pc",
+          kind: "warning",
+          title: L("Требуется подтверждение на ПК", "PC approval required"),
           description: reason,
-          durationMs: 7000,
+          durationMs: 8000,
+          bypassQuiet: true,
+          navTarget: event.sessionId
+            ? { tab: "workspace", sessionId: event.sessionId }
+            : { tab: "workspace" },
+          prefs: np,
+          soundEnabled: soundOn,
+          onNavigate: onNav,
         })
       } else if (event.type === "automation.triggered") {
         const trig = (p.trigger || {}) as { kind?: string; label?: string; cronExpr?: string }
@@ -1199,29 +1784,180 @@ export function App() {
                 : trig.kind === "session_idle"
                   ? L("Сессия завершена", "Session idle")
                   : L("Таймер", "Timer"))
-        toast.info(
-          L(`Сработала отложенная задача · ${kindTitle}`, `Scheduled task triggered · ${kindTitle}`),
-          {
-            description: preview || undefined,
-            durationMs: 6500,
-          }
+        emitAppNotification({
+          eventKey: "automationTriggered",
+          category: "sessions",
+          kind: "info",
+          title: L(`Сработала отложенная задача · ${kindTitle}`, `Scheduled task triggered · ${kindTitle}`),
+          description: preview || undefined,
+          durationMs: 6500,
+          navTarget: event.sessionId
+            ? { tab: "workspace", sessionId: event.sessionId }
+            : { tab: "workspace" },
+          prefs: np,
+          soundEnabled: soundOn,
+          onNavigate: onNav,
+        })
+      } else if (event.type === "proxy.updated" && p.proxy) {
+        const transition = proxyTrackerRef.current.observe(
+          p.proxy,
+          typeof p.previousStatus === "string" ? p.previousStatus : undefined
         )
-      } else if (event.type === "plugins.updated" && p.action === "auto_updated") {
-        const name = typeof p.name === "string" ? p.name : "Plugin"
+        if (transition) {
+          const recovered = transition.toStatus === "healthy"
+          const blocked = transition.toStatus === "blocked"
+          emitAppNotification({
+            eventKey: "proxyHealthChanged",
+            category: "network",
+            kind: recovered ? "success" : blocked ? "error" : "warning",
+            id: `proxy_health:${transition.proxy.id}:${transition.toStatus}`,
+            throttleMs: 20_000,
+            title: recovered
+              ? L(`Прокси восстановлен · ${transition.proxy.name}`, `Proxy recovered · ${transition.proxy.name}`)
+              : L(`Проблема с прокси · ${transition.proxy.name}`, `Proxy alert · ${transition.proxy.name}`),
+            description: `${formatHealthLabel(transition.fromStatus)} → ${formatHealthLabel(transition.toStatus)}${
+              transition.proxy.lastError ? ` · ${transition.proxy.lastError.slice(0, 120)}` : ""
+            }`,
+            navTarget: { tab: "proxies" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        }
+      } else if (event.type === "request.logged") {
+        const statusCode = Number(p.statusCode || 0)
+        if (statusCode >= 400 && (!event.userId || event.userId === auth?.user?.id)) {
+          const model = String(p.resolvedModel || p.requestedModel || "")
+          const acc = String(p.accountLabel || p.provider || "")
+          emitAppNotification({
+            eventKey: "gatewayErrors",
+            category: "network",
+            kind: statusCode === 429 ? "warning" : "error",
+            id: `gw_err:${statusCode}:${model}`,
+            throttleMs: 20_000,
+            title: L(`Ошибка API-шлюза HTTP ${statusCode}`, `API Gateway error HTTP ${statusCode}`),
+            description: [model, acc].filter(Boolean).join(" · ") || undefined,
+            navTarget: { tab: "monitor" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        }
+      } else if (event.type === "routes.updated") {
+        const action = String(p.action || "")
+        if (action === "upsert" || action === "delete") {
+          emitAppNotification({
+            eventKey: "routesUpdated",
+            category: "network",
+            kind: "info",
+            title:
+              action === "delete"
+                ? L("Правило маршрутизации удалено", "Model routing rule deleted")
+                : L("Правило маршрутизации обновлено", "Model routing rule saved"),
+            navTarget: { tab: "gateway" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        }
+      } else if (event.type === "plugins.updated") {
+        const action = String(p.action || "")
+        const name = typeof p.name === "string" ? p.name : typeof p.pluginId === "string" ? p.pluginId : "Plugin"
         const prev = typeof p.previousVersion === "string" ? p.previousVersion : ""
         const next = typeof p.newVersion === "string" ? p.newVersion : ""
-        toast.success(
-          lang === "en"
-            ? `Plugin «${name}» auto-updated`
-            : `Плагин «${name}» автоматически обновлён`,
-          {
+        if (action === "auto_updated" || action === "plugin_updated") {
+          emitAppNotification({
+            eventKey: "pluginUpdates",
+            category: "system",
+            kind: "success",
+            title:
+              action === "auto_updated"
+                ? L(`Плагин «${name}» автоматически обновлён`, `Plugin «${name}» auto-updated`)
+                : L(`Плагин «${name}» обновлён`, `Plugin «${name}» updated`),
             description: prev && next ? `v${prev} → v${next}` : undefined,
             durationMs: 7000,
+            navTarget: { tab: "plugins" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        } else if (action === "update_checked" && p.updateAvailable === true) {
+          const latest = typeof p.latestVersion === "string" ? p.latestVersion : ""
+          emitAppNotification({
+            eventKey: "pluginUpdates",
+            category: "system",
+            kind: "info",
+            id: `plg_upd:${String(p.pluginId || name)}:${latest}`,
+            throttleMs: 60_000,
+            title: L(`Доступно обновление плагина «${name}»`, `Plugin update available: «${name}»`),
+            description: latest ? `v${latest}` : undefined,
+            navTarget: { tab: "plugins" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        }
+      } else if (event.type === "harnesses.updated") {
+        const action = String(p.action || "")
+        const hid = typeof p.harnessId === "string" ? p.harnessId : ""
+        if (action === "installed" || action === "updated") {
+          const ver = typeof p.version === "string" ? ` v${p.version}` : ""
+          emitAppNotification({
+            eventKey: "harnessUpdates",
+            category: "system",
+            kind: "success",
+            title:
+              action === "updated"
+                ? L(`CLI-оболочка ${hid} обновлена`, `Harness ${hid} updated`)
+                : L(`CLI-оболочка ${hid} установлена`, `Harness ${hid} installed`),
+            description: ver ? ver.trim() : undefined,
+            navTarget: { tab: "plugins" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        } else if (action === "error" && hid) {
+          emitAppNotification({
+            eventKey: "harnessUpdates",
+            category: "system",
+            kind: "error",
+            title: L(`Ошибка установки оболочки ${hid}`, `Harness ${hid} error`),
+            description: typeof p.error === "string" ? p.error.slice(0, 160) : undefined,
+            navTarget: { tab: "plugins" },
+            prefs: np,
+            soundEnabled: soundOn,
+            onNavigate: onNav,
+          })
+        } else if (action === "updates_checked" && Array.isArray(p.updatesAvailable)) {
+          for (const uRaw of p.updatesAvailable as Array<{
+            id?: string
+            name?: string
+            currentVersion?: string
+            latestVersion?: string
+          }>) {
+            if (!uRaw?.id || !uRaw?.latestVersion) continue
+            emitAppNotification({
+              eventKey: "harnessUpdates",
+              category: "system",
+              kind: "info",
+              id: `h_upd:${uRaw.id}:${uRaw.latestVersion}`,
+              title: L(
+                `Обновление оболочки ${uRaw.name || uRaw.id}`,
+                `Harness update available: ${uRaw.name || uRaw.id}`
+              ),
+              description: uRaw.currentVersion
+                ? `v${uRaw.currentVersion} → v${uRaw.latestVersion}`
+                : `v${uRaw.latestVersion}`,
+              navTarget: { tab: "plugins" },
+              prefs: np,
+              soundEnabled: soundOn,
+              onNavigate: onNav,
+            })
           }
-        )
+        }
       }
     })
-  }, [client, lang])
+  }, [client, lang, auth?.user?.id])
 
   const dispatchWorkspaceAction = (type: string) => {
     window.dispatchEvent(new CustomEvent("lg:action", { detail: { type } }))
@@ -2602,6 +3338,18 @@ export function App() {
         open={notificationsOpen}
         items={notificationHistory}
         anchorLeftPx={isMobile ? 0 : navCollapsed ? 62 : mainSidebar.width}
+        quietMode={notifPrefs.quietMode}
+        onToggleQuietMode={() => {
+          const next = saveLocalNotificationPrefs({
+            ...notifPrefsRef.current,
+            quietMode: !notifPrefsRef.current.quietMode,
+          })
+          notifPrefsRef.current = next
+          setNotifPrefs(next)
+          client.patch("/api/user/preferences", { notificationPrefs: next }).catch(() => {})
+        }}
+        onOpenSettings={() => setSettingsState({ open: true, section: "notifications" })}
+        onNavigate={(target) => navigateFromNotification(target)}
         onClose={() => setNotificationsOpen(false)}
       />
       <ErrorBoundary

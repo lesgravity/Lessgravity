@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, shell, Tray } from "electron"
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, shell, Tray } from "electron"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -601,6 +601,32 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     setElectronLang(lang === "en" ? "en" : "ru")
     return { ok: true }
   })
+  ipcMain.handle(
+    "app:show-notification",
+    (_e, payload: { title: string; body?: string; tag?: string; silent?: boolean; navTarget?: unknown }) => {
+      try {
+        if (!Notification.isSupported()) return { ok: false }
+        const n = new Notification({
+          title: String(payload?.title || "Lessgravity").slice(0, 120),
+          body: payload?.body ? String(payload.body).slice(0, 260) : undefined,
+          silent: Boolean(payload?.silent),
+        })
+        n.on("click", () => {
+          showMainWindow()
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("app:notification-clicked", {
+              tag: payload?.tag || null,
+              navTarget: payload?.navTarget || null,
+            })
+          }
+        })
+        n.show()
+        return { ok: true }
+      } catch {
+        return { ok: false }
+      }
+    }
+  )
   onElectronLangChange(() => updateTrayMenu())
   ipcMain.handle("shell:open-external", (_e, url: string) => shell.openExternal(url))
   ipcMain.handle("shell:open-path", (_e, targetPath: string) => shell.openPath(targetPath))

@@ -157,6 +157,16 @@ export interface DesktopBridgeApi {
   openExternal: (url: string) => Promise<void>
   openPath: (targetPath: string) => Promise<string>
   setAppLanguage?: (lang: "ru" | "en") => Promise<{ ok: boolean }>
+  showNotification?: (payload: {
+    title: string
+    body?: string
+    tag?: string
+    silent?: boolean
+    navTarget?: unknown
+  }) => Promise<{ ok: boolean }>
+  onNotificationClicked?: (
+    cb: (payload: { tag?: string | null; navTarget?: NotificationNavTarget | null }) => void
+  ) => () => void
   showItemInFolder?: (targetPath: string) => Promise<{ ok: boolean; path?: string; error?: string }>
   readLocalFile?: (payload: {
     rawPath: string
@@ -1046,6 +1056,7 @@ export interface UserAgentPreferences {
   displayCurrency?: "USD" | "RUB" | "EUR" | "CNY"
   appLanguage?: "auto" | "ru" | "en"
   desktopNotifications?: boolean
+  notificationPrefs?: NotificationPreferences
   clientAutoUpdatePolicy?: AutoUpdatePolicy
   pluginAutoUpdate?: boolean
   rotationStrategy?: ServerSettings["rotationStrategy"]
@@ -1616,3 +1627,49 @@ export type NavTab =
   | "monitor"
   | "plugins"
   | "admin"
+
+export type NotificationCategory = "accounts" | "sessions" | "pc" | "network" | "system"
+
+export type NotificationEventKey =
+  | "accountQuotaRestored"
+  | "accountQuotaLow"
+  | "accountQuotaDepleted"
+  | "accountQuotaChanged"
+  | "accountHealthChanged"
+  | "accountBalanceChanged"
+  | "accountAddedOrRemoved"
+  | "sessionCompleted"
+  | "sessionError"
+  | "sessionQuestion"
+  | "sessionPlanCompleted"
+  | "sessionContextCompacted"
+  | "sessionSubagent"
+  | "sessionTerminalExited"
+  | "automationTriggered"
+  | "pcApprovalRequested"
+  | "pcBridgeStatus"
+  | "followgSynced"
+  | "gitEvents"
+  | "proxyHealthChanged"
+  | "gatewayErrors"
+  | "routesUpdated"
+  | "pluginUpdates"
+  | "harnessUpdates"
+  | "appAndServerUpdates"
+
+export interface NotificationNavTarget {
+  tab: NavTab
+  sessionId?: string
+  settingsSection?: string
+}
+
+export interface NotificationPreferences {
+  inAppToasts: boolean
+  osNotifications: boolean
+  osOnlyWhenUnfocused: boolean
+  quietMode: boolean
+  quotaLowThresholdPct: number
+  quotaDeltaPct: number
+  balanceLowThresholdUsd: number
+  events: Record<NotificationEventKey, boolean>
+}

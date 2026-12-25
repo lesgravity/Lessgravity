@@ -1,4 +1,5 @@
 import { tr } from "./i18n"
+import type { NotificationCategory, NotificationEventKey, NotificationNavTarget } from "./types"
 
 export type ToastKind = "error" | "success" | "info" | "warning" | "loading"
 
@@ -19,6 +20,9 @@ export interface NotificationHistoryItem {
   description?: string
   createdAt: number
   read: boolean
+  category?: NotificationCategory
+  eventKey?: NotificationEventKey
+  navTarget?: NotificationNavTarget
 }
 
 export interface ToastOptions {
@@ -27,6 +31,11 @@ export interface ToastOptions {
   durationMs?: number
   /** Skip recording into in-memory notification history (default false) */
   ephemeral?: boolean
+  /** Skip popping floating toast (still records into Notification Center history when ephemeral !== true) */
+  historyOnly?: boolean
+  category?: NotificationCategory
+  eventKey?: NotificationEventKey
+  navTarget?: NotificationNavTarget
 }
 
 type ToastListener = (items: ToastItem[]) => void
@@ -169,15 +178,35 @@ export function removeNotificationHistoryItem(id: string) {
   }
 }
 
-function recordHistory(kind: ToastKind, id: string, title: string, description?: string) {
+export function markNotificationRead(id: string) {
+  let changed = false
+  history = history.map((item) => {
+    if (item.id === id && !item.read) {
+      changed = true
+      return { ...item, read: true }
+    }
+    return item
+  })
+  if (changed) emitHistory()
+}
+
+function recordHistory(
+  kind: ToastKind,
+  id: string,
+  title: string,
+  opts?: Pick<ToastOptions, "description" | "category" | "eventKey" | "navTarget">
+) {
   if (kind === "loading") return
   const entry: NotificationHistoryItem = {
     id,
     kind,
     title,
-    description,
+    description: opts?.description,
     createdAt: Date.now(),
     read: historyPanelOpen,
+    ...(opts?.category ? { category: opts.category } : {}),
+    ...(opts?.eventKey ? { eventKey: opts.eventKey } : {}),
+    ...(opts?.navTarget ? { navTarget: opts.navTarget } : {}),
   }
   const existingIdx = history.findIndex((x) => x.id === id)
   if (existingIdx >= 0) {
@@ -244,6 +273,14 @@ function push(kind: ToastKind, title: string, opts?: ToastOptions): string {
     paused: false,
   }
 
+  if (!opts?.ephemeral) {
+    recordHistory(kind, id, title, opts)
+  }
+
+  if (opts?.historyOnly) {
+    return id
+  }
+
   const idx = items.findIndex((x) => x.id === id)
   if (idx >= 0) {
     items = items.map((x) => (x.id === id ? nextItem : x))
@@ -258,20 +295,20 @@ function push(kind: ToastKind, title: string, opts?: ToastOptions): string {
     items = nextList.slice(0, MAX_TOASTS)
   }
 
-  if (!opts?.ephemeral) {
-    recordHistory(kind, id, title, opts?.description)
-  }
-
   emitToasts()
   scheduleDismiss(id, durationMs)
   return id
 }
 
 export const toast = {
-  error(errOrMsg: unknown, titleOrOpts?: string | ToastOptions): string {
+  error(
+    errOrMsg: unknown,
+    titleOrOpts?: string | ToastOptions,
+    extraOpts?: ToastOptions
+  ): string {
     const formatted = formatErrorMessage(errOrMsg)
     if (typeof titleOrOpts === "string") {
-      return push("error", titleOrOpts, { description: formatted })
+      return push("error", titleOrOpts, { ...extraOpts, description: formatted })
     }
     return push("error", formatted, titleOrOpts)
   },

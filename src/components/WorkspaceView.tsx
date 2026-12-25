@@ -1550,6 +1550,9 @@ export function WorkspaceView({
         }
       } else if (detail.type === "refresh_sessions") {
         loadSessionsAndModels().catch(() => {})
+      } else if (detail.type === "open_session") {
+        const sid = (detail as { sessionId?: string }).sessionId
+        if (sid) setActiveSessionId(sid)
       }
     }
     const onEsc = (e: KeyboardEvent) => {

@@ -628,6 +628,26 @@ function describeToolAction(
       target = truncateText(String(args.title || ""), 60)
       icon = "edit"
       break
+    case "sessions_list":
+      title = tr("Список чатов", "List chats")
+      target = truncateText(String(args.query || args.status || ""), 60)
+      icon = "search"
+      break
+    case "sessions_read":
+      title = tr("Чтение другого чата", "Read another chat")
+      target = truncateText(String(args.session_id || ""), 60)
+      icon = "read"
+      break
+    case "sessions_create":
+      title = tr("Создание нового чата", "Create new chat")
+      target = truncateText(String(args.title || ""), 60)
+      icon = "cpu"
+      break
+    case "sessions_send_message":
+      title = tr("Сообщение в другой чат", "Message another chat")
+      target = truncateText(String(args.session_id || ""), 60)
+      icon = "cpu"
+      break
     case "session_update_plan":
     case "update_steps":
     case "TodoWrite":

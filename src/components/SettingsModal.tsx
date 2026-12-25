@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import {
   AlertTriangle,
   ArrowUpCircle,
+  Bell,
   Bot,
   Check,
   CheckCircle2,
@@ -31,8 +32,19 @@ import {
   Trash2,
   Unlink,
   User,
+  Volume2,
   X,
 } from "lucide-react"
+import {
+  ALL_NOTIFICATION_EVENT_KEYS,
+  DEFAULT_NOTIFICATION_PREFS,
+  emitAppNotification,
+  loadLocalNotificationPrefs,
+  NOTIFICATION_CATEGORY_META,
+  NOTIFICATION_EVENT_CATALOG,
+  normalizeNotificationPrefs,
+  saveLocalNotificationPrefs,
+} from "../notifications/event-engine"
 import {
   useDisplayCurrency,
   type DisplayCurrency,
@@ -53,6 +65,8 @@ import type {
   GitCredentialRecord,
   GitProviderKind,
   InstalledPlugin,
+  NotificationEventKey,
+  NotificationPreferences,
   PcBridgeState,
   PcPermissionMode,
   PluginRuntimeLogEntry,
@@ -84,6 +98,7 @@ function getRuntimeBadgeMeta(): Record<PluginRuntimeTarget, { label: string; cls
 
 export type SettingsSectionId =
   | "app"
+  | "notifications"
   | "interface"
   | "general"
   | "agent"
@@ -118,6 +133,7 @@ function getCoreSections(): Array<{
   id: Exclude<SettingsSectionId, `plugin:${string}` | "general" | "updates">
   labelKey:
     | "settings.section.app"
+    | "settings.section.notifications"
     | "settings.section.interface"
     | "settings.section.agent"
     | "settings.section.git"
@@ -134,6 +150,15 @@ function getCoreSections(): Array<{
         "app language currency updates plugins auto-update bridge pc notifications effort"
       ),
       icon: Sliders,
+    },
+    {
+      id: "notifications",
+      labelKey: "settings.section.notifications",
+      keywords: tr(
+        "уведомления события квоты лимиты прокси баланс звук ос тосты не беспокоить агент сабагенты гит",
+        "notifications alerts events quotas limits proxy balance sound os toasts quiet mode agent subagent git"
+      ),
+      icon: Bell,
     },
     {
       id: "interface",
@@ -224,6 +249,22 @@ export function SettingsModal({
   const [desktopNotif, setDesktopNotif] = useState<boolean>(
     () => localStorage.getItem("lg:desktopNotifications") !== "0"
   )
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(() =>
+    loadLocalNotificationPrefs()
+  )
+  const updateNotifPrefs = (updater: (prev: NotificationPreferences) => NotificationPreferences) => {
+    setNotifPrefs((prev) => {
+      const next = saveLocalNotificationPrefs(updater(prev))
+      setDesktopNotif(next.osNotifications)
+      client
+        .patch("/api/user/preferences", {
+          desktopNotifications: next.osNotifications,
+          notificationPrefs: next,
+        })
+        .catch(() => {})
+      return next
+    })
+  }
   const [clientUpdaterCfg, setClientUpdaterCfg] = useState<ClientUpdaterConfig>(() => {
     const savedPolicy = localStorage.getItem("lg:clientAutoUpdatePolicy")
     const policy: AutoUpdatePolicy =
@@ -417,6 +458,7 @@ export function SettingsModal({
               autoSkipOn403: boolean
               pluginAutoUpdate?: boolean
               desktopNotifications?: boolean
+              notificationPrefs?: Partial<NotificationPreferences>
               displayCurrency?: DisplayCurrency
               appLanguage?: AppLanguageSetting
               defaultReasoningEffort?: EffortLevel | ""
@@ -458,6 +500,13 @@ export function SettingsModal({
         if (typeof p.desktopNotifications === "boolean") {
           setDesktopNotif(p.desktopNotifications)
           localStorage.setItem("lg:desktopNotifications", p.desktopNotifications ? "1" : "0")
+        }
+        if (p.notificationPrefs || typeof p.desktopNotifications === "boolean") {
+          setNotifPrefs(
+            saveLocalNotificationPrefs(
+              normalizeNotificationPrefs(p.notificationPrefs, p.desktopNotifications)
+            )
+          )
         }
         if (typeof p.defaultReasoningEffort === "string" && p.defaultReasoningEffort) {
           setDefaultEffort(p.defaultReasoningEffort)
@@ -1627,11 +1676,31 @@ export function SettingsModal({
                         label={t("app.notifications.title")}
                         checked={desktopNotif}
                         onChange={(next) => {
-                          setDesktopNotif(next)
-                          localStorage.setItem("lg:desktopNotifications", next ? "1" : "0")
-                          client.patch("/api/user/preferences", { desktopNotifications: next }).catch(() => {})
+                          updateNotifPrefs((prev) => ({ ...prev, osNotifications: next }))
                         }}
                       />
+
+                      <div className="flex items-center justify-between gap-4 pt-2">
+                        <div>
+                          <div className="text-xs font-medium text-zinc-100">
+                            {L("События и правила уведомлений", "Notification events & rules")}
+                          </div>
+                          <div className="text-[11px] text-zinc-500 mt-0.5">
+                            {L(
+                              `Активно ${ALL_NOTIFICATION_EVENT_KEYS.filter((k) => notifPrefs.events[k]).length} из ${ALL_NOTIFICATION_EVENT_KEYS.length} событий (квоты, прокси, агент, PC Bridge, Git…)`,
+                              `${ALL_NOTIFICATION_EVENT_KEYS.filter((k) => notifPrefs.events[k]).length} of ${ALL_NOTIFICATION_EVENT_KEYS.length} events active (quotas, proxies, agent, PC Bridge, Git…)`
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSection("notifications")}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-xs font-medium text-violet-200 transition cursor-pointer shrink-0"
+                        >
+                          <Bell className="w-3.5 h-3.5" />
+                          <span>{L("Настроить", "Configure")}</span>
+                        </button>
+                      </div>
                     </div>
 
                     {/* 1B. Multi-PC Bridge: all online computers of this account (any number allowed) */}
@@ -1874,6 +1943,268 @@ export function SettingsModal({
                       )}
                     </div>
                     )}
+                  </div>
+                )}
+
+                {/* 1A2. NOTIFICATIONS & EVENTS */}
+                {section === "notifications" && (
+                  <div className="space-y-4">
+                    {/* Delivery channels & Quiet mode */}
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                          <Bell className="w-4 h-4 text-violet-400" />
+                          <span>{L("Способы доставки и режим тишины", "Delivery Channels & Quiet Mode")}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            emitAppNotification({
+                              eventKey: "accountQuotaRestored",
+                              category: "accounts",
+                              kind: "success",
+                              title: L("Тестовое уведомление Lessgravity", "Test Lessgravity Notification"),
+                              description: L(
+                                "Так выглядят уведомления о восстановлении лимитов, событиях агента и состоянии прокси.",
+                                "This is how quota recovery, agent, and proxy alerts look."
+                              ),
+                              bypassQuiet: true,
+                              prefs: {
+                                ...notifPrefs,
+                                inAppToasts: true,
+                                events: { ...notifPrefs.events, accountQuotaRestored: true },
+                              },
+                              soundEnabled: uiPrefs.soundEffects,
+                            })
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-[11px] font-medium text-violet-200 transition cursor-pointer"
+                        >
+                          <Volume2 className="w-3 h-3" />
+                          {L("Проверить уведомление", "Test notification")}
+                        </button>
+                      </div>
+
+                      <ToggleRow
+                        label={L("Всплывающие уведомления в приложении", "In-app toast popups")}
+                        desc={L(
+                          "Если выключено — события всё равно сохраняются в журнале колокольчика",
+                          "When off, events are still recorded in the notification bell history"
+                        )}
+                        checked={notifPrefs.inAppToasts}
+                        onChange={(v) => updateNotifPrefs((prev) => ({ ...prev, inAppToasts: v }))}
+                      />
+
+                      <ToggleRow
+                        label={L("Системные уведомления ОС", "Native OS notifications")}
+                        desc={L(
+                          "Уведомления macOS / Windows / Linux с переходом к нужной вкладке или чату по клику",
+                          "macOS / Windows / Linux desktop notifications with click-to-navigate"
+                        )}
+                        checked={notifPrefs.osNotifications}
+                        onChange={(v) => {
+                          if (
+                            v &&
+                            !window.lessgravityDesktop?.showNotification &&
+                            typeof Notification !== "undefined" &&
+                            Notification.permission === "default"
+                          ) {
+                            Notification.requestPermission().catch(() => {})
+                          }
+                          updateNotifPrefs((prev) => ({ ...prev, osNotifications: v }))
+                        }}
+                      />
+
+                      {notifPrefs.osNotifications && (
+                        <ToggleRow
+                          label={L(
+                            "Уведомления ОС только когда окно не в фокусе",
+                            "OS notifications only when window is unfocused"
+                          )}
+                          desc={L(
+                            "Не дублировать системным баннером, если вы уже смотрите в окно Lessgravity (кроме срочных запросов)",
+                            "Avoid duplicate OS banners while Lessgravity is already focused (except urgent prompts)"
+                          )}
+                          checked={notifPrefs.osOnlyWhenUnfocused}
+                          onChange={(v) =>
+                            updateNotifPrefs((prev) => ({ ...prev, osOnlyWhenUnfocused: v }))
+                          }
+                        />
+                      )}
+
+                      <ToggleRow
+                        label={L("Звуковой сигнал уведомлений", "Notification sound chime")}
+                        desc={L(
+                          "Короткий мягкий сигнал при появлении уведомления",
+                          "Subtle harmonic chime when a notification arrives"
+                        )}
+                        checked={uiPrefs.soundEffects}
+                        onChange={(v) => updateUiPref("soundEffects", v)}
+                      />
+
+                      <ToggleRow
+                        label={L("Режим «Не беспокоить»", "Quiet mode (Do Not Disturb)")}
+                        desc={L(
+                          "Скрывает всплывающие окна и звук, оставляя всё в журнале; критичные запросы ПК всё равно показываются",
+                          "Silences popups and sound while keeping history; urgent PC approvals still show"
+                        )}
+                        checked={notifPrefs.quietMode}
+                        onChange={(v) => updateNotifPrefs((prev) => ({ ...prev, quietMode: v }))}
+                      />
+                    </div>
+
+                    {/* Quota & Balance thresholds */}
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
+                      <div className="text-xs font-semibold text-white">
+                        {L("Пороги срабатывания по квотам и балансу", "Quota & Balance Alert Thresholds")}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-zinc-400">
+                            {L("Низкая квота (≤ %)", "Low quota (≤ %)")}
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={90}
+                            value={notifPrefs.quotaLowThresholdPct}
+                            onChange={(e) => {
+                              const val = Math.max(1, Math.min(90, Math.round(Number(e.target.value) || 20)))
+                              updateNotifPrefs((prev) => ({ ...prev, quotaLowThresholdPct: val }))
+                            }}
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/40"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-zinc-400">
+                            {L("Шаг дельты квоты (≥ %)", "Quota delta step (≥ %)")}
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={50}
+                            value={notifPrefs.quotaDeltaPct}
+                            onChange={(e) => {
+                              const val = Math.max(1, Math.min(50, Math.round(Number(e.target.value) || 10)))
+                              updateNotifPrefs((prev) => ({ ...prev, quotaDeltaPct: val }))
+                            }}
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/40"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-zinc-400">
+                            {L("Низкий баланс PAYG (≤ $)", "Low PAYG balance (≤ $)")}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={10000}
+                            step={0.5}
+                            value={notifPrefs.balanceLowThresholdUsd}
+                            onChange={(e) => {
+                              const val = Math.max(0, Math.min(10000, Number(e.target.value) || 0))
+                              updateNotifPrefs((prev) => ({ ...prev, balanceLowThresholdUsd: val }))
+                            }}
+                            className="w-full rounded-xl bg-[#090a10] border border-white/[0.09] px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-violet-500/40"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Global quick actions */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                      <span className="text-[11px] text-zinc-400">
+                        {L(
+                          `События уведомлений (${ALL_NOTIFICATION_EVENT_KEYS.filter((k) => notifPrefs.events[k]).length}/${ALL_NOTIFICATION_EVENT_KEYS.length} включено)`,
+                          `Notification events (${ALL_NOTIFICATION_EVENT_KEYS.filter((k) => notifPrefs.events[k]).length}/${ALL_NOTIFICATION_EVENT_KEYS.length} enabled)`
+                        )}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateNotifPrefs((prev) => {
+                              const events = { ...prev.events }
+                              for (const k of ALL_NOTIFICATION_EVENT_KEYS) events[k] = true
+                              return { ...prev, events }
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-zinc-200 cursor-pointer"
+                        >
+                          {L("Включить все", "Enable all")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateNotifPrefs((prev) => ({
+                              ...prev,
+                              events: { ...DEFAULT_NOTIFICATION_PREFS.events },
+                            }))
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                        >
+                          {L("По умолчанию", "Reset defaults")}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Categorized event toggles */}
+                    {NOTIFICATION_CATEGORY_META.map((cat) => {
+                      const catEvents = NOTIFICATION_EVENT_CATALOG.filter((e) => e.category === cat.id)
+                      const enabledCount = catEvents.filter((e) => notifPrefs.events[e.key]).length
+                      const allOn = enabledCount === catEvents.length
+                      return (
+                        <div
+                          key={cat.id}
+                          className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.05]">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold text-white">
+                                {L(cat.titleRu, cat.titleEn)}
+                              </span>
+                              <span className="text-[10px] font-mono text-zinc-500">
+                                {enabledCount}/{catEvents.length}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const targetState = !allOn
+                                updateNotifPrefs((prev) => {
+                                  const nextEvents = { ...prev.events }
+                                  for (const ev of catEvents) {
+                                    nextEvents[ev.key as NotificationEventKey] = targetState
+                                  }
+                                  return { ...prev, events: nextEvents }
+                                })
+                              }}
+                              className="text-[10px] text-violet-300 hover:text-violet-200 cursor-pointer"
+                            >
+                              {allOn ? L("Выключить все", "Disable all") : L("Включить все", "Enable all")}
+                            </button>
+                          </div>
+
+                          {catEvents.map((ev) => (
+                            <ToggleRow
+                              key={ev.key}
+                              label={
+                                ev.urgent
+                                  ? `${L(ev.titleRu, ev.titleEn)} · ${L("Важно", "Urgent")}`
+                                  : L(ev.titleRu, ev.titleEn)
+                              }
+                              desc={L(ev.descRu, ev.descEn)}
+                              checked={Boolean(notifPrefs.events[ev.key])}
+                              onChange={(v) =>
+                                updateNotifPrefs((prev) => ({
+                                  ...prev,
+                                  events: { ...prev.events, [ev.key]: v },
+                                }))
+                              }
+                            />
+                          ))}
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
 
