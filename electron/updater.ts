@@ -364,7 +364,10 @@ export class DesktopUpdater {
       `    if mv "$DST" "$BAK" 2>/dev/null; then`,
       `      if mv "$TMP" "$DST" 2>/dev/null; then`,
       `        rm -rf "$BAK" "$STAGE_ROOT" 2>/dev/null || true`,
-      `        /usr/bin/xattr -dr com.apple.quarantine "$DST" 2>/dev/null || true`,
+      `        /usr/bin/xattr -cr "$DST" 2>/dev/null || true`,
+      `        if ! /usr/bin/codesign --verify --deep --strict "$DST" 2>/dev/null; then`,
+      `          /usr/bin/codesign --force --deep --sign - "$DST" 2>/dev/null || true`,
+      `        fi`,
       `      else`,
       `        mv "$BAK" "$DST" 2>/dev/null || true`,
       `        rm -rf "$TMP" 2>/dev/null || true`,
@@ -984,7 +987,7 @@ export class DesktopUpdater {
         )
       }
       try {
-        await execFileAsync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", extractedApp], {
+        await execFileAsync("/usr/bin/xattr", ["-cr", extractedApp], {
           timeout: 15_000,
         })
       } catch {
@@ -999,6 +1002,9 @@ export class DesktopUpdater {
         try {
           await execFileAsync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", extractedApp], {
             timeout: 30_000,
+          })
+          await execFileAsync("/usr/bin/codesign", ["--verify", "--deep", "--strict", extractedApp], {
+            timeout: 20_000,
           })
         } catch {
           // non-fatal

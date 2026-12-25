@@ -26,6 +26,9 @@ runs:
     - name: Package macOS (arm64)
       shell: bash
       run: node scripts/run-builder.mjs --mac dmg zip --arm64 --publish never
+    - name: Verify macOS .app, .zip & .dmg signatures and integrity
+      shell: bash
+      run: node scripts/verify-macos-artifacts.mjs release arm64
     - uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.artifact-name }}
