@@ -1723,7 +1723,7 @@ export function AdminView({
               <AdminCard
                 icon={<Container className="w-4 h-4 text-cyan-400 shrink-0" />}
                 title={L("Локальный Docker контейнер", "Local Docker Container")}
-                subtitle={`${dockerStatus?.containerName || "lessgravity-engine-local"} · ${dockerStatus?.containerStatus || "unknown"}`}
+                subtitle={`${dockerStatus?.containerName || "lessgravity-engine"} · ${dockerStatus?.containerStatus || "unknown"}`}
                 badge={
                   <span
                     className={`px-2 py-0.5 rounded-md font-mono text-[10.5px] border ${

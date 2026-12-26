@@ -118,8 +118,10 @@ export interface LocalDeployResult {
 }
 
 const DEFAULT_IMAGE = "ghcr.io/lesgravity/lessgravity-engine:latest"
-const CONTAINER_NAME = "lessgravity-engine-local"
-const KNOWN_CONTAINER_NAMES = ["lessgravity-engine-local", "lessgravity-engine"]
+const COMPOSE_PROJECT_NAME = "lessgravity-engine"
+const CONTAINER_NAME = "lessgravity-engine"
+const POSTGRES_CONTAINER_NAME = "lessgravity-postgres"
+const KNOWN_CONTAINER_NAMES = ["lessgravity-engine", "lessgravity-engine-local"]
 
 export class DockerDeployManager {
   private readonly deployDir: string
@@ -145,7 +147,9 @@ export class DockerDeployManager {
     userDataDir: string,
     private readonly localRepoHint?: string
   ) {
-    this.deployDir = join(userDataDir, "lessgravity-engine-local")
+    const primaryDir = join(userDataDir, "lessgravity-engine")
+    const legacyDir = join(userDataDir, "lessgravity-engine-local")
+    this.deployDir = existsSync(primaryDir) || !existsSync(legacyDir) ? primaryDir : legacyDir
     this.envPath = join(this.deployDir, ".env")
     this.composePath = join(this.deployDir, "docker-compose.yml")
     mkdirSync(this.deployDir, { recursive: true })
@@ -299,7 +303,10 @@ export class DockerDeployManager {
   private async adoptLegacyContainerEnvIfNeeded(
     fallbackPort = 8787
   ): Promise<{ adminApiKey: string; port: number } | null> {
-    const legacyEnv = await this.inspectContainerEnv("lessgravity-engine")
+    if (this.readLocalAdminKey()) return null
+    const legacyEnv =
+      (await this.inspectContainerEnv("lessgravity-engine-local")) ||
+      (await this.inspectContainerEnv("lessgravity-engine"))
     if (!legacyEnv || !legacyEnv.LESSGRAVITY_ADMIN_KEY?.trim()) return null
 
     const adminApiKey = legacyEnv.LESSGRAVITY_ADMIN_KEY.trim()
@@ -390,20 +397,37 @@ export class DockerDeployManager {
   private async resolveStorageMode(): Promise<{
     useBindMounts: boolean
     reuseExternalDataVolume: boolean
+    legacyLocalNamedVolumes?: boolean
   }> {
     if (this.hasHostBindData()) {
-      return { useBindMounts: true, reuseExternalDataVolume: false }
+      return { useBindMounts: true, reuseExternalDataVolume: false, legacyLocalNamedVolumes: false }
     }
-    const [hasExternalDataVol, hasNamedPg, hasNamedData, hasNamedWs] = await Promise.all([
+    const [
+      hasExternalDataVol,
+      hasNamedPg,
+      hasNamedData,
+      hasNamedWs,
+      hasLegacyNamedPg,
+      hasLegacyNamedData,
+      hasLegacyNamedWs,
+    ] = await Promise.all([
       this.hasDockerVolume("lessgravity_data"),
+      this.hasDockerVolume("lessgravity-engine_lessgravity_pgdata"),
+      this.hasDockerVolume("lessgravity-engine_lessgravity_data"),
+      this.hasDockerVolume("lessgravity-engine_lessgravity_workspaces"),
       this.hasDockerVolume("lessgravity-engine-local_lessgravity_pgdata"),
       this.hasDockerVolume("lessgravity-engine-local_lessgravity_data"),
       this.hasDockerVolume("lessgravity-engine-local_lessgravity_workspaces"),
     ])
-    if (hasExternalDataVol || hasNamedPg || hasNamedData || hasNamedWs) {
-      return { useBindMounts: false, reuseExternalDataVolume: hasExternalDataVol }
+    const hasLegacy = hasLegacyNamedPg || hasLegacyNamedData || hasLegacyNamedWs
+    if (hasExternalDataVol || hasNamedPg || hasNamedData || hasNamedWs || hasLegacy) {
+      return {
+        useBindMounts: false,
+        reuseExternalDataVolume: hasExternalDataVol,
+        legacyLocalNamedVolumes: hasLegacy && !hasNamedPg && !hasNamedData && !hasNamedWs,
+      }
     }
-    return { useBindMounts: true, reuseExternalDataVolume: false }
+    return { useBindMounts: true, reuseExternalDataVolume: false, legacyLocalNamedVolumes: false }
   }
 
   private writeComposeFile(options: {
@@ -413,6 +437,7 @@ export class DockerDeployManager {
     buildContext?: string
     useBindMounts?: boolean
     reuseExternalDataVolume?: boolean
+    legacyLocalNamedVolumes?: boolean
   }): void {
     const exposeLan =
       typeof options.exposeLan === "boolean" ? options.exposeLan : this.readBindHost() !== "127.0.0.1"
@@ -446,18 +471,29 @@ export class DockerDeployManager {
           "      - /var/run/docker.sock:/var/run/docker.sock",
         ].join("\n")
 
+    const pgVolBlock = options.legacyLocalNamedVolumes
+      ? `  lessgravity_pgdata:\n    external: true\n    name: lessgravity-engine-local_lessgravity_pgdata`
+      : `  lessgravity_pgdata:`
+
     const dataVolBlock = options.reuseExternalDataVolume
       ? `  lessgravity_data:\n    external: true\n    name: lessgravity_data`
-      : `  lessgravity_data:`
+      : options.legacyLocalNamedVolumes
+        ? `  lessgravity_data:\n    external: true\n    name: lessgravity-engine-local_lessgravity_data`
+        : `  lessgravity_data:`
+
+    const wsVolBlock = options.legacyLocalNamedVolumes
+      ? `  lessgravity_workspaces:\n    external: true\n    name: lessgravity-engine-local_lessgravity_workspaces`
+      : `  lessgravity_workspaces:`
 
     const volumesFooter = useBindMounts
       ? ""
-      : `\nvolumes:\n  lessgravity_pgdata:\n${dataVolBlock}\n  lessgravity_workspaces:\n`
+      : `\nvolumes:\n${pgVolBlock}\n${dataVolBlock}\n${wsVolBlock}\n`
 
-    const yaml = `services:
+    const yaml = `name: ${COMPOSE_PROJECT_NAME}
+services:
   postgres:
     image: postgres:17-alpine
-    container_name: lessgravity-postgres-local
+    container_name: ${POSTGRES_CONTAINER_NAME}
     restart: unless-stopped
     command:
       - postgres
@@ -553,6 +589,24 @@ ${volumesFooter}`
       return fallbackFound
     }
     return { name: this.activeContainerName, status: "not_created", running: false }
+  }
+
+  /**
+   * Cleanly removes legacy `-local` container names before `docker compose up` so upgrading from
+   * `lessgravity-engine-local` / `lessgravity-postgres-local` to `lessgravity-engine` /
+   * `lessgravity-postgres` never conflicts on port 8787 while preserving all host bind-mount data.
+   */
+  private async removeLegacyLocalContainersIfPresent(): Promise<void> {
+    const env = buildDockerEnv()
+    for (const legacyName of ["lessgravity-engine-local", "lessgravity-postgres-local"]) {
+      try {
+        await execFileAsync("docker", ["inspect", legacyName], { timeout: 4000, env })
+        this.pushLog(`Removing legacy container '${legacyName}' before starting updated stack...`)
+        await execFileAsync("docker", ["rm", "-f", legacyName], { timeout: 15_000, env })
+      } catch {
+        // container does not exist
+      }
+    }
   }
 
   async getStatus(): Promise<DockerStatus> {
@@ -666,14 +720,16 @@ ${volumesFooter}`
     }
 
     const storageMode = await this.resolveStorageMode()
+    await this.removeLegacyLocalContainersIfPresent()
     this.pushLog(
       `Applying local Docker network exposure: ${exposeLan ? `LAN 0.0.0.0:${port}` : `localhost 127.0.0.1:${port}`} (image=${activeImage})`
     )
     this.writeComposeFile({ image: activeImage, port, exposeLan, ...storageMode })
+    await this.removeLegacyLocalContainersIfPresent()
 
     const upRes = await this.runStreaming(
       "docker",
-      ["compose", "up", "-d", "--force-recreate", "--no-deps", "lessgravity-engine"],
+      ["compose", "up", "-d", "--force-recreate", "lessgravity-engine"],
       this.deployDir
     )
     if (upRes.code !== 0) {
@@ -818,6 +874,7 @@ ${volumesFooter}`
     }
 
     const storageMode = await this.resolveStorageMode()
+    await this.removeLegacyLocalContainersIfPresent()
     this.pushLog(
       storageMode.useBindMounts
         ? `Using host bind mounts for persistent storage (${this.deployDir}/{pgdata,data,workspaces})`
@@ -1119,20 +1176,8 @@ ${volumesFooter}`
           }
         }
 
-        // Stop legacy standalone `lessgravity-engine` container if it holds the same port (preserves lessgravity_data volume!)
-        try {
-          const { stdout } = await execFileAsync(
-            "docker",
-            ["inspect", "--format", "{{.State.Running}}", "lessgravity-engine"],
-            { timeout: 4000, env: buildDockerEnv() }
-          )
-          if (stdout.trim() === "true") {
-            this.pushLog("Stopping legacy container 'lessgravity-engine' before starting updated stack...")
-            await this.runStreaming("docker", ["stop", "lessgravity-engine"], this.deployDir)
-          }
-        } catch {
-          // no legacy container running
-        }
+        // Cleanly remove legacy `-local` containers if present before starting the updated stack
+        await this.removeLegacyLocalContainersIfPresent()
 
         this.setUpdateProgress({
           status: "recreating",

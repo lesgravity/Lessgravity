@@ -716,11 +716,11 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
             addCand(join(resolve(base, ".."), sub))
           }
         }
-        const localDockerRoot = join(app.getPath("userData"), "lessgravity-engine-local")
         if (payload?.sandboxPath && rel && !rel.startsWith("temp/")) {
           const wsMatch = payload.sandboxPath.replace(/\\/g, "/").match(/\/workspaces\/(.+)$/)
           if (wsMatch?.[1]) {
-            addCand(join(localDockerRoot, "workspaces", wsMatch[1], rel))
+            addCand(join(app.getPath("userData"), "lessgravity-engine", "workspaces", wsMatch[1], rel))
+            addCand(join(app.getPath("userData"), "lessgravity-engine-local", "workspaces", wsMatch[1], rel))
           }
         }
         if (rel.startsWith("temp/") && payload?.sessionId) {
@@ -863,12 +863,12 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         if (payload?.projectRootPath && rel && rel !== "temp" && !rel.startsWith("temp/")) {
           candidates.push(join(payload.projectRootPath.trim(), rel))
         }
-        // Check local Docker engine bind-mount workspaces (<userData>/lessgravity-engine-local/workspaces/...)
-        const localDockerRoot = join(app.getPath("userData"), "lessgravity-engine-local")
+        // Check local Docker engine bind-mount workspaces (<userData>/lessgravity-engine/workspaces/...)
         if (payload?.sandboxPath && rel && rel !== "temp" && !rel.startsWith("temp/")) {
           const wsMatch = payload.sandboxPath.replace(/\\/g, "/").match(/\/workspaces\/(.+)$/)
           if (wsMatch?.[1]) {
-            candidates.push(join(localDockerRoot, "workspaces", wsMatch[1], rel))
+            candidates.push(join(app.getPath("userData"), "lessgravity-engine", "workspaces", wsMatch[1], rel))
+            candidates.push(join(app.getPath("userData"), "lessgravity-engine-local", "workspaces", wsMatch[1], rel))
           }
         }
         if (rel === "temp" || rel.startsWith("temp/")) {
