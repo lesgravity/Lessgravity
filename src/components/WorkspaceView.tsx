@@ -276,6 +276,25 @@ export function WorkspaceView({
   const prevSessionIdRef = useRef<string | null>(null)
   const isNearBottomRef = useRef(true)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const feedInnerRef = useRef<HTMLDivElement>(null)
+  const lastScrollTopRef = useRef(0)
+  const programmaticScrollUntilRef = useRef(0)
+  const touchStartYRef = useRef<number | null>(null)
+
+  const scrollToBottomSticky = useCallback((smooth = false) => {
+    const el = scrollRef.current
+    isNearBottomRef.current = true
+    suppressAutoScrollOnceRef.current = false
+    setShowScrollBottom(false)
+    if (!el) return
+    programmaticScrollUntilRef.current = Date.now() + (smooth ? 480 : 140)
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
+    } else {
+      el.scrollTop = el.scrollHeight
+    }
+    lastScrollTopRef.current = el.scrollTop
+  }, [])
 
   const isMobile = useIsMobile()
   const [showSessionsPane, setShowSessionsPane] = useState<boolean>(() =>
@@ -1076,8 +1095,27 @@ export function WorkspaceView({
             const p = patch.payload || {}
             const existing = next[patch.tcId]
             const incomingArgs = (p.args as Record<string, unknown>) || {}
+            const isPreparing = p.phase === "preparing"
             const mergedArgs =
-              Object.keys(incomingArgs).length > 0 ? incomingArgs : existing?.args || {}
+              Object.keys(incomingArgs).length > 0
+                ? isPreparing && existing?.args
+                  ? { ...existing.args, ...incomingArgs }
+                  : incomingArgs
+                : existing?.args || {}
+            const nextStatus: LiveToolEvent["status"] =
+              existing?.status === "done" || existing?.status === "error"
+                ? existing.status
+                : isPreparing && existing?.status !== "running"
+                  ? "preparing"
+                  : "running"
+            const streamingChars =
+              typeof p.streamingChars === "number" ? p.streamingChars : existing?.streamingChars
+            const streamingLines =
+              typeof p.streamingLines === "number" ? p.streamingLines : existing?.streamingLines
+            const targetPreview =
+              typeof p.targetPreview === "string" && p.targetPreview.trim()
+                ? p.targetPreview.trim()
+                : existing?.targetPreview
             if (!changed) {
               next = { ...next }
               changed = true
@@ -1086,7 +1124,14 @@ export function WorkspaceView({
               toolCallId: patch.tcId,
               name: String(p.name || existing?.name || "tool"),
               args: mergedArgs,
-              status: existing?.status === "done" || existing?.status === "error" ? existing.status : "running",
+              status: nextStatus,
+              ...(nextStatus === "preparing"
+                ? {
+                    ...(streamingChars !== undefined ? { streamingChars } : {}),
+                    ...(streamingLines !== undefined ? { streamingLines } : {}),
+                    ...(targetPreview ? { targetPreview } : {}),
+                  }
+                : {}),
               ...(existing?.resultRaw !== undefined ? { resultRaw: existing.resultRaw } : {}),
             }
           } else if (patch.kind === "result") {
@@ -1341,7 +1386,9 @@ export function WorkspaceView({
           ) {
             return prev
           }
-          return { phase, label, detail, resolvedModel: nextModel, startedAt: Date.now() }
+          // Preserve elapsed timer when only live progress detail/count updates within the same phase
+          const keepStartedAt = prev && prev.phase === phase ? prev.startedAt : Date.now()
+          return { phase, label, detail, resolvedModel: nextModel, startedAt: keepStartedAt }
         })
       } else if (event.type === "session.delta_reset" && event.sessionId === activeSessionId) {
         resetStreamingBuffers()
@@ -1634,7 +1681,9 @@ export function WorkspaceView({
       return
     }
     if (pendingInstantScrollRef.current && !sessionLoading && messages.length > 0) {
+      programmaticScrollUntilRef.current = Date.now() + 180
       el.scrollTop = el.scrollHeight
+      lastScrollTopRef.current = el.scrollTop
       pendingInstantScrollRef.current = false
       isNearBottomRef.current = true
       setShowScrollBottom(false)
@@ -1667,7 +1716,9 @@ export function WorkspaceView({
       .map((item, idx) => ({ ...item, index: idx + 1 }))
   }, [turnIndex, messages])
 
-  // Smart auto-scroll for live streaming & newly appended replies (never fires on session open or older-page prepend!)
+  // Sticky bottom auto-scroll: once pinned at bottom (by scrolling to end, opening session, or sending a message),
+  // automatically tracks ALL new tokens, tool cards, and async layout growth (Mermaid, images, code blocks)
+  // until the user explicitly scrolls upward.
   const isActivelyStreaming = Boolean(streamingText || streamingThinking)
   useEffect(() => {
     const el = scrollRef.current
@@ -1685,11 +1736,9 @@ export function WorkspaceView({
     ) {
       return
     }
-    if (isActivelyStreaming) {
-      el.scrollTop = el.scrollHeight
-    } else {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
-    }
+    programmaticScrollUntilRef.current = Date.now() + 140
+    el.scrollTop = el.scrollHeight
+    lastScrollTopRef.current = el.scrollTop
   }, [
     messages,
     streamingText,
@@ -1697,9 +1746,38 @@ export function WorkspaceView({
     activeTools,
     liveStage,
     approvals,
+    pendingQuestion,
+    queuedMessages,
     isActivelyStreaming,
     uiPrefs.autoScroll,
   ])
+
+  // Observe feed content height changes (e.g., expanding tool blocks, Mermaid/image loads, streaming lines)
+  // so sticky bottom lock stays glued to the very bottom even when height grows asynchronously.
+  useEffect(() => {
+    const feedEl = feedInnerRef.current
+    if (!feedEl || typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(() => {
+      const el = scrollRef.current
+      if (
+        !el ||
+        !uiPrefs.autoScroll ||
+        !isNearBottomRef.current ||
+        pendingInstantScrollRef.current ||
+        pendingJumpToSeqRef.current !== null ||
+        prependScrollRestoreRef.current
+      ) {
+        return
+      }
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 2) {
+        programmaticScrollUntilRef.current = Date.now() + 140
+        el.scrollTop = el.scrollHeight
+        lastScrollTopRef.current = el.scrollTop
+      }
+    })
+    ro.observe(feedEl)
+    return () => ro.disconnect()
+  }, [uiPrefs.autoScroll, activeSessionId])
 
   async function handleStopSubagent(subagentId: string) {
     if (!activeSessionId) return
@@ -2121,7 +2199,7 @@ export function WorkspaceView({
       if (!overrideAttachments) setPendingAttachments([])
       if (sid) delete draftsRef.current[sid]
       setHistoryCursor(-1)
-      isNearBottomRef.current = true
+      scrollToBottomSticky(false)
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
       const res = await client.post<{
         queued?: boolean
@@ -2149,8 +2227,9 @@ export function WorkspaceView({
         if (Array.isArray(res.queue)) setQueuedMessages(res.queue)
         const dispatched = res.userMessage
         setMessages((prev) => (prev.some((m) => m.id === dispatched.id) ? prev : [...prev, dispatched]))
+        requestAnimationFrame(() => scrollToBottomSticky(false))
       } else {
-        await loadSessionDetails(sid)
+        await loadSessionDetails(sid, { jumpToBottom: true })
       }
     } catch (err) {
       if (!isCurrentlyBusy) {
@@ -2236,7 +2315,7 @@ export function WorkspaceView({
     resetStreamingBuffers()
     setActiveTools({})
     setLiveMetrics(null)
-    isNearBottomRef.current = true
+    scrollToBottomSticky(false)
     const now = Date.now()
     setRunStartedAt(now)
     setLiveStage({
@@ -2531,7 +2610,7 @@ export function WorkspaceView({
       startedAt: now,
     })
     try {
-      isNearBottomRef.current = true
+      scrollToBottomSticky(false)
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
       await client.post(`/api/sessions/${activeSessionId}/continue`, {
         model: selectedModel,
@@ -3646,12 +3725,59 @@ export function WorkspaceView({
           <div
             ref={scrollRef}
             data-lg-chat-scroll="1"
+            onWheel={(e) => {
+              // Explicit upward wheel/trackpad scroll immediately releases sticky bottom follow
+              if (e.deltaY < -1 && isNearBottomRef.current) {
+                programmaticScrollUntilRef.current = 0
+                isNearBottomRef.current = false
+                const el = scrollRef.current
+                if (el && el.scrollHeight > el.clientHeight + 40) {
+                  setShowScrollBottom(messages.length > 0)
+                }
+              }
+            }}
+            onTouchStart={(e) => {
+              touchStartYRef.current = e.touches[0]?.clientY ?? null
+            }}
+            onTouchMove={(e) => {
+              const startY = touchStartYRef.current
+              const curY = e.touches[0]?.clientY
+              // Finger dragging downward = scrolling content upward
+              if (startY !== null && curY !== undefined && curY - startY > 6 && isNearBottomRef.current) {
+                programmaticScrollUntilRef.current = 0
+                isNearBottomRef.current = false
+                setShowScrollBottom(messages.length > 0)
+              }
+            }}
+            onTouchEnd={() => {
+              touchStartYRef.current = null
+            }}
             onScroll={() => {
               const el = scrollRef.current
               if (!el) return
-              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-              isNearBottomRef.current = near
-              setShowScrollBottom(!near && messages.length > 2)
+              const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+              const prevTop = lastScrollTopRef.current
+              lastScrollTopRef.current = el.scrollTop
+
+              if (distFromBottom <= 44) {
+                // User reached bottom -> engage sticky follow automatically
+                if (!isNearBottomRef.current) {
+                  isNearBottomRef.current = true
+                }
+                setShowScrollBottom(false)
+              } else {
+                const inProgrammatic = Date.now() < programmaticScrollUntilRef.current
+                const scrolledUpward = el.scrollTop < prevTop - 2
+                // Release sticky lock ONLY when user actually scrolled up (or scrollbar dragged up),
+                // NEVER when content simply grew taller while sticky follow was active.
+                if (scrolledUpward) {
+                  programmaticScrollUntilRef.current = 0
+                  isNearBottomRef.current = false
+                  setShowScrollBottom(messages.length > 0)
+                } else if (!inProgrammatic && !isNearBottomRef.current) {
+                  setShowScrollBottom(messages.length > 0)
+                }
+              }
               if (
                 el.scrollTop < 280 &&
                 hasMoreMessages &&
@@ -3666,6 +3792,7 @@ export function WorkspaceView({
             className="flex-1 overflow-y-auto px-3 sm:px-6 sm:pr-8 relative z-0 min-w-0"
           >
           <div
+            ref={feedInnerRef}
             data-lg-chat-feed="1"
             className={`w-full mx-auto ${
               !initialLoading && !sessionLoading && timelineEntries.length === 0
@@ -4261,17 +4388,10 @@ export function WorkspaceView({
           {showScrollBottom && (
             <button
               type="button"
-              onClick={() => {
-                isNearBottomRef.current = true
-                setShowScrollBottom(false)
-                scrollRef.current?.scrollTo({
-                  top: scrollRef.current.scrollHeight,
-                  behavior: "smooth",
-                })
-              }}
+              onClick={() => scrollToBottomSticky(true)}
               className={`absolute bottom-4 ${
                 !initialLoading && effectiveTurnIndex.length >= 2 ? "right-4 sm:right-10" : "right-5"
-              } z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/[0.14] bg-[#16161a]/95 backdrop-blur-md hover:bg-[#1f1f25] shadow-lg shadow-black/60 text-xs font-medium text-zinc-200 cursor-pointer transition lg-scale-in`}
+              } z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/[0.14] bg-[#16161a]/98 hover:bg-[#1f1f25] shadow-lg shadow-black/60 text-xs font-medium text-zinc-200 cursor-pointer transition lg-scale-in`}
               title={L("Прокрутить вниз к последнему сообщению", "Scroll down to latest message")}
             >
               <ArrowDown className="w-3.5 h-3.5 text-zinc-300" />
@@ -4281,7 +4401,7 @@ export function WorkspaceView({
         </div>
 
         {continueInfo && (
-          <div className="mx-4 mb-2 px-3.5 py-2.5 rounded-xl border border-white/[0.09] bg-[#10121e]/95 backdrop-blur-md shadow-lg flex flex-wrap items-center justify-between gap-2.5 lg-fade-up">
+          <div className="mx-4 mb-2 px-3.5 py-2.5 rounded-xl border border-white/[0.09] bg-[#10121e]/98 shadow-lg flex flex-wrap items-center justify-between gap-2.5 lg-fade-up">
             <div className="min-w-0 flex-1">
               <div
                 className={`text-xs font-medium ${

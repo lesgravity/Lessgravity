@@ -178,17 +178,17 @@ export function NotificationCenter({
 
   return (
     <div
-      className="fixed inset-0 z-[190] bg-black/55 md:bg-transparent backdrop-blur-[2px] md:backdrop-blur-none"
+      className="fixed inset-0 z-[190] bg-black/45 md:bg-transparent"
       onClick={onClose}
     >
       <div
         style={anchorLeftPx > 0 ? { left: Math.max(12, anchorLeftPx + 10) } : undefined}
         onClick={(e) => e.stopPropagation()}
-        className={`fixed bottom-3 top-3 md:bottom-4 md:top-4 ${
+        className={`fixed bottom-3 md:bottom-4 max-h-[calc(100dvh-24px)] md:max-h-[min(82vh,calc(100dvh-32px))] ${
           anchorLeftPx > 0
             ? "w-[420px] max-w-[calc(100vw-24px)]"
             : "inset-x-3 md:inset-x-auto md:left-3 md:w-[420px]"
-        } rounded-2xl border border-white/[0.12] bg-[#10111c]/96 backdrop-blur-2xl shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-drawer-left lg-safe-top lg-safe-bottom`}
+        } rounded-2xl border border-white/[0.12] bg-[#10111c]/98 shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-drawer-left lg-safe-bottom`}
       >
         {/* Header */}
         <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-[#0d0e17]">
@@ -275,60 +275,62 @@ export function NotificationCenter({
           </div>
         </div>
 
-        {/* Category Filter Tabs + Search */}
-        <div className="px-3 pt-2.5 pb-2 border-b border-white/[0.06] bg-[#0b0c14] space-y-2">
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5" style={{ scrollbarWidth: "none" }}>
-            {filterTabs.map((ft) => {
-              const active = filter === ft.id
-              const c = counts[ft.id]
-              return (
-                <button
-                  key={ft.id}
-                  type="button"
-                  onClick={() => setFilter(ft.id)}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap border transition cursor-pointer ${
-                    active
-                      ? "bg-violet-600/25 border-violet-500/40 text-white"
-                      : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]"
-                  }`}
-                >
-                  <span>{ft.label}</span>
-                  {c > 0 && (
-                    <span className="font-mono text-[9px] opacity-75">{c}</span>
-                  )}
-                </button>
-              )
-            })}
-          </div>
-          {items.length > 3 && (
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={L("Поиск по уведомлениям...", "Search notifications...")}
-                className="w-full rounded-xl bg-[#07080e] border border-white/[0.08] pl-8 pr-7 py-1.5 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/40"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch("")}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
+        {/* Category Filter Tabs + Search (shown only when notifications exist so empty state stays compact) */}
+        {items.length > 0 && (
+          <div className="px-3 pt-2.5 pb-2 border-b border-white/[0.06] bg-[#0b0c14] space-y-2 shrink-0">
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5" style={{ scrollbarWidth: "none" }}>
+              {filterTabs.map((ft) => {
+                const active = filter === ft.id
+                const c = counts[ft.id]
+                return (
+                  <button
+                    key={ft.id}
+                    type="button"
+                    onClick={() => setFilter(ft.id)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap border transition cursor-pointer ${
+                      active
+                        ? "bg-violet-600/25 border-violet-500/40 text-white"
+                        : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]"
+                    }`}
+                  >
+                    <span>{ft.label}</span>
+                    {c > 0 && (
+                      <span className="font-mono text-[9px] opacity-75">{c}</span>
+                    )}
+                  </button>
+                )
+              })}
             </div>
-          )}
-        </div>
+            {items.length > 3 && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={L("Поиск по уведомлениям...", "Search notifications...")}
+                  className="w-full rounded-xl bg-[#07080e] border border-white/[0.08] pl-8 pr-7 py-1.5 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-violet-500/40"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Notifications List */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-2">
           {filteredItems.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12 space-y-2.5">
-              <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.07] flex items-center justify-center">
-                <Bell className="w-5 h-5 text-zinc-600" />
+            <div className="flex flex-col items-center justify-center text-center px-4 py-5 space-y-2">
+              <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.07] flex items-center justify-center">
+                <Bell className="w-4 h-4 text-zinc-600" />
               </div>
               <div className="text-xs font-medium text-zinc-400">
                 {items.length === 0

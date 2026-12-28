@@ -2,12 +2,14 @@ import { execFile, spawn, spawnSync, type ChildProcess, type SpawnOptions } from
 import { createHash, randomUUID } from "node:crypto"
 import {
   accessSync,
+  chmodSync,
   closeSync,
   constants as fsConstants,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -989,6 +991,7 @@ export class PcBridgeClient {
       id: string
       name: string
       cwd: string
+      isSsh?: boolean
       status: "idle" | "running" | "closed"
       child: ChildProcess | null
       buffer: string
@@ -997,6 +1000,29 @@ export class PcBridgeClient {
         startOffset: number
         resolve: (res: { exitCode: number; cwd: string }) => void
       } | null
+    }
+  >()
+
+  /** Persistent PC-side stdio MCP workers (e.g. DaVinci Resolve ResolveMCP, Blender, Xcode) */
+  private readonly mcpWorkers = new Map<
+    string,
+    {
+      key: string
+      serverName: string
+      child: ChildProcess
+      initialized: boolean
+      initPromise: Promise<void> | null
+      nextId: number
+      idleTimer: ReturnType<typeof setTimeout> | null
+      stdoutBuf: Buffer
+      pending: Map<
+        number,
+        {
+          resolve: (val: unknown) => void
+          reject: (err: Error) => void
+          timer: ReturnType<typeof setTimeout>
+        }
+      >
     }
   >()
 
@@ -1111,6 +1137,7 @@ export class PcBridgeClient {
           "pc_terminal_read",
           "pc_terminal_write",
           "pc_terminal_close",
+          "pc_mcp_call",
           "scan_local_apis",
           "harness_exec",
           "harness_uninstall",
@@ -3033,20 +3060,316 @@ export class PcBridgeClient {
         const terminalId = String(args.terminalId || `pct_${Date.now()}`)
         const name = String(args.name || "pc-terminal").slice(0, 48)
         const rawCwd = String(args.cwd || "").trim()
+        const isWin = process.platform === "win32"
+
+        // Persistent SSH session initiated from user's PC (inherits local ~/.ssh/config, keys, ssh-agent & VPN!)
+        const sshRaw =
+          args.ssh && typeof args.ssh === "object"
+            ? (args.ssh as {
+                host?: string
+                user?: string
+                port?: number
+                identityFile?: string
+                privateKey?: string
+                password?: string
+                jumpHost?: string
+              })
+            : null
+
+        if (sshRaw && typeof sshRaw.host === "string" && sshRaw.host.trim()) {
+          const sshHost = sshRaw.host.trim()
+          const sshUser = typeof sshRaw.user === "string" ? sshRaw.user.trim() : ""
+          const sshPort =
+            typeof sshRaw.port === "number" && Number.isInteger(sshRaw.port) && sshRaw.port >= 1 && sshRaw.port <= 65535
+              ? sshRaw.port
+              : undefined
+          const sshJump = typeof sshRaw.jumpHost === "string" ? sshRaw.jumpHost.trim() : ""
+          const sshIdentity = typeof sshRaw.identityFile === "string" ? sshRaw.identityFile.trim() : ""
+          const sshPrivateKey =
+            typeof sshRaw.privateKey === "string" && sshRaw.privateKey.trim() ? sshRaw.privateKey : ""
+          const sshPassword =
+            typeof sshRaw.password === "string" && sshRaw.password.length > 0 ? sshRaw.password : ""
+
+          if (sshHost.startsWith("-") || /[\s\0"'`$;|&<>\\]/.test(sshHost)) {
+            throw new Error(`Invalid SSH host: "${sshHost}"`)
+          }
+          if (sshUser && (sshUser.startsWith("-") || /[\s\0"'`$;|&<>\\]/.test(sshUser))) {
+            throw new Error(`Invalid SSH user: "${sshUser}"`)
+          }
+          if (sshJump && (sshJump.startsWith("-") || /[\s\0"'`$;|&<>\\]/.test(sshJump))) {
+            throw new Error(`Invalid SSH jump host: "${sshJump}"`)
+          }
+
+          let ephemeralDir: string | null = null
+          const ensureTmpDir = () => {
+            if (!ephemeralDir) {
+              ephemeralDir = mkdtempSync(join(os.tmpdir(), "lg-pcssh-"))
+              if (!isWin) {
+                try {
+                  chmodSync(ephemeralDir, 0o700)
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            return ephemeralDir
+          }
+          const cleanupTmp = () => {
+            if (!ephemeralDir) return
+            const d = ephemeralDir
+            ephemeralDir = null
+            try {
+              rmSync(d, { recursive: true, force: true })
+            } catch {
+              // ignore
+            }
+          }
+
+          const sshArgs: string[] = [
+            "-T",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            "ServerAliveInterval=30",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-o",
+            "ConnectTimeout=15",
+            "-o",
+            "ControlMaster=no",
+          ]
+          const termEnv = buildPcShellEnv({
+            TERM: "xterm-256color",
+            COLORTERM: "truecolor",
+            CLICOLOR: "1",
+            CLICOLOR_FORCE: "1",
+            FORCE_COLOR: "1",
+          })
+          delete termEnv.NO_COLOR
+
+          try {
+            if (sshPassword) {
+              const dir = ensureTmpDir()
+              const askpass = join(dir, isWin ? "askpass.cmd" : "askpass.sh")
+              writeFileSync(
+                askpass,
+                isWin ? "@echo off\r\necho %LG_SSH_PASS%\r\n" : "#!/bin/sh\nprintf '%s\\n' \"$LG_SSH_PASS\"\n",
+                { mode: 0o700 }
+              )
+              if (!isWin) chmodSync(askpass, 0o700)
+              termEnv.SSH_ASKPASS = askpass
+              termEnv.SSH_ASKPASS_REQUIRE = "force"
+              termEnv.DISPLAY = termEnv.DISPLAY || "lg:0"
+              termEnv.LG_SSH_PASS = sshPassword
+            } else {
+              sshArgs.push("-o", "BatchMode=yes")
+            }
+
+            if (sshPort !== undefined) {
+              sshArgs.push("-p", String(sshPort))
+            }
+            if (sshPrivateKey) {
+              const dir = ensureTmpDir()
+              const keyPath = join(dir, "id_key")
+              writeFileSync(keyPath, sshPrivateKey.endsWith("\n") ? sshPrivateKey : `${sshPrivateKey}\n`, {
+                mode: 0o600,
+              })
+              if (!isWin) {
+                try {
+                  chmodSync(keyPath, 0o600)
+                } catch {
+                  // ignore
+                }
+              }
+              sshArgs.push("-i", keyPath, "-o", "IdentitiesOnly=yes")
+            } else if (sshIdentity) {
+              const expandedKey = sshIdentity.replace(/^~(?=$|[\\/])/, os.homedir())
+              sshArgs.push("-i", expandedKey)
+            }
+            if (sshJump) {
+              sshArgs.push("-J", sshJump)
+            }
+            const targetDest = sshUser ? `${sshUser}@${sshHost}` : sshHost
+            sshArgs.push(targetDest)
+            sshArgs.push(
+              "export TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1 CLICOLOR_FORCE=1 FORCE_COLOR=1 NPM_CONFIG_COLOR=always PY_COLORS=1; if command -v bash >/dev/null 2>&1; then exec bash --noprofile --norc; else exec sh; fi"
+            )
+
+            const child = spawn("ssh", sshArgs, {
+              detached: !isWin,
+              stdio: ["pipe", "pipe", "pipe"],
+              env: termEnv,
+            })
+
+            const entry = {
+              id: terminalId,
+              name,
+              cwd: rawCwd || "~",
+              isSsh: true,
+              status: "idle" as "idle" | "running" | "closed",
+              child: child as ChildProcess | null,
+              buffer: "",
+              activeSentinel: null as {
+                token: string
+                startOffset: number
+                resolve: (res: { exitCode: number; cwd: string }) => void
+              } | null,
+            }
+
+            let startupLog = ""
+            let initSettled = false
+            let rejectInitFn: ((err: Error) => void) | null = null
+
+            const onData = (chunk: Buffer) => {
+              const text = chunk.toString("utf8")
+              if (!initSettled) startupLog = `${startupLog}${text}`.slice(-4000)
+              entry.buffer += text
+              const maxBuf = entry.activeSentinel ? 6 * 1024 * 1024 : 256_000
+              if (entry.buffer.length > maxBuf) {
+                const trim = entry.buffer.length - maxBuf
+                entry.buffer = entry.buffer.slice(trim)
+                if (entry.activeSentinel) {
+                  entry.activeSentinel.startOffset = Math.max(0, entry.activeSentinel.startOffset - trim)
+                }
+              }
+              if (entry.activeSentinel) {
+                const re = new RegExp(`${entry.activeSentinel.token}:(-?\\d+):([^\\r\\n]*)\\r?\\n`)
+                const slice = entry.buffer.slice(entry.activeSentinel.startOffset)
+                const m = re.exec(slice)
+                if (m) {
+                  const exitCode = Number(m[1])
+                  const nextCwd = m[2].trim() || entry.cwd
+                  const before = entry.buffer.slice(0, entry.activeSentinel.startOffset + m.index)
+                  const after = entry.buffer.slice(entry.activeSentinel.startOffset + m.index + m[0].length)
+                  entry.buffer = before + after
+                  entry.cwd = nextCwd
+                  entry.status = "idle"
+                  const w = entry.activeSentinel
+                  entry.activeSentinel = null
+                  w.resolve({ exitCode: Number.isFinite(exitCode) ? exitCode : 0, cwd: nextCwd })
+                }
+              }
+            }
+
+            child.stdout?.on("data", onData)
+            child.stderr?.on("data", onData)
+            child.stdin?.on("error", () => {})
+            child.on("close", (code) => {
+              entry.child = null
+              entry.status = "closed"
+              cleanupTmp()
+              if (!initSettled && rejectInitFn) {
+                initSettled = true
+                this.terminals.delete(terminalId)
+                const detail = startupLog.trim().slice(-600)
+                const mdnsHint =
+                  process.platform === "darwin" &&
+                  /\.local\b/i.test(sshHost) &&
+                  /Could not resolve hostname|nodename nor servname|No route to host/i.test(detail)
+                    ? " (Hint: on macOS 15+, grant Local Network access in System Settings → Privacy & Security → Local Network → Lessgravity, or connect using the host's LAN IP address.)"
+                    : ""
+                rejectInitFn(
+                  new Error(
+                    detail
+                      ? `SSH connection to ${targetDest} failed: ${detail}${mdnsHint}`
+                      : `SSH connection to ${targetDest} closed (exit ${code ?? "unknown"})`
+                  )
+                )
+                return
+              }
+              if (entry.activeSentinel) {
+                const w = entry.activeSentinel
+                entry.activeSentinel = null
+                w.resolve({ exitCode: typeof code === "number" ? code : 1, cwd: entry.cwd })
+              }
+            })
+            child.on("error", (err) => {
+              entry.child = null
+              entry.status = "closed"
+              cleanupTmp()
+              if (!initSettled && rejectInitFn) {
+                initSettled = true
+                this.terminals.delete(terminalId)
+                rejectInitFn(new Error(`Failed to spawn ssh on PC: ${err.message}`))
+              }
+            })
+
+            this.terminals.set(terminalId, entry)
+
+            const initToken = `__LG_PCSSHINIT_${Date.now()}_${Math.random().toString(36).slice(2, 8)}__`
+            const safeCd = rawCwd ? `cd -- '${rawCwd.replace(/'/g, "'\\''")}' 2>/dev/null || true\n` : ""
+            await new Promise<void>((resolveInit, rejectInit) => {
+              rejectInitFn = rejectInit
+              const timer = setTimeout(() => {
+                if (initSettled) return
+                initSettled = true
+                try {
+                  if (!isWin && typeof child.pid === "number") process.kill(-child.pid, "SIGTERM")
+                  else child.kill("SIGTERM")
+                } catch {
+                  // ignore
+                }
+                this.terminals.delete(terminalId)
+                cleanupTmp()
+                const detail = startupLog.trim().slice(-600)
+                rejectInit(
+                  new Error(
+                    detail
+                      ? `SSH connection to ${targetDest} timed out: ${detail}`
+                      : `SSH connection to ${targetDest} timed out (20s)`
+                  )
+                )
+              }, 20_000)
+              entry.activeSentinel = {
+                token: initToken,
+                startOffset: 0,
+                resolve: ({ cwd }) => {
+                  if (initSettled) return
+                  initSettled = true
+                  clearTimeout(timer)
+                  entry.cwd = cwd || entry.cwd
+                  entry.buffer = ""
+                  cleanupTmp()
+                  resolveInit()
+                },
+              }
+              child.stdin!.write(`${safeCd}printf '%s:%d:%s\\n' '${initToken}' 0 "$(pwd -P)"\n`)
+            })
+
+            return { ok: true, terminalId, name, cwd: entry.cwd, status: "idle" }
+          } catch (err) {
+            cleanupTmp()
+            throw err
+          }
+        }
+
         const resolvedCwd = rawCwd
           ? resolve(rawCwd.replace(/^~(?=$|[\\/])/, os.homedir()))
           : os.homedir()
         if (!existsSync(resolvedCwd)) {
           throw new Error(`Directory does not exist on PC: ${resolvedCwd}`)
         }
-        const isWin = process.platform === "win32"
         const shell = isWin ? process.env.ComSpec || "cmd.exe" : "/bin/bash"
         const shellArgs = isWin ? ["/Q"] : ["--noprofile", "--norc"]
+        const termEnv = buildPcShellEnv({
+          TERM: "xterm-256color",
+          COLORTERM: "truecolor",
+          CLICOLOR: "1",
+          CLICOLOR_FORCE: "1",
+          FORCE_COLOR: "1",
+          NPM_CONFIG_COLOR: "always",
+          PY_COLORS: "1",
+          CARGO_TERM_COLOR: "always",
+          LSCOLORS: "GxFxCxDxBxegedabagaced",
+          LS_COLORS:
+            "di=1;36:ln=1;35:so=1;32:pi=33:ex=1;32:bd=34;46:cd=34;43:su=30;41:sg=30;46:tw=30;42:ow=30;43",
+        })
+        delete termEnv.NO_COLOR
         const child = spawn(shell, shellArgs, {
           cwd: resolvedCwd,
           detached: !isWin,
           stdio: ["pipe", "pipe", "pipe"],
-          env: buildPcShellEnv({ TERM: "dumb", NO_COLOR: "1" }),
+          env: termEnv,
         })
         const entry = {
           id: terminalId,
@@ -3145,19 +3468,23 @@ export class PcBridgeClient {
           sentinel.resolve = ({ exitCode, cwd }) => finish({ finished: true, exitCode, cwd })
           entry.activeSentinel = sentinel
           const line =
-            process.platform === "win32"
+            process.platform === "win32" && !entry.isSsh
               ? `${command}\r\necho ${token}:%ERRORLEVEL%:%CD%\r\n`
               : `${command}\n__lg_ec=$?\nprintf '%s:%d:%s\\n' '${token}' "$__lg_ec" "$(pwd -P)"\n`
           entry.child!.stdin!.write(line)
         })
 
+        const resultOutput = entry.buffer.slice(Math.max(0, sentinel.startOffset))
+        if (entry.buffer.length > 256_000 && !entry.activeSentinel) {
+          entry.buffer = entry.buffer.slice(-256_000)
+        }
         return {
           ok: true,
           terminalId,
           status: done.finished ? "idle" : entry.status,
           exitCode: done.exitCode,
           cwd: done.cwd,
-          output: entry.buffer.slice(Math.max(0, sentinel.startOffset)),
+          output: resultOutput,
           offset: entry.buffer.length,
         }
       }
@@ -3173,6 +3500,9 @@ export class PcBridgeClient {
           status: entry.status,
           cwd: entry.cwd,
           output: entry.buffer.slice(fromOffset),
+          ...(entry.activeSentinel
+            ? { activeOutput: entry.buffer.slice(Math.max(0, entry.activeSentinel.startOffset)) }
+            : {}),
           offset: entry.buffer.length,
         }
       }
@@ -3184,7 +3514,15 @@ export class PcBridgeClient {
           throw new Error(`PC terminal not found or closed: ${terminalId}`)
         }
         if (args.interrupt) {
-          interruptPcShellChildren(entry.child)
+          if (entry.isSsh) {
+            try {
+              if (entry.child.stdin?.writable) entry.child.stdin.write("\x03")
+            } catch {
+              // ignore
+            }
+          } else {
+            interruptPcShellChildren(entry.child)
+          }
           if (entry.activeSentinel) {
             const w = entry.activeSentinel
             entry.activeSentinel = null
@@ -3356,9 +3694,198 @@ export class PcBridgeClient {
         return res
       }
 
+      case "pc_mcp_call": {
+        const serverName = String(args.serverName || "pc-mcp").trim()
+        const rawCmd = String(args.command || "").trim()
+        if (!rawCmd) throw new Error("pc_mcp_call: command is required")
+        const command = rawCmd.replace(/^~(?=$|[\\/])/, os.homedir())
+        const cmdArgs = Array.isArray(args.args) ? args.args.map((a) => String(a)) : []
+        const extraEnv =
+          args.env && typeof args.env === "object" && !Array.isArray(args.env)
+            ? Object.fromEntries(Object.entries(args.env as Record<string, unknown>).map(([k, v]) => [k, String(v ?? "")]))
+            : {}
+        const method = String(args.method || "").trim()
+        if (!method) throw new Error("pc_mcp_call: method is required")
+        const rpcParams =
+          args.params && typeof args.params === "object" && !Array.isArray(args.params)
+            ? (args.params as Record<string, unknown>)
+            : {}
+        const timeoutMs = Math.max(3_000, Math.min(180_000, Number(args.timeoutMs || 90_000)))
+        return await this.callLocalStdioMcp(serverName, command, cmdArgs, extraEnv, method, rpcParams, timeoutMs)
+      }
+
       default:
         throw new Error(`Unsupported PC tool: ${toolName}`)
     }
+  }
+
+  private disposeMcpWorker(key: string, err?: Error): void {
+    const w = this.mcpWorkers.get(key)
+    if (!w) return
+    this.mcpWorkers.delete(key)
+    if (w.idleTimer) {
+      clearTimeout(w.idleTimer)
+      w.idleTimer = null
+    }
+    for (const p of w.pending.values()) {
+      clearTimeout(p.timer)
+      p.reject(err || new Error(`PC MCP server '${w.serverName}' closed`))
+    }
+    w.pending.clear()
+    try {
+      w.child.kill("SIGTERM")
+    } catch {
+      // ignore
+    }
+  }
+
+  private async callLocalStdioMcp(
+    serverName: string,
+    command: string,
+    cmdArgs: string[],
+    extraEnv: Record<string, string>,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number
+  ): Promise<unknown> {
+    const key = createHash("sha1")
+      .update(JSON.stringify({ serverName, command, cmdArgs, extraEnv }))
+      .digest("hex")
+    let worker = this.mcpWorkers.get(key)
+    if (!worker || worker.child.killed || worker.child.exitCode !== null) {
+      if (worker) this.disposeMcpWorker(key)
+      const child = spawn(command, cmdArgs, {
+        cwd: os.homedir(),
+        env: buildPcShellEnv(extraEnv),
+        stdio: ["pipe", "pipe", "pipe"],
+      })
+      const created = {
+        key,
+        serverName,
+        child,
+        initialized: false,
+        initPromise: null as Promise<void> | null,
+        nextId: 1,
+        idleTimer: null as ReturnType<typeof setTimeout> | null,
+        stdoutBuf: Buffer.alloc(0),
+        pending: new Map<
+          number,
+          { resolve: (val: unknown) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
+        >(),
+      }
+      let stderrTail = ""
+      const handleMessage = (rawJson: string) => {
+        const clean = rawJson.trim()
+        if (!clean || !clean.startsWith("{")) return
+        try {
+          const msg = JSON.parse(clean) as {
+            id?: number
+            result?: unknown
+            error?: { code?: number; message?: string }
+          }
+          if (typeof msg.id === "number") {
+            const p = created.pending.get(msg.id)
+            if (p) {
+              created.pending.delete(msg.id)
+              clearTimeout(p.timer)
+              if (msg.error) {
+                p.reject(new Error(`MCP '${serverName}' error (${msg.error.code ?? -1}): ${msg.error.message || "unknown"}`))
+              } else {
+                p.resolve(msg.result)
+              }
+            }
+          }
+        } catch {
+          // ignore non-JSON stdout noise
+        }
+      }
+      child.stdout?.on("data", (chunk: Buffer) => {
+        created.stdoutBuf = Buffer.concat([created.stdoutBuf, chunk])
+        // Support both Content-Length framed MCP and newline-delimited JSON-RPC stdio!
+        while (created.stdoutBuf.length > 0) {
+          const headStr = created.stdoutBuf.toString("utf8", 0, Math.min(created.stdoutBuf.length, 64))
+          if (/^Content-Length:\s*(\d+)/i.test(headStr)) {
+            const sepIdx = created.stdoutBuf.indexOf("\r\n\r\n")
+            if (sepIdx < 0) break
+            const header = created.stdoutBuf.toString("utf8", 0, sepIdx)
+            const lenMatch = /Content-Length:\s*(\d+)/i.exec(header)
+            const bodyLen = lenMatch ? Number.parseInt(lenMatch[1], 10) : 0
+            if (created.stdoutBuf.length < sepIdx + 4 + bodyLen) break
+            const body = created.stdoutBuf.toString("utf8", sepIdx + 4, sepIdx + 4 + bodyLen)
+            created.stdoutBuf = created.stdoutBuf.subarray(sepIdx + 4 + bodyLen)
+            handleMessage(body)
+          } else {
+            const nlIdx = created.stdoutBuf.indexOf(0x0a)
+            if (nlIdx < 0) break
+            const line = created.stdoutBuf.toString("utf8", 0, nlIdx)
+            created.stdoutBuf = created.stdoutBuf.subarray(nlIdx + 1)
+            handleMessage(line)
+          }
+        }
+      })
+      child.stderr?.on("data", (d: Buffer) => {
+        stderrTail = `${stderrTail}${d.toString("utf8")}`.slice(-2000)
+      })
+      child.stdin?.on("error", () => {})
+      child.on("error", (err) => {
+        this.disposeMcpWorker(key, new Error(`Failed to spawn PC MCP '${serverName}' (${command}): ${err.message}`))
+      })
+      child.on("close", (code) => {
+        this.disposeMcpWorker(
+          key,
+          new Error(`PC MCP '${serverName}' exited (code ${code ?? "?"})${stderrTail.trim() ? `: ${stderrTail.trim()}` : ""}`)
+        )
+      })
+      this.mcpWorkers.set(key, created)
+      worker = created
+    }
+
+    const bumpIdle = () => {
+      if (worker!.idleTimer) clearTimeout(worker!.idleTimer)
+      worker!.idleTimer = setTimeout(() => this.disposeMcpWorker(key), 5 * 60_000)
+    }
+
+    const sendRpc = (m: string, p: Record<string, unknown>, tMs: number): Promise<unknown> =>
+      new Promise((resolveReq, rejectReq) => {
+        const id = worker!.nextId++
+        const timer = setTimeout(() => {
+          worker!.pending.delete(id)
+          rejectReq(new Error(`PC MCP '${serverName}' timed out on ${m} (${Math.round(tMs / 1000)}s)`))
+        }, tMs)
+        worker!.pending.set(id, { resolve: resolveReq, reject: rejectReq, timer })
+        try {
+          worker!.child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: m, params: p })}\n`)
+        } catch (err) {
+          worker!.pending.delete(id)
+          clearTimeout(timer)
+          rejectReq(err instanceof Error ? err : new Error(String(err)))
+        }
+      })
+
+    bumpIdle()
+    if (!worker.initialized) {
+      if (!worker.initPromise) {
+        worker.initPromise = sendRpc(
+          "initialize",
+          {
+            protocolVersion: "2024-11-05",
+            capabilities: {},
+            clientInfo: { name: "lessgravity-pc-bridge", version: "2.49.0" },
+          },
+          Math.min(timeoutMs, 15_000)
+        ).then(() => {
+          worker!.initialized = true
+          try {
+            worker!.child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`)
+          } catch {
+            // ignore
+          }
+        })
+      }
+      await worker.initPromise
+    }
+    bumpIdle()
+    return await sendRpc(method, params, timeoutMs)
   }
 
   stop(): void {
@@ -3367,6 +3894,9 @@ export class PcBridgeClient {
 
   shutdown(): void {
     this.killAllHarnessProcesses()
+    for (const key of Array.from(this.mcpWorkers.keys())) {
+      this.disposeMcpWorker(key)
+    }
     for (const t of this.terminals.values()) {
       try {
         if (process.platform !== "win32" && typeof t.child?.pid === "number") {

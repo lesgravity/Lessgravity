@@ -39,8 +39,11 @@ export interface LiveToolEvent {
   toolCallId: string
   name: string
   args: Record<string, unknown>
-  status?: "running" | "done" | "error"
+  status?: "preparing" | "running" | "done" | "error"
   resultRaw?: string | null
+  streamingChars?: number
+  streamingLines?: number
+  targetPreview?: string
 }
 
 export interface LiveStageEvent {
@@ -94,10 +97,11 @@ export type TimelineStep =
       addedLines?: number
       removedLines?: number
       icon: ToolIconKind
-      status: "pending" | "running" | "done" | "error" | "interrupted"
+      status: "pending" | "preparing" | "running" | "done" | "error" | "interrupted"
       argsRaw: string
       resultRaw: string | null
       isPc: boolean
+      isSsh?: boolean
     }
 
 export interface TurnFileChange {
@@ -244,7 +248,25 @@ function safeParseJson(raw: string | null | undefined): Record<string, unknown> 
 
 function prettyJson(raw: string): string {
   try {
-    return JSON.stringify(JSON.parse(raw), null, 2)
+    const parsed = JSON.parse(raw)
+    return JSON.stringify(
+      parsed,
+      (key, value) => {
+        if (
+          (key === "ssh_password" ||
+            key === "ssh_private_key" ||
+            key === "password" ||
+            key === "privateKey" ||
+            key === "private_key") &&
+          typeof value === "string" &&
+          value.length > 0
+        ) {
+          return "••••••••"
+        }
+        return value
+      },
+      2
+    )
   } catch {
     return raw
   }
@@ -521,12 +543,41 @@ function describeToolAction(
   removedLines?: number
   icon: ToolIconKind
   failed: boolean
+  isPc: boolean
+  isSsh: boolean
 } {
   const args = safeParseJson(argsRaw) || {}
   const res = safeParseJson(resultRaw)
   const cleanName = normalizeToolName(name)
-  const isPc = cleanName.startsWith("pc_")
-  const prefix = isPc ? tr("ПК · ", "PC · ") : ""
+  const resTarget = typeof res?.target === "string" ? res.target : ""
+  const resTerminalObj =
+    res?.terminal && typeof res.terminal === "object"
+      ? (res.terminal as Record<string, unknown>)
+      : null
+  const resTerminalTarget = resTerminalObj ? String(resTerminalObj.target || "") : ""
+  const isSsh =
+    cleanName === "terminal_ssh_transfer" ||
+    args.target === "ssh" ||
+    resTarget === "ssh" ||
+    resTerminalTarget === "ssh" ||
+    Boolean(typeof args.ssh_host === "string" && args.ssh_host.trim()) ||
+    Boolean(typeof args.ssh_terminal_id === "string" && args.ssh_terminal_id.trim()) ||
+    Boolean(typeof res?.sshTarget === "string" && res.sshTarget.trim()) ||
+    Boolean(typeof resTerminalObj?.sshTarget === "string" && resTerminalObj.sshTarget.trim())
+  const isPc =
+    (!isSsh && cleanName.startsWith("pc_")) ||
+    args.target === "pc" ||
+    resTarget === "pc" ||
+    resTerminalTarget === "pc" ||
+    resTerminalObj?.sshVia === "pc" ||
+    (isSsh && args.ssh_via === "pc") ||
+    Boolean(typeof args.pc_id === "string" && args.pc_id.trim()) ||
+    Boolean(typeof res?.pcClientId === "string" && res.pcClientId.trim()) ||
+    Boolean(typeof res?.pcHostname === "string" && res.pcHostname.trim()) ||
+    (cleanName === "session_git_attach" && Boolean(typeof args.local_path === "string" && args.local_path.trim())) ||
+    cleanName === "followg_project_inspect" ||
+    cleanName === "followg_sync_paths"
+  const prefix = isSsh ? "SSH · " : isPc ? tr("ПК · ", "PC · ") : ""
 
   let title = cleanName
   let target = ""
@@ -729,13 +780,57 @@ function describeToolAction(
       break
     case "terminal_exec":
     case "terminal_run":
-      title = `${args.target === "pc" ? tr("ПК · ", "PC · ") : ""}${tr("Команда", "Command")}`
+      title = `${prefix}${tr("Команда", "Command")}`
       target = truncateText(
         pickArgStr(args, "toolSummary", "description", "CommandLine", "command", "cmd", "input"),
         70
       )
       icon = "terminal"
       break
+    case "terminal_open":
+      title = isSsh
+        ? tr("SSH · Подключение", "SSH · Connect")
+        : `${prefix}${tr("Открытие терминала", "Open terminal")}`
+      target = truncateText(pickArgStr(args, "ssh_host", "name", "cwd"), 60)
+      icon = "terminal"
+      break
+    case "terminal_read":
+      title = `${prefix}${tr("Чтение терминала", "Read terminal")}`
+      target = truncateText(pickArgStr(args, "terminal_id", "filter_pattern"), 60)
+      icon = "terminal"
+      break
+    case "terminal_write":
+      title = `${prefix}${tr("Ввод в терминал", "Write to terminal")}`
+      target = truncateText(
+        args.interrupt ? "Ctrl+C" : pickArgStr(args, "input", "terminal_id"),
+        60
+      )
+      icon = "terminal"
+      break
+    case "terminal_close":
+      title = `${prefix}${tr("Закрытие терминала", "Close terminal")}`
+      target = truncateText(pickArgStr(args, "terminal_id"), 60)
+      icon = "terminal"
+      break
+    case "terminal_list":
+      title = tr("Список терминалов", "List terminals")
+      target = ""
+      icon = "terminal"
+      break
+    case "terminal_ssh_transfer": {
+      const dir = args.direction === "download" ? tr("Скачивание", "Download") : tr("Загрузка", "Upload")
+      title = `SSH · ${dir}`
+      const remoteP = pickArgStr(args, "remote_path")
+      const localP = pickArgStr(args, "local_path")
+      target = truncateText(
+        args.direction === "download"
+          ? `${remoteP} → ${localP}`
+          : `${localP} → ${remoteP}`,
+        64
+      )
+      icon = args.direction === "download" ? "read" : "write"
+      break
+    }
     case "sandbox_run_command":
     case "pc_run_command":
     case "run_command":
@@ -854,7 +949,7 @@ function describeToolAction(
       icon = "terminal"
       break
     default: {
-      title = isPc ? `${prefix}${name.slice(3)}` : name
+      title = isPc ? `${prefix}${cleanName.startsWith("pc_") ? cleanName.slice(3) : cleanName}` : name
       const firstStr = Object.values(args).find((v) => typeof v === "string" && v.trim())
       if (typeof firstStr === "string") target = truncateText(firstStr, 60)
       icon = "cpu"
@@ -925,7 +1020,7 @@ function describeToolAction(
     }
   }
 
-  return { title, target, summary, addedLines, removedLines, icon, failed }
+  return { title, target, summary, addedLines, removedLines, icon, failed, isPc, isSsh }
 }
 
 function isHostFilesystemPath(rawPath: string): boolean {
@@ -1177,6 +1272,50 @@ function extractTurnWorkSummary(
  *   2) Single final answer (or error)
  *   3) Single footer action bar
  */
+function buildLiveToolTimelineStep(liveTool: LiveToolEvent): Extract<TimelineStep, { kind: "tool" }> {
+  const argsRaw = JSON.stringify(liveTool.args || {})
+  const liveResultRaw = liveTool.resultRaw ?? null
+  const desc = describeToolAction(liveTool.name, argsRaw, liveResultRaw)
+  const liveStatus: "preparing" | "running" | "done" | "error" =
+    liveTool.status === "error" || (liveTool.status === "done" && desc.failed)
+      ? "error"
+      : liveTool.status === "done"
+        ? "done"
+        : liveTool.status === "preparing"
+          ? "preparing"
+          : "running"
+  let summary = liveStatus === "running" ? "" : desc.summary
+  if (liveStatus === "preparing") {
+    const parts: string[] = [tr("подготовка", "preparing")]
+    if ((liveTool.streamingLines ?? 0) >= 2) {
+      parts.push(`${liveTool.streamingLines} ${tr("стр", "ln")}`)
+    }
+    if ((liveTool.streamingChars ?? 0) >= 1024) {
+      parts.push(`${((liveTool.streamingChars ?? 0) / 1024).toFixed(1)} ${tr("КБ", "KB")}`)
+    } else if ((liveTool.streamingChars ?? 0) >= 80) {
+      parts.push(`${liveTool.streamingChars} ${tr("Б", "B")}`)
+    }
+    summary = parts.join(" · ")
+  }
+  const resolvedTarget = desc.target || (liveTool.targetPreview ? truncateText(liveTool.targetPreview, 64) : "")
+  return {
+    kind: "tool",
+    id: liveTool.toolCallId,
+    toolName: liveTool.name,
+    title: desc.title,
+    target: resolvedTarget,
+    summary,
+    addedLines: liveStatus === "preparing" ? undefined : desc.addedLines,
+    removedLines: liveStatus === "preparing" ? undefined : desc.removedLines,
+    icon: desc.icon,
+    status: liveStatus,
+    argsRaw,
+    resultRaw: liveResultRaw,
+    isPc: desc.isPc,
+    isSsh: desc.isSsh,
+  }
+}
+
 export function groupSessionMessages(
   messages: SessionMessage[],
   live: {
@@ -1409,7 +1548,8 @@ export function groupSessionMessages(
             status,
             argsRaw: tc.arguments,
             resultRaw: resultMsg ? resultMsg.content : null,
-            isPc: normalizeToolName(tc.name).startsWith("pc_"),
+            isPc: desc.isPc,
+            isSsh: desc.isSsh,
           })
         }
       }
@@ -1430,7 +1570,8 @@ export function groupSessionMessages(
           status: desc.failed ? "error" : "done",
           argsRaw: "{}",
           resultRaw: tm.content,
-          isPc: (tm.toolName || "").startsWith("pc_"),
+          isPc: desc.isPc,
+          isSsh: desc.isSsh,
         })
       }
     }
@@ -1447,30 +1588,7 @@ export function groupSessionMessages(
       }
       for (const liveTool of activeToolList) {
         if (!steps.some((s) => s.kind === "tool" && s.id === liveTool.toolCallId)) {
-          const argsRaw = JSON.stringify(liveTool.args || {})
-          const liveResultRaw = liveTool.resultRaw ?? null
-          const desc = describeToolAction(liveTool.name, argsRaw, liveResultRaw)
-          const liveStatus: "running" | "done" | "error" =
-            liveTool.status === "error" || (liveTool.status === "done" && desc.failed)
-              ? "error"
-              : liveTool.status === "done"
-                ? "done"
-                : "running"
-          steps.push({
-            kind: "tool",
-            id: liveTool.toolCallId,
-            toolName: liveTool.name,
-            title: desc.title,
-            target: desc.target,
-            summary: liveStatus === "running" ? "" : desc.summary,
-            addedLines: desc.addedLines,
-            removedLines: desc.removedLines,
-            icon: desc.icon,
-            status: liveStatus,
-            argsRaw,
-            resultRaw: liveResultRaw,
-            isPc: normalizeToolName(liveTool.name).startsWith("pc_"),
-          })
+          steps.push(buildLiveToolTimelineStep(liveTool))
         }
       }
     }
@@ -1599,21 +1717,7 @@ export function groupSessionMessages(
       })
     }
     for (const liveTool of activeToolList) {
-      const argsRaw = JSON.stringify(liveTool.args || {})
-      const desc = describeToolAction(liveTool.name, argsRaw, null)
-      liveSteps.push({
-        kind: "tool",
-        id: liveTool.toolCallId,
-        toolName: liveTool.name,
-        title: desc.title,
-        target: desc.target,
-        summary: "",
-        icon: desc.icon,
-        status: "running",
-        argsRaw,
-        resultRaw: null,
-        isPc: liveTool.name.startsWith("pc_"),
-      })
+      liveSteps.push(buildLiveToolTimelineStep(liveTool))
     }
     const firstLiveTool = activeToolList[0]
     const liveStatusLabel =
@@ -1749,30 +1853,7 @@ export function applyLiveOverlayToEntries(
     }
     for (const liveTool of activeToolList) {
       if (!steps.some((s) => s.kind === "tool" && s.id === liveTool.toolCallId)) {
-        const argsRaw = JSON.stringify(liveTool.args || {})
-        const liveResultRaw = liveTool.resultRaw ?? null
-        const desc = describeToolAction(liveTool.name, argsRaw, liveResultRaw)
-        const liveStatus: "running" | "done" | "error" =
-          liveTool.status === "error" || (liveTool.status === "done" && desc.failed)
-            ? "error"
-            : liveTool.status === "done"
-              ? "done"
-              : "running"
-        steps.push({
-          kind: "tool",
-          id: liveTool.toolCallId,
-          toolName: liveTool.name,
-          title: desc.title,
-          target: desc.target,
-          summary: liveStatus === "running" ? "" : desc.summary,
-          addedLines: desc.addedLines,
-          removedLines: desc.removedLines,
-          icon: desc.icon,
-          status: liveStatus,
-          argsRaw,
-          resultRaw: liveResultRaw,
-          isPc: normalizeToolName(liveTool.name).startsWith("pc_"),
-        })
+        steps.push(buildLiveToolTimelineStep(liveTool))
       }
     }
 
@@ -1865,30 +1946,7 @@ export function applyLiveOverlayToEntries(
     })
   }
   for (const liveTool of activeToolList) {
-    const argsRaw = JSON.stringify(liveTool.args || {})
-    const liveResultRaw = liveTool.resultRaw ?? null
-    const desc = describeToolAction(liveTool.name, argsRaw, liveResultRaw)
-    const liveStatus: "running" | "done" | "error" =
-      liveTool.status === "error" || (liveTool.status === "done" && desc.failed)
-        ? "error"
-        : liveTool.status === "done"
-          ? "done"
-          : "running"
-    liveSteps.push({
-      kind: "tool",
-      id: liveTool.toolCallId,
-      toolName: liveTool.name,
-      title: desc.title,
-      target: desc.target,
-      summary: liveStatus === "running" ? "" : desc.summary,
-      addedLines: desc.addedLines,
-      removedLines: desc.removedLines,
-      icon: desc.icon,
-      status: liveStatus,
-      argsRaw,
-      resultRaw: liveResultRaw,
-      isPc: normalizeToolName(liveTool.name).startsWith("pc_"),
-    })
+    liveSteps.push(buildLiveToolTimelineStep(liveTool))
   }
   const firstLiveTool = activeToolList[0]
   const liveStatusLabel =
@@ -2634,6 +2692,8 @@ const AgentTurnCardInner = function AgentTurnCard({
                       >
                         {step.status === "running" ? (
                           <Loader2 className="w-3.5 h-3.5 text-violet-400 animate-spin shrink-0" />
+                        ) : step.status === "preparing" ? (
+                          <Loader2 className="w-3.5 h-3.5 text-zinc-400 animate-spin shrink-0" />
                         ) : step.status === "pending" ? (
                           <Clock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                         ) : step.status === "error" ? (
@@ -2649,8 +2709,14 @@ const AgentTurnCardInner = function AgentTurnCard({
                         <span className="font-medium text-zinc-200 shrink-0">{step.title}</span>
 
                         {step.target && (
-                          <span className="font-mono text-[11px] text-cyan-300/90 truncate">
+                          <span className="font-mono text-[11px] text-cyan-300/90 truncate min-w-0">
                             {step.target}
+                          </span>
+                        )}
+
+                        {step.isSsh && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 shrink-0">
+                            SSH
                           </span>
                         )}
 

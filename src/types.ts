@@ -269,6 +269,7 @@ export interface AuthMeResponse {
     displayName: string
     role: "admin" | "user"
     isMasterAdmin: boolean
+    apiKeyExpiresAt?: string | null
     scopes: string[]
     quotas: UserQuotas
     onlinePcs?: OnlinePcBridgeClient[]
@@ -301,7 +302,6 @@ export interface AuthMeResponse {
 }
 
 export interface UserQuotas {
-  maxRequestsPerMinute: number
   maxDailyTokens: number
   maxMonthlyTokens: number
   allowedProviders: string[]
@@ -1215,11 +1215,16 @@ export interface TerminalCommandEntry {
 export interface SessionTerminalInfo {
   id: string
   sessionId: string
+  projectId?: string | null
   name: string
-  target: "sandbox" | "pc"
+  target: "sandbox" | "pc" | "ssh"
   cwd: string
   status: "idle" | "running" | "closed"
-  isolationMode: "bwrap" | "uid_jail" | "restricted_shell" | "pc_bridge"
+  isolationMode: "bwrap" | "uid_jail" | "restricted_shell" | "pc_bridge" | "ssh_server" | "ssh_pc"
+  pcClientId?: string
+  pcHostname?: string
+  sshTarget?: string
+  sshVia?: "pc" | "server"
   lastCommand: string
   lastExitCode: number | null
   commandCount?: number
@@ -1699,4 +1704,30 @@ export interface NotificationPreferences {
   quotaDeltaPct: number
   balanceLowThresholdUsd: number
   events: Record<NotificationEventKey, boolean>
+}
+
+export interface StandaloneMcpServer {
+  id: string
+  ownerUserId: string | null
+  isShared: boolean
+  name: string
+  label: string
+  description: string
+  transport: "stdio" | "http"
+  target: "server" | "pc"
+  command: string
+  args: string[]
+  url: string
+  envKeys: string[]
+  headerKeys: string[]
+  enabled: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface McpServerTestResult {
+  ok: boolean
+  latencyMs: number
+  tools: Array<{ name: string; description: string }>
+  error?: string
 }

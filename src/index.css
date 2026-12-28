@@ -265,18 +265,6 @@
  * Weighted inertia, zero cartoon bounce, GPU-composited transforms.
  * ===================================================================== */
 
-@keyframes lgAmbientDrift {
-  0% {
-    background-position: 50% 0%, 92% 18%, 8% 82%, 0% 0%;
-  }
-  50% {
-    background-position: 46% 3%, 84% 26%, 16% 74%, 0% 0%;
-  }
-  100% {
-    background-position: 54% 1%, 96% 14%, 6% 86%, 0% 0%;
-  }
-}
-
 @keyframes lgFadeIn {
   from {
     opacity: 0;
@@ -462,15 +450,6 @@
   }
 }
 
-@keyframes lgBarSheen {
-  0% {
-    background-position: -180% 0, 0 0;
-  }
-  100% {
-    background-position: 220% 0, 0 0;
-  }
-}
-
 @keyframes lgClickImpulse {
   0% {
     opacity: 0.52;
@@ -529,11 +508,12 @@
 }
 
 @keyframes lgShimmer {
-  0% {
-    background-position: -200% 0;
-  }
+  0%,
   100% {
-    background-position: 200% 0;
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
   }
 }
 
@@ -642,14 +622,8 @@
 }
 
 .lg-shimmer {
-  background: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0.025) 25%,
-    rgba(255, 255, 255, 0.085) 50%,
-    rgba(255, 255, 255, 0.025) 75%
-  );
-  background-size: 200% 100%;
-  animation: lgShimmer 1.6s linear infinite;
+  background: rgba(255, 255, 255, 0.055);
+  animation: lgShimmer 1.8s ease-in-out infinite;
 }
 
 /* =====================================================================
@@ -697,7 +671,7 @@
   background-image: linear-gradient(180deg, #050507 0%, #0a0a0d 100%) !important;
 }
 
-/* Tier 1: Main workspace & chat abyss — monumental studio-lit Traffic Black → Pure Black gradient */
+/* Tier 1: Main workspace & chat abyss — static cached studio-lit Traffic Black → Pure Black gradient (0 idle GPU repaints) */
 .bg-\[\#09090d\] {
   background-color: var(--lg-void) !important;
   background-image:
@@ -705,10 +679,8 @@
     radial-gradient(760px 640px at 96% 24%, rgba(36, 36, 42, 0.24) 0%, transparent 66%),
     radial-gradient(720px 520px at 8% 82%, rgba(28, 28, 34, 0.22) 0%, transparent 64%),
     linear-gradient(180deg, #151519 0%, #0c0c0f 30%, #060608 68%, #030304 100%) !important;
-  background-size: 130% 130%, 120% 120%, 120% 120%, 100% 100% !important;
+  background-size: 100% 100% !important;
   background-repeat: no-repeat !important;
-  background-attachment: local;
-  animation: lgAmbientDrift 26s ease-in-out infinite alternate;
 }
 
 /* Tier 2: Left Navigation Rail (solid milled Traffic Black → Pure Black monolith) */
@@ -1465,14 +1437,9 @@ button.bg-gradient-to-r.h-8.min-w-8:disabled {
 .bg-gradient-to-r.from-emerald-500.to-cyan-400,
 .bg-gradient-to-r.from-violet-500.to-cyan-400,
 .bg-gradient-to-r.from-violet-500.via-indigo-400.to-cyan-400 {
-  background-image:
-    linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.38) 50%, transparent 70%),
-    var(--lg-grad-metal-bar) !important;
-  background-size: 240% 100%, 100% 100% !important;
+  background-image: var(--lg-grad-metal-bar) !important;
   transform-origin: left center;
-  animation:
-    lgBarGrow 720ms var(--ease-regal) backwards,
-    lgBarSheen 5.5s linear infinite;
+  animation: lgBarGrow 720ms var(--ease-regal) backwards;
 }
 
 .bg-gradient-to-t.from-violet-600\/75.to-cyan-400\/85,
@@ -1830,21 +1797,21 @@ html.lg-compact .lg-chat-bubble {
   contain-intrinsic-size: auto 220px;
 }
 
-/* Monochrome obsidian skeleton & smooth boot loading primitives */
+/* Monochrome obsidian skeleton & smooth boot loading primitives (composited opacity — zero main-thread repaints) */
 @keyframes lg-shimmer {
-  0% {
-    background-position: 100% 50%;
-  }
+  0%,
   100% {
-    background-position: -100% 50%;
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
   }
 }
 
 .lg-skeleton {
-  background: linear-gradient(90deg, #101118 0%, #191b24 45%, #101118 90%);
-  background-size: 220% 100%;
+  background: linear-gradient(90deg, #101118 0%, #191b24 50%, #101118 100%);
   border: 1px solid rgba(255, 255, 255, 0.04);
-  animation: lg-shimmer 1.6s ease-in-out infinite;
+  animation: lg-shimmer 1.8s ease-in-out infinite;
 }
 
 @keyframes lg-boot-slide {

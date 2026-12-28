@@ -125,7 +125,7 @@ export function ContextMenuHost() {
         top: pos?.top ?? state.y,
         visibility: pos ? "visible" : "hidden",
       }}
-      className="fixed z-[400] min-w-[220px] max-w-[320px] py-1.5 rounded-xl border border-white/[0.1] bg-[#14151f]/98 backdrop-blur-xl shadow-2xl shadow-black/60 text-[12.5px] text-zinc-200 lg-menu-reveal"
+      className="fixed z-[400] min-w-[220px] max-w-[320px] py-1.5 rounded-xl border border-white/[0.1] bg-[#14151f]/98 shadow-2xl shadow-black/60 text-[12.5px] text-zinc-200 lg-menu-reveal"
       onContextMenu={(event) => event.preventDefault()}
     >
       {(state.title || state.subtitle) && (

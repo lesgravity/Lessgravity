@@ -1,8 +1,35 @@
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs"
-import { extname } from "node:path"
+import { spawnSync } from "node:child_process"
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs"
+import os from "node:os"
+import { extname, join } from "node:path"
 
-export const MAX_PC_SMART_READ_BYTES = 64 * 1024 * 1024 // 64 MB streaming support
+export const MAX_PC_SMART_READ_BYTES = 64 * 1024 * 1024 // 64 MB streaming support for text
 const DIRECT_READ_THRESHOLD_BYTES = 4 * 1024 * 1024
+const MAX_PC_MULTIMODAL_INLINE_BYTES = 14 * 1024 * 1024 // 14 MB raw (~18.6 MB base64, safely under Gemini 20 MB inlineData limit)
+
+const PC_MULTIMODAL_EXT_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".pdf": "application/pdf",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".ogg": "audio/ogg",
+  ".flac": "audio/flac",
+  ".opus": "audio/opus",
+  ".aif": "audio/aiff",
+  ".aiff": "audio/aiff",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".m4v": "video/mp4",
+  ".mpeg": "video/mpeg",
+  ".mpg": "video/mpeg",
+}
 
 export interface PcSmartReadRange {
   startLine: number
@@ -32,7 +59,7 @@ export interface PcSmartReadResult {
   path: string
   content: string
   size: number
-  mode: "range" | "ranges" | "head" | "tail" | "pattern" | "binary"
+  mode: "range" | "ranges" | "head" | "tail" | "pattern" | "binary" | "media"
   numbered: boolean
   totalLines?: number
   startLine?: number
@@ -42,6 +69,7 @@ export interface PcSmartReadResult {
   hasMore?: boolean
   isBinary?: boolean
   minifiedHint?: string
+  media?: { mimeType: string; dataUrl: string }
   rawContent?: string
 }
 
@@ -218,9 +246,190 @@ function readPcTailLargeFile(
   return { content: out.join("\n"), truncated: scanned < fileSize || out.length < slice.length }
 }
 
+function tryBuildLightweightMediaProxy(
+  fullPath: string,
+  mime: string
+): { bytes: Buffer; mimeType: string; note: string } | null {
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "lg-media-proxy-"))
+  try {
+    if (mime.startsWith("audio/")) {
+      const outPath = join(tmpDir, "proxy.m4a")
+      if (process.platform === "darwin" && existsSync("/usr/bin/afconvert")) {
+        // Native macOS AudioToolbox hardware AAC compression (zero local AI, <1s!)
+        const r = spawnSync("/usr/bin/afconvert", ["-f", "m4af", "-d", "aac", "-b", "96000", fullPath, outPath], {
+          timeout: 45_000,
+          stdio: "ignore",
+        })
+        if (r.status === 0 && existsSync(outPath)) {
+          const st = statSync(outPath)
+          if (st.size > 0 && st.size <= MAX_PC_MULTIMODAL_INLINE_BYTES) {
+            return {
+              bytes: readFileSync(outPath),
+              mimeType: "audio/mp4",
+              note: `auto-compressed via macOS afconvert (96kbps AAC, ${Math.round(st.size / 1024)} KB) for native LLM listening`,
+            }
+          }
+        }
+      }
+      // Fallback: ffmpeg if available on PATH
+      const ff = spawnSync(
+        "ffmpeg",
+        ["-y", "-i", fullPath, "-vn", "-c:a", "aac", "-b:a", "96k", outPath],
+        { timeout: 45_000, stdio: "ignore" }
+      )
+      if (ff.status === 0 && existsSync(outPath)) {
+        const st = statSync(outPath)
+        if (st.size > 0 && st.size <= MAX_PC_MULTIMODAL_INLINE_BYTES) {
+          return {
+            bytes: readFileSync(outPath),
+            mimeType: "audio/mp4",
+            note: `auto-compressed via ffmpeg (96kbps AAC, ${Math.round(st.size / 1024)} KB) for native LLM listening`,
+          }
+        }
+      }
+      return null
+    }
+
+    if (mime.startsWith("video/")) {
+      const outPath = join(tmpDir, "proxy.mp4")
+      if (process.platform === "darwin" && existsSync("/usr/bin/avconvert")) {
+        // Native macOS Apple VideoToolbox hardware proxy transcoding (zero local AI!)
+        for (const preset of ["Preset640x480", "PresetLowQuality"]) {
+          try {
+            if (existsSync(outPath)) rmSync(outPath, { force: true })
+          } catch {
+            // ignore
+          }
+          const r = spawnSync(
+            "/usr/bin/avconvert",
+            ["--preset", preset, "--source", fullPath, "--output", outPath, "--replace"],
+            { timeout: 90_000, stdio: "ignore" }
+          )
+          if (r.status === 0 && existsSync(outPath)) {
+            const st = statSync(outPath)
+            if (st.size > 0 && st.size <= MAX_PC_MULTIMODAL_INLINE_BYTES) {
+              return {
+                bytes: readFileSync(outPath),
+                mimeType: "video/mp4",
+                note: `hardware preview proxy via macOS avconvert (${preset}, ${(st.size / (1024 * 1024)).toFixed(1)} MB) for native LLM watching; original untouched`,
+              }
+            }
+          }
+        }
+      }
+      // Fallback: ffmpeg if installed
+      const ff = spawnSync(
+        "ffmpeg",
+        [
+          "-y",
+          "-i",
+          fullPath,
+          "-vf",
+          "scale='min(640,iw)':-2",
+          "-r",
+          "15",
+          "-c:v",
+          "libx264",
+          "-preset",
+          "veryfast",
+          "-crf",
+          "30",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "64k",
+          "-movflags",
+          "+faststart",
+          outPath,
+        ],
+        { timeout: 90_000, stdio: "ignore" }
+      )
+      if (ff.status === 0 && existsSync(outPath)) {
+        const st = statSync(outPath)
+        if (st.size > 0 && st.size <= MAX_PC_MULTIMODAL_INLINE_BYTES) {
+          return {
+            bytes: readFileSync(outPath),
+            mimeType: "video/mp4",
+            note: `preview proxy via ffmpeg (640p 15fps, ${(st.size / (1024 * 1024)).toFixed(1)} MB) for native LLM watching; original untouched`,
+          }
+        }
+      }
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    try {
+      rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export function smartReadPcFile(fullPath: string, opts?: PcSmartReadOptions): PcSmartReadResult {
   const st = statSync(fullPath)
   if (st.isDirectory()) throw new Error(`Path is a directory: ${fullPath}`)
+
+  // Native multimodal media support (images, PDFs, audio, video) BEFORE the 64MB text guard,
+  // so multi-hundred-MB 4K raw clips can be hardware-proxied directly for Gemini without touching originals!
+  const extLower = extname(fullPath).toLowerCase()
+  const mediaMime = PC_MULTIMODAL_EXT_MIME[extLower]
+  if (
+    mediaMime &&
+    !opts?.pattern &&
+    opts?.startLine === undefined &&
+    opts?.tailLines === undefined &&
+    opts?.headLines === undefined
+  ) {
+    if (st.size <= MAX_PC_MULTIMODAL_INLINE_BYTES) {
+      const b64 = readFileSync(fullPath).toString("base64")
+      const label = mediaMime.startsWith("video/")
+        ? "Video"
+        : mediaMime.startsWith("audio/")
+          ? "Audio"
+          : "Visual media"
+      return {
+        path: fullPath,
+        mode: "media",
+        size: st.size,
+        numbered: false,
+        isBinary: true,
+        content: `[${label} loaded natively for multimodal LLM inspection: ${fullPath} (${mediaMime}, ${Math.round(st.size / 1024)} KB)]`,
+        media: { mimeType: mediaMime, dataUrl: `data:${mediaMime};base64,${b64}` },
+        truncated: false,
+        hasMore: false,
+      }
+    }
+    if (mediaMime.startsWith("audio/") || mediaMime.startsWith("video/")) {
+      const proxied = tryBuildLightweightMediaProxy(fullPath, mediaMime)
+      if (proxied) {
+        const b64 = proxied.bytes.toString("base64")
+        return {
+          path: fullPath,
+          mode: "media",
+          size: st.size,
+          numbered: false,
+          isBinary: true,
+          content: `[Media loaded natively for multimodal LLM inspection: ${fullPath} (original ${(st.size / (1024 * 1024)).toFixed(1)} MB; ${proxied.note})]`,
+          media: { mimeType: proxied.mimeType, dataUrl: `data:${proxied.mimeType};base64,${b64}` },
+          truncated: false,
+          hasMore: false,
+        }
+      }
+    }
+    return {
+      path: fullPath,
+      mode: "binary",
+      size: st.size,
+      numbered: false,
+      isBinary: true,
+      content: `[Media file ${fullPath} (${mediaMime}) is ${(st.size / (1024 * 1024)).toFixed(1)} MB and could not be auto-compressed under ${Math.round(MAX_PC_MULTIMODAL_INLINE_BYTES / (1024 * 1024))} MB. Trim or downscale a short segment into /tmp and read it with pc_read_file.]`,
+      truncated: false,
+      hasMore: false,
+    }
+  }
+
   if (st.size > MAX_PC_SMART_READ_BYTES) {
     throw new Error(
       `File too large (${st.size} bytes, limit ${Math.round(MAX_PC_SMART_READ_BYTES / (1024 * 1024))}MB). Use terminal_exec with rg/strings/head/tail for larger binaries.`

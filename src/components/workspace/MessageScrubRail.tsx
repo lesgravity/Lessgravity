@@ -542,7 +542,7 @@ export function MessageScrubRail({
           }}
         >
           {hoveredEntry.kind === "message" ? (
-            <div className="w-[300px] max-w-[46vw] rounded-2xl border border-white/[0.11] bg-[#18191f]/96 backdrop-blur-xl px-3.5 py-2.5 shadow-2xl shadow-black/80">
+            <div className="w-[300px] max-w-[46vw] rounded-2xl border border-white/[0.11] bg-[#18191f]/98 px-3.5 py-2.5 shadow-2xl shadow-black/80">
               <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-400 mb-1 whitespace-nowrap">
                 <span className="text-zinc-200 font-medium shrink-0">
                   #{hoveredEntry.turn.index} / {turns.length}
@@ -563,7 +563,7 @@ export function MessageScrubRail({
               </div>
             </div>
           ) : (
-            <div className="w-[356px] max-w-[54vw] rounded-2xl border border-white/[0.11] bg-[#18191f]/96 backdrop-blur-xl px-4 py-3.5 shadow-2xl shadow-black/85 overflow-hidden">
+            <div className="w-[356px] max-w-[54vw] rounded-2xl border border-white/[0.11] bg-[#18191f]/98 px-4 py-3.5 shadow-2xl shadow-black/85 overflow-hidden">
               <div className="min-w-0">
                 <div className="text-[15px] font-semibold text-zinc-100 leading-snug truncate">
                   {hoveredEntry.title}

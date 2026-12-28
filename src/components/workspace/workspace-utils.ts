@@ -177,7 +177,7 @@ const TEXT_EXT_RE =
   /\.(txt|md|markdown|json|jsonl|ya?ml|toml|ini|cfg|conf|env|xml|svg|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|py|pyw|go|rs|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|rb|php|sh|bash|zsh|fish|ps1|bat|sql|graphql|gql|csv|tsv|log|dockerfile|makefile|gitignore|dockerignore|editorconfig|lock)$/i
 
 export const MAX_CHAT_ATTACHMENTS = 10
-const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
 export function formatAttachmentSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
@@ -314,7 +314,7 @@ export async function readFilesAsAttachments(
   for (const f of toProcess) {
     if (f.size > MAX_ATTACHMENT_BYTES) {
       toast.error(
-        tr(`Файл «${f.name}» превышает лимит 15 МБ`, `File "${f.name}" exceeds the 15 MB limit`)
+        tr(`Файл «${f.name}» превышает лимит 20 МБ`, `File "${f.name}" exceeds the 20 MB limit`)
       )
       continue
     }

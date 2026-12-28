@@ -48,6 +48,7 @@ export function installRegalMotion(): void {
   let lastCard: HTMLElement | null = null
   let lastClientX = -9999
   let lastClientY = -9999
+  let lastFlushAt = 0
 
   const clearLit = () => {
     if (lastControl) {
@@ -94,9 +95,14 @@ export function installRegalMotion(): void {
     pendingEvent = null
     if (!ev) return
 
-    if (Math.abs(ev.clientX - lastClientX) < 3 && Math.abs(ev.clientY - lastClientY) < 3) {
+    const now = performance.now()
+    if (now - lastFlushAt < 32) {
       return
     }
+    if (Math.abs(ev.clientX - lastClientX) < 6 && Math.abs(ev.clientY - lastClientY) < 6) {
+      return
+    }
+    lastFlushAt = now
     lastClientX = ev.clientX
     lastClientY = ev.clientY
 

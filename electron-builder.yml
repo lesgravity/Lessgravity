@@ -15,6 +15,12 @@ mac:
   icon: build/icon.icns
   category: public.app-category.developer-tools
   identity: null
+  extendInfo:
+    NSLocalNetworkUsageDescription: "Lessgravity uses the local network to connect to local servers, Raspberry Pi / SSH hosts (.local), and LAN Engine instances."
+    NSBonjourServices:
+      - _ssh._tcp
+      - _sftp-ssh._tcp
+      - _http._tcp
   artifactName: Lessgravity-${env.LG_SHORT_VERSION}-${arch}.${ext}
   target:
     - dmg

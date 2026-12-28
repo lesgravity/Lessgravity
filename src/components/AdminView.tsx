@@ -4,9 +4,11 @@ import {
   ArrowUpCircle,
   BarChart3,
   Bot,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronRight,
+  Clock,
   Container,
   Copy,
   Database,
@@ -15,6 +17,7 @@ import {
   KeyRound,
   Laptop,
   Loader2,
+  Minus,
   Play,
   Plus,
   Puzzle,
@@ -28,6 +31,7 @@ import {
   Trash2,
   Unlink,
   Users,
+  X,
 } from "lucide-react"
 import type { EngineApiClient } from "../api"
 import { useI18n } from "../i18n"
@@ -54,6 +58,7 @@ interface UserRecord {
   role: "admin" | "user"
   enabled: boolean
   quotas: UserQuotas
+  monthlyTokensUsed?: number
   notes: string
   onlinePcs?: OnlinePcBridgeClient[]
   apiKeys: Array<{
@@ -61,9 +66,211 @@ interface UserRecord {
     name: string
     keyPrefix: string
     revoked: boolean
+    expiresAt: string | null
     lastUsedAt: string | null
     createdAt: string
   }>
+}
+
+const TOKEN_LIMIT_STEP = 10_000_000
+
+function formatCompactTokens(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0"
+  if (value >= 1_000_000_000) {
+    const b = value / 1_000_000_000
+    return `${Number.isInteger(b) ? b : b.toFixed(2).replace(/\.?0+$/, "")}B`
+  }
+  if (value >= 1_000_000) {
+    const m = value / 1_000_000
+    return `${Number.isInteger(m) ? m : m.toFixed(1).replace(/\.0$/, "")}M`
+  }
+  if (value >= 1_000) {
+    const k = value / 1_000
+    return `${Number.isInteger(k) ? k : k.toFixed(1).replace(/\.0$/, "")}K`
+  }
+  return String(Math.floor(value))
+}
+
+function toDatetimeLocalValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function localDatetimeToIso(localVal: string): string | null {
+  const trimmed = localVal.trim()
+  if (!trimmed) return null
+  const ms = Date.parse(trimmed)
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null
+}
+
+function formatKeyExpiryDate(iso: string, locale: string): string {
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return iso
+  return d.toLocaleString(locale, {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  })
+}
+
+function TokenLimitStepper({
+  value,
+  onChange,
+  disabled,
+  compact,
+}: {
+  value: number
+  onChange: (next: number) => void
+  disabled?: boolean
+  compact?: boolean
+}) {
+  const { L } = useI18n()
+  const safeVal = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+  const isUnlimited = safeVal === 0
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => onChange(isUnlimited ? TOKEN_LIMIT_STEP : 0)}
+        title={
+          isUnlimited
+            ? L("Задать лимит (10M токенов)", "Set limit (10M tokens)")
+            : L("Поставить 0 (без лимита / бесконечно)", "Set 0 (unlimited)")
+        }
+        className={`inline-flex items-center gap-1 px-2 ${compact ? "py-1" : "py-1.5"} rounded-xl border text-[11px] font-medium cursor-pointer transition disabled:opacity-45 ${
+          isUnlimited
+            ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-200"
+            : "bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.09] text-zinc-400 hover:text-zinc-100"
+        }`}
+      >
+        <InfinityIcon className="w-3.5 h-3.5" />
+        <span>0</span>
+      </button>
+
+      <div className="inline-flex items-center rounded-xl bg-[#090a10] border border-white/[0.1] overflow-hidden">
+        <button
+          type="button"
+          disabled={disabled || safeVal <= 0}
+          onClick={() => onChange(Math.max(0, safeVal - TOKEN_LIMIT_STEP))}
+          title={L("Уменьшить на 10 000 000 токенов (-10M)", "Decrease by 10,000,000 tokens (-10M)")}
+          className={`px-2 ${compact ? "py-1" : "py-1.5"} text-zinc-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer transition border-r border-white/[0.08]`}
+        >
+          <Minus className="w-3.5 h-3.5" />
+        </button>
+        <input
+          type="number"
+          min={0}
+          step={TOKEN_LIMIT_STEP}
+          disabled={disabled}
+          value={safeVal}
+          onChange={(e) => {
+            const raw = e.target.value.trim()
+            if (raw === "") {
+              onChange(0)
+              return
+            }
+            const parsed = Math.floor(Number(raw))
+            if (Number.isFinite(parsed)) {
+              onChange(Math.max(0, parsed))
+            }
+          }}
+          className={`${compact ? "w-28 py-1" : "w-32 py-1.5"} bg-transparent px-2 text-xs text-zinc-100 text-right font-mono focus:outline-none`}
+        />
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onChange(safeVal + TOKEN_LIMIT_STEP)}
+          title={L("Увеличить на 10 000 000 токенов (+10M)", "Increase by 10,000,000 tokens (+10M)")}
+          className={`px-2 ${compact ? "py-1" : "py-1.5"} text-zinc-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 cursor-pointer transition border-l border-white/[0.08]`}
+        >
+          <Plus className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <span className="text-[11px] font-mono text-zinc-400">
+        {isUnlimited
+          ? L("∞ без лимита", "∞ unlimited")
+          : `${formatCompactTokens(safeVal)} ${L("ток.", "tok")}`}
+      </span>
+    </div>
+  )
+}
+
+function KeyExpiryPicker({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string
+  onChange: (nextLocalDatetime: string) => void
+  disabled?: boolean
+}) {
+  const { L } = useI18n()
+  const presets = [
+    { days: 0, label: L("Бессрочно", "Never") },
+    { days: 7, label: L("7 дн.", "7d") },
+    { days: 30, label: L("30 дн.", "30d") },
+    { days: 90, label: L("90 дн.", "90d") },
+    { days: 365, label: L("1 год", "1y") },
+  ]
+  const applyPreset = (days: number) => {
+    if (days <= 0) {
+      onChange("")
+      return
+    }
+    const target = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
+    onChange(toDatetimeLocalValue(target))
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1">
+        {presets.map((p) => {
+          const isNeverActive = p.days === 0 && !value
+          return (
+            <button
+              key={p.days}
+              type="button"
+              disabled={disabled}
+              onClick={() => applyPreset(p.days)}
+              className={`px-2 py-1 rounded-lg border text-[11px] cursor-pointer transition disabled:opacity-45 ${
+                isNeverActive
+                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-200"
+                  : "bg-[#090a10] border-white/[0.08] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+              }`}
+            >
+              {p.label}
+            </button>
+          )
+        })}
+      </div>
+      <div className="inline-flex items-center gap-1 rounded-xl bg-[#090a10] border border-white/[0.1] px-2 py-1">
+        <CalendarClock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+        <input
+          type="datetime-local"
+          disabled={disabled}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="bg-transparent text-[11px] font-mono text-zinc-100 focus:outline-none [color-scheme:dark]"
+        />
+        {value && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onChange("")}
+            title={L("Убрать срок действия (бессрочный ключ)", "Clear expiration (never expires)")}
+            className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 interface AuditLogRow {
@@ -255,15 +462,25 @@ export function AdminView({
   const [unbindingUserId, setUnbindingUserId] = useState<string | null>(null)
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([])
   const [saving, setSaving] = useState(false)
-  const [freshKey, setFreshKey] = useState<string | null>(null)
+  const [freshKey, setFreshKey] = useState<{ key: string; expiresAt?: string | null } | null>(null)
   const [copiedKey, setCopiedKey] = useState(false)
 
   // New user form
   const [newUsername, setNewUsername] = useState("")
+  const [newMaxMonthlyTokens, setNewMaxMonthlyTokens] = useState(0)
+  const [newInitialKeyExpiry, setNewInitialKeyExpiry] = useState("")
   const [newCanUseShared, setNewCanUseShared] = useState(true)
   const [newCanAddOwn, setNewCanAddOwn] = useState(true)
   const [newCanUseSandbox, setNewCanUseSandbox] = useState(true)
   const [newCanUsePcBridge, setNewCanUsePcBridge] = useState(true)
+
+  // Per-user inline token limit & key issuance drafts
+  const [tokenLimitDrafts, setTokenLimitDrafts] = useState<Record<string, number>>({})
+  const [savingTokenLimitUserId, setSavingTokenLimitUserId] = useState<string | null>(null)
+  const [issuingKeyForUserId, setIssuingKeyForUserId] = useState<string | null>(null)
+  const [newKeyName, setNewKeyName] = useState("")
+  const [newKeyExpiry, setNewKeyExpiry] = useState("")
+  const [issuingKeyBusy, setIssuingKeyBusy] = useState(false)
 
   // Local Docker & Server Update controls
   const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null)
@@ -455,15 +672,16 @@ export function AdminView({
     const username = newUsername.trim()
     if (!username) return
     try {
-      const res = await client.post<{ initialApiKey: { key: string } | null }>("/api/users", {
+      const initialKeyExpiresAt = localDatetimeToIso(newInitialKeyExpiry)
+      const res = await client.post<{ initialApiKey: { key: string; expiresAt?: string | null } | null }>("/api/users", {
         username,
         displayName: username,
         role: "user",
         createInitialKey: true,
+        initialKeyExpiresAt,
         quotas: {
-          maxRequestsPerMinute: 0,
           maxDailyTokens: 0,
-          maxMonthlyTokens: 0,
+          maxMonthlyTokens: Math.max(0, Math.floor(newMaxMonthlyTokens || 0)),
           allowedProviders: ["*"],
           allowedModels: ["*"],
           canUseSharedAccounts: newCanUseShared,
@@ -473,12 +691,46 @@ export function AdminView({
           canManageOwnProxies: true,
         },
       })
-      if (res.initialApiKey?.key) setFreshKey(res.initialApiKey.key)
+      if (res.initialApiKey?.key) {
+        setFreshKey({ key: res.initialApiKey.key, expiresAt: res.initialApiKey.expiresAt ?? initialKeyExpiresAt })
+      }
       setNewUsername("")
+      setNewMaxMonthlyTokens(0)
+      setNewInitialKeyExpiry("")
       toast.success(L(`Пользователь @${username} создан и ключ выдан`, `User @${username} created and API key issued`))
       await loadAll()
     } catch (err) {
       toast.error(err, L("Не удалось создать пользователя", "Failed to create user"))
+    }
+  }
+
+  async function handleSaveUserTokenLimit(u: UserRecord, nextLimit: number) {
+    const sanitized = Math.max(0, Math.floor(Number(nextLimit) || 0))
+    setSavingTokenLimitUserId(u.id)
+    try {
+      const nextQuotas: UserQuotas = {
+        ...u.quotas,
+        maxMonthlyTokens: sanitized,
+      }
+      await client.patch(`/api/users/${u.id}`, { quotas: nextQuotas })
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, quotas: nextQuotas } : x)))
+      setTokenLimitDrafts((prev) => {
+        const next = { ...prev }
+        delete next[u.id]
+        return next
+      })
+      toast.success(
+        sanitized === 0
+          ? L(`Лимит токенов @${u.username}: без лимита (∞)`, `Token limit for @${u.username}: unlimited (∞)`)
+          : L(
+              `Лимит токенов @${u.username}: ${formatCompactTokens(sanitized)} / мес`,
+              `Token limit for @${u.username}: ${formatCompactTokens(sanitized)} / mo`
+            )
+      )
+    } catch (err) {
+      toast.error(err, L("Не удалось обновить лимит токенов", "Failed to update token limit"))
+    } finally {
+      setSavingTokenLimitUserId(null)
     }
   }
 
@@ -491,10 +743,7 @@ export function AdminView({
     try {
       const nextQuotas: UserQuotas = {
         ...u.quotas,
-        maxRequestsPerMinute: 0,
-        maxDailyTokens: 0,
-        maxMonthlyTokens: 0,
-        allowedModels: ["*"],
+        allowedModels: u.quotas.allowedModels?.length ? u.quotas.allowedModels : ["*"],
         [key]: nextValue,
       }
       await client.patch(`/api/users/${u.id}`, { quotas: nextQuotas })
@@ -530,16 +779,24 @@ export function AdminView({
     }
   }
 
-  async function handleIssueKey(userId: string) {
+  async function handleIssueKey(userId: string, customName?: string, localExpiry?: string) {
+    setIssuingKeyBusy(true)
     try {
-      const res = await client.post<{ key: string }>(`/api/users/${userId}/api-keys`, {
-        name: `Key ${new Date().toLocaleDateString(locale)}`,
+      const expiresAt = localExpiry ? localDatetimeToIso(localExpiry) : null
+      const res = await client.post<{ key: string; expiresAt?: string | null }>(`/api/users/${userId}/api-keys`, {
+        name: customName?.trim() || `Key ${new Date().toLocaleDateString(locale)}`,
+        expiresAt,
       })
-      setFreshKey(res.key)
+      setFreshKey({ key: res.key, expiresAt: res.expiresAt ?? expiresAt })
+      setIssuingKeyForUserId(null)
+      setNewKeyName("")
+      setNewKeyExpiry("")
       toast.success(L("Новый API-ключ выдан", "New API key issued"))
       await loadAll()
     } catch (err) {
       toast.error(err, L("Не удалось выдать ключ", "Failed to issue API key"))
+    } finally {
+      setIssuingKeyBusy(false)
     }
   }
 
@@ -730,12 +987,12 @@ export function AdminView({
           </div>
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
             <code className="flex-1 min-w-0 rounded-xl bg-black/50 px-3 py-2 text-xs font-mono text-white break-all">
-              {freshKey}
+              {freshKey.key}
             </code>
             <button
               type="button"
               onClick={() => {
-                navigator.clipboard.writeText(freshKey)
+                navigator.clipboard.writeText(freshKey.key)
                 setCopiedKey(true)
                 setTimeout(() => setCopiedKey(false), 1500)
               }}
@@ -745,6 +1002,14 @@ export function AdminView({
               {L("Копировать", "Copy")}
             </button>
           </div>
+          {freshKey.expiresAt && (
+            <div className="text-[11px] text-amber-200/80 flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {L("Действует до", "Expires")}: {formatKeyExpiryDate(freshKey.expiresAt, locale)}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -1299,6 +1564,33 @@ export function AdminView({
                 </div>
               </div>
             </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1 text-xs">
+              <div className="rounded-xl bg-[#090a10]/80 border border-white/[0.06] px-3 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-zinc-300">
+                    {L("Лимит токенов (в месяц, опционально)", "Monthly token limit (optional)")}
+                  </span>
+                  <span className="text-[10px] text-zinc-500">
+                    {L("0 = ∞ · шаг ±10M", "0 = ∞ · step ±10M")}
+                  </span>
+                </div>
+                <TokenLimitStepper value={newMaxMonthlyTokens} onChange={setNewMaxMonthlyTokens} />
+              </div>
+
+              <div className="rounded-xl bg-[#090a10]/80 border border-white/[0.06] px-3 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-zinc-300">
+                    {L("Срок действия API-ключа (опционально)", "API key expiration (optional)")}
+                  </span>
+                  <span className="text-[10px] text-zinc-500">
+                    {L("пусто = бессрочно", "empty = never")}
+                  </span>
+                </div>
+                <KeyExpiryPicker value={newInitialKeyExpiry} onChange={setNewInitialKeyExpiry} />
+              </div>
+            </div>
+
             <div>
               <button
                 type="button"
@@ -1364,8 +1656,20 @@ export function AdminView({
                         <>
                           <button
                             type="button"
-                            onClick={() => handleIssueKey(u.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/30 text-violet-200 text-xs cursor-pointer"
+                            onClick={() => {
+                              if (issuingKeyForUserId === u.id) {
+                                setIssuingKeyForUserId(null)
+                              } else {
+                                setIssuingKeyForUserId(u.id)
+                                setNewKeyName("")
+                                setNewKeyExpiry("")
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition ${
+                              issuingKeyForUserId === u.id
+                                ? "bg-violet-600/40 border-violet-400/50 text-white"
+                                : "bg-violet-600/20 hover:bg-violet-600/35 border-violet-500/30 text-violet-200"
+                            }`}
                           >
                             <KeyRound className="w-3.5 h-3.5" /> {L("Ключ", "Key")}
                           </button>
@@ -1424,33 +1728,171 @@ export function AdminView({
                     </div>
 
                     {u.id !== "admin" && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        {(
-                          [
-                            ["canUseSharedAccounts", L("Общие аккаунты", "Shared accounts")],
-                            ["canAddOwnAccounts", L("Свои аккаунты", "Own accounts")],
-                            ["canUseSandbox", L("Песочница", "Sandbox")],
-                            ["canUsePcBridge", "PC Bridge"],
-                          ] as const
-                        ).map(([permKey, label]) => {
-                          const on = Boolean(u.quotas[permKey])
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          {(
+                            [
+                              ["canUseSharedAccounts", L("Общие аккаунты", "Shared accounts")],
+                              ["canAddOwnAccounts", L("Свои аккаунты", "Own accounts")],
+                              ["canUseSandbox", L("Песочница", "Sandbox")],
+                              ["canUsePcBridge", "PC Bridge"],
+                            ] as const
+                          ).map(([permKey, label]) => {
+                            const on = Boolean(u.quotas[permKey])
+                            return (
+                              <button
+                                key={permKey}
+                                type="button"
+                                disabled={permBusy}
+                                onClick={() => handleToggleUserPermission(u, permKey, !on)}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer transition disabled:opacity-50 ${
+                                  on
+                                    ? "bg-white/[0.08] border-white/[0.16] text-zinc-100"
+                                    : "bg-[#090a10] border-white/[0.06] text-zinc-500 hover:text-zinc-300"
+                                }`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${on ? "bg-emerald-400" : "bg-zinc-600"}`} />
+                                <span>{label}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+
+                        {/* Monthly token limit control */}
+                        {(() => {
+                          const savedLimit = Number(u.quotas.maxMonthlyTokens || 0)
+                          const draftLimit =
+                            tokenLimitDrafts[u.id] !== undefined ? tokenLimitDrafts[u.id] : savedLimit
+                          const dirty = draftLimit !== savedLimit
+                          const used = Number(u.monthlyTokensUsed || 0)
+                          const pct =
+                            savedLimit > 0 ? Math.min(100, Math.round((used / savedLimit) * 100)) : 0
+                          const busy = savingTokenLimitUserId === u.id
                           return (
-                            <button
-                              key={permKey}
-                              type="button"
-                              disabled={permBusy}
-                              onClick={() => handleToggleUserPermission(u, permKey, !on)}
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer transition disabled:opacity-50 ${
-                                on
-                                  ? "bg-white/[0.08] border-white/[0.16] text-zinc-100"
-                                  : "bg-[#090a10] border-white/[0.06] text-zinc-500 hover:text-zinc-300"
-                              }`}
-                            >
-                              <span className={`w-1.5 h-1.5 rounded-full ${on ? "bg-emerald-400" : "bg-zinc-600"}`} />
-                              <span>{label}</span>
-                            </button>
+                            <div className="rounded-xl bg-[#090a10] border border-white/[0.06] px-3 py-2 space-y-1.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 text-[11px]">
+                                  <span className="text-zinc-400">
+                                    {L("Лимит токенов (мес):", "Monthly token limit:")}
+                                  </span>
+                                  <span className="font-mono text-zinc-200">
+                                    {formatCompactTokens(used)} /{" "}
+                                    {savedLimit > 0 ? formatCompactTokens(savedLimit) : "∞"}
+                                  </span>
+                                  {savedLimit > 0 && used >= savedLimit && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-medium">
+                                      {L("Исчерпан", "Reached")}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <TokenLimitStepper
+                                    compact
+                                    disabled={busy}
+                                    value={draftLimit}
+                                    onChange={(next) =>
+                                      setTokenLimitDrafts((prev) => ({ ...prev, [u.id]: next }))
+                                    }
+                                  />
+                                  {dirty && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => handleSaveUserTokenLimit(u, draftLimit)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      {busy ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Save className="w-3 h-3" />
+                                      )}
+                                      <span>{L("Сохранить", "Save")}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              {savedLimit > 0 && (
+                                <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${
+                                      pct >= 95
+                                        ? "bg-rose-500"
+                                        : pct >= 75
+                                          ? "bg-amber-400"
+                                          : "bg-violet-500"
+                                    }`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              )}
+                            </div>
                           )
-                        })}
+                        })()}
+
+                        {/* Inline new API key form with optional expiration */}
+                        {issuingKeyForUserId === u.id && (
+                          <div className="rounded-xl bg-violet-500/[0.07] border border-violet-500/30 p-3 space-y-2.5 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-violet-200 flex items-center gap-1.5">
+                                <KeyRound className="w-3.5 h-3.5" />
+                                {L("Выдать новый API-ключ", "Issue new API key")}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setIssuingKeyForUserId(null)}
+                                className="text-zinc-400 hover:text-white cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                              <div className="md:col-span-4">
+                                <label className="block text-[11px] text-zinc-400 mb-1">
+                                  {L("Название (опционально)", "Name (optional)")}
+                                </label>
+                                <input
+                                  value={newKeyName}
+                                  onChange={(e) => setNewKeyName(e.target.value)}
+                                  placeholder={`Key ${new Date().toLocaleDateString(locale)}`}
+                                  className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600"
+                                />
+                              </div>
+                              <div className="md:col-span-8">
+                                <label className="block text-[11px] text-zinc-400 mb-1">
+                                  {L("Срок истечения (опционально)", "Expiration (optional)")}
+                                </label>
+                                <KeyExpiryPicker
+                                  value={newKeyExpiry}
+                                  onChange={setNewKeyExpiry}
+                                  disabled={issuingKeyBusy}
+                                />
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={issuingKeyBusy}
+                                onClick={() => handleIssueKey(u.id, newKeyName, newKeyExpiry)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                              >
+                                {issuingKeyBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <KeyRound className="w-3.5 h-3.5" />
+                                )}
+                                <span>{L("Выдать ключ", "Issue key")}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={issuingKeyBusy}
+                                onClick={() => setIssuingKeyForUserId(null)}
+                                className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
+                              >
+                                {L("Отмена", "Cancel")}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1463,39 +1905,62 @@ export function AdminView({
                       <p className="text-xs text-zinc-500">{L("Нет активных ключей", "No active API keys")}</p>
                     ) : (
                       <div className="space-y-1.5">
-                        {u.apiKeys.map((k) => (
-                          <div
-                            key={k.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#090a10] border border-white/[0.05] px-3 py-2 text-xs font-mono"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-zinc-200">{k.keyPrefix}...</span>
-                              <span className="text-zinc-500 truncate">{k.name}</span>
-                              {k.revoked && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
-                                  REVOKED
-                                </span>
+                        {u.apiKeys.map((k) => {
+                          const expMs = k.expiresAt ? Date.parse(k.expiresAt) : NaN
+                          const isExpired = Number.isFinite(expMs) && expMs <= Date.now()
+                          return (
+                            <div
+                              key={k.id}
+                              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#090a10] border border-white/[0.05] px-3 py-2 text-xs font-mono ${
+                                k.revoked || isExpired ? "opacity-65" : ""
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                <span className="text-zinc-200">{k.keyPrefix}...</span>
+                                <span className="text-zinc-500 truncate">{k.name}</span>
+                                {k.revoked && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
+                                    REVOKED
+                                  </span>
+                                )}
+                                {!k.revoked && k.expiresAt && isExpired && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-sans">
+                                    <Clock className="w-2.5 h-2.5" />
+                                    {L("Истёк", "Expired")} {formatKeyExpiryDate(k.expiresAt, locale)}
+                                  </span>
+                                )}
+                                {!k.revoked && k.expiresAt && !isExpired && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/25 font-sans">
+                                    <Clock className="w-2.5 h-2.5" />
+                                    {L("До", "Until")} {formatKeyExpiryDate(k.expiresAt, locale)}
+                                  </span>
+                                )}
+                                {!k.revoked && !k.expiresAt && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-500 font-sans">
+                                    {L("Бессрочно", "No expiry")}
+                                  </span>
+                                )}
+                              </div>
+                              {!k.revoked && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await client.del(`/api/api-keys/${k.id}`)
+                                      toast.info(L("API-ключ отозван", "API key revoked"))
+                                      await loadAll()
+                                    } catch (err) {
+                                      toast.error(err, L("Не удалось отозвать ключ", "Failed to revoke key"))
+                                    }
+                                  }}
+                                  className="text-rose-400 hover:underline text-[11px] cursor-pointer"
+                                >
+                                  {L("Отозвать", "Revoke")}
+                                </button>
                               )}
                             </div>
-                            {!k.revoked && (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await client.del(`/api/api-keys/${k.id}`)
-                                    toast.info(L("API-ключ отозван", "API key revoked"))
-                                    await loadAll()
-                                  } catch (err) {
-                                    toast.error(err, L("Не удалось отозвать ключ", "Failed to revoke key"))
-                                  }
-                                }}
-                                className="text-rose-400 hover:underline text-[11px] cursor-pointer"
-                              >
-                                {L("Отозвать", "Revoke")}
-                              </button>
-                            )}
-                          </div>
-                        ))}
+                          )
+                        })}
                       </div>
                     )}
                   </div>

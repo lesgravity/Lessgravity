@@ -105,14 +105,14 @@ export function PlanTrackerWidget({ plan, isRunning, hasScrubRail = false }: Pla
       } z-30 pointer-events-none flex justify-end max-w-[calc(100%-1rem)]`}
     >
       <div
-        className={`pointer-events-auto rounded-2xl border backdrop-blur-xl shadow-2xl shadow-black/80 overflow-hidden transition-[width,border-color,background-color] duration-200 ${
+        className={`pointer-events-auto rounded-2xl border shadow-2xl shadow-black/80 overflow-hidden transition-[width,border-color,background-color] duration-200 ${
           collapsed ? "w-auto max-w-full sm:max-w-[340px]" : "w-full sm:w-[340px] max-w-full"
         } ${
           allCompleted
-            ? "border-emerald-400/35 bg-[#0e1514]/96"
+            ? "border-emerald-400/35 bg-[#0e1514]/98"
             : activeStep && isRunning
-              ? "border-white/[0.18] bg-[#13141c]/96"
-              : "border-white/[0.13] bg-[#121319]/96"
+              ? "border-white/[0.18] bg-[#13141c]/98"
+              : "border-white/[0.13] bg-[#121319]/98"
         }`}
       >
         <button

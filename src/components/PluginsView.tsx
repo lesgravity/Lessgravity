@@ -58,6 +58,7 @@ import { openExternalUrl } from "../utils/format"
 import { BootSplash } from "./BootSplash"
 import { IsolatedBoundary } from "./ErrorBoundary"
 import { confirmRequiredPluginRisk, isRequiredPlugin } from "../utils/plugin-risk"
+import { McpServersSection } from "./McpServersSection"
 
 interface PluginsViewProps {
   client: EngineApiClient
@@ -1143,7 +1144,7 @@ export function PluginsView({
             <Puzzle className="w-4 h-4 text-indigo-200" />
           </div>
           <h1 className="text-base font-bold text-white tracking-tight">
-            {L("Плагины и Харнессы", "Plugins & Harnesses")}
+            {L("Плагины, MCP и Харнессы", "Plugins, MCP & Harnesses")}
           </h1>
           <span className="px-2 py-0.5 rounded-md bg-white/[0.05] text-[10.5px] font-mono text-zinc-400">
             {L(
@@ -1689,6 +1690,16 @@ export function PluginsView({
               </div>
             )}
           </div>
+
+          {/* =================================================================
+              SECTION 1B: STANDALONE MCP SERVERS (DIRECT, WITHOUT PLUGINS)
+             ================================================================= */}
+          <McpServersSection
+            client={client}
+            isAdmin={isAdmin}
+            currentUserId={currentUserId}
+            searchQuery={searchQuery}
+          />
 
           {/* =================================================================
               SECTION 2: INSTALLED HARNESSES (CONTAINER CARDS WITH NESTED PLUGINS)

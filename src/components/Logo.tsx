@@ -532,11 +532,7 @@ export function AccountApiBillingView({
   const budgetUsedPct = budget && budget > 0 ? Math.min(100, Math.round((spentUsd / budget) * 100)) : null
   const rl = billing?.rateLimit
   const hasRateLimits = Boolean(
-    rl &&
-      (rl.requestsLimit != null ||
-        rl.requestsRemaining != null ||
-        rl.tokensLimit != null ||
-        rl.tokensRemaining != null)
+    rl && (rl.tokensLimit != null || rl.tokensRemaining != null)
   )
 
   const balanceColor =
@@ -643,15 +639,9 @@ export function AccountApiBillingView({
         </div>
       )}
 
-      {/* Live Upstream Rate Limits (RPM / TPM) */}
+      {/* Live Upstream Token Rate Limits (TPM) */}
       {hasRateLimits && rl && (
         <div className="pt-2 border-t border-white/[0.05] flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-zinc-400">
-          {(rl.requestsRemaining != null || rl.requestsLimit != null) && (
-            <span className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.06]">
-              RPM: {rl.requestsRemaining ?? "—"}
-              {rl.requestsLimit != null ? `/${rl.requestsLimit}` : ""}
-            </span>
-          )}
           {(rl.tokensRemaining != null || rl.tokensLimit != null) && (
             <span className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.06]">
               TPM: {rl.tokensRemaining != null ? formatTokens(rl.tokensRemaining) : "—"}
