@@ -9,12 +9,14 @@ import {
   Clock,
   Copy,
   Cpu,
+  Download,
   FilePenLine,
   FilePlus2,
   FileText,
   FolderOpen,
   GitFork,
   Globe,
+  Image as ImageIcon,
   Layers,
   ListTodo,
   Loader2,
@@ -31,7 +33,7 @@ import {
 import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency } from "../api"
 import { readLocalUiPreferences, type UiPreferences } from "../theme"
 import type { SessionMessage } from "../types"
-import { copyText, downloadFromSrc, openContextMenu } from "./ContextMenu"
+import { copyImageFromSrc, copyText, downloadFromSrc, openContextMenu } from "./ContextMenu"
 import { MarkdownContent } from "./MarkdownContent"
 import { getLang, getLocale, tr, useI18n } from "../i18n"
 
@@ -132,6 +134,8 @@ export interface TurnWorkSummary {
   commandsRun: number
   commandsFailed: number
   readsCount: number
+  stepsCount: number
+  errorsCount: number
 }
 
 export interface TurnExecutionMetrics {
@@ -240,6 +244,16 @@ function pluralFiles(n: number): string {
   if (mod10 === 1) return `${n} файл`
   if (mod10 >= 2 && mod10 <= 4) return `${n} файла`
   return `${n} файлов`
+}
+
+function pluralErrors(n: number): string {
+  if (getLang() === "en") return `${n} ${n === 1 ? "error" : "errors"}`
+  const mod100 = n % 100
+  const mod10 = n % 10
+  if (mod100 >= 11 && mod100 <= 14) return `${n} ошибок`
+  if (mod10 === 1) return `${n} ошибка`
+  if (mod10 >= 2 && mod10 <= 4) return `${n} ошибки`
+  return `${n} ошибок`
 }
 
 function safeParseJson(raw: string | null | undefined): Record<string, unknown> | null {
@@ -996,6 +1010,11 @@ function describeToolAction(
       } else if (typeof res.exitCode === "number") {
         failed = res.exitCode !== 0
         summary = `exit ${res.exitCode}`
+      } else if (
+        res.mode === "media" ||
+        (res.data && typeof res.data === "object" && (res.data as Record<string, unknown>).mode === "media")
+      ) {
+        summary = ""
       } else if (typeof res.bytes === "number") {
         summary = `${res.bytes} ${tr("Б", "B")}`
       } else if (typeof res.content === "string") {
@@ -1084,6 +1103,8 @@ function extractTurnWorkSummary(
   let commandsRun = 0
   let commandsFailed = 0
   let readsCount = 0
+  let stepsCount = 0
+  let errorsCount = 0
 
   // Prefer authoritative pre-turn -> post-turn sandbox diff stored by the Engine (covers ALL tools, shell, patches, scripts, subagents).
   let authoritativeChanges: Array<Record<string, unknown>> | null = null
@@ -1132,7 +1153,12 @@ function extractTurnWorkSummary(
     if (s.kind !== "tool" || s.status === "running" || s.status === "pending") continue
     const args = safeParseJson(s.argsRaw) || {}
     const res = safeParseJson(s.resultRaw)
-    const isFailed = s.status === "error" || res?.ok === false
+    const isFailed =
+      s.status === "error" ||
+      res?.ok === false ||
+      (typeof res?.exitCode === "number" && res.exitCode !== 0)
+    stepsCount++
+    if (isFailed) errorsCount++
 
     if (COMMAND_TOOL_NAMES.has(s.toolName)) {
       commandsRun++
@@ -1285,6 +1311,8 @@ function extractTurnWorkSummary(
     commandsRun,
     commandsFailed,
     readsCount,
+    stepsCount,
+    errorsCount,
   }
 }
 
@@ -2128,6 +2156,14 @@ const LiveThinkingPulse = memo(function LiveThinkingPulse({
   )
 })
 
+interface StepMediaPreview {
+  mimeType: string
+  dataUrl?: string
+  path?: string
+  size?: number
+  isPc?: boolean
+}
+
 interface StructuredStepView {
   command?: {
     cmd: string
@@ -2136,6 +2172,7 @@ interface StructuredStepView {
     output?: string
     durationMs?: number
   }
+  media?: StepMediaPreview
   fileBody?: {
     label: string
     path?: string
@@ -2147,6 +2184,263 @@ interface StructuredStepView {
     total?: number
   }
   errorText?: string
+}
+
+function extractStepMediaPreview(step: Extract<TimelineStep, { kind: "tool" }>): StepMediaPreview | null {
+  if (!step.resultRaw) return null
+  if (
+    !step.resultRaw.includes('"media"') &&
+    !step.resultRaw.includes('"mode":"media"') &&
+    !step.resultRaw.includes('"mode": "media"') &&
+    !step.resultRaw.includes("Visual media loaded natively")
+  ) {
+    return null
+  }
+  const args = safeParseJson(step.argsRaw) || {}
+  const res = safeParseJson(step.resultRaw)
+  if (!res) return null
+  const resData =
+    res.data && typeof res.data === "object" && !Array.isArray(res.data)
+      ? (res.data as Record<string, unknown>)
+      : null
+  const rawMedia =
+    (resData?.media && typeof resData.media === "object" ? (resData.media as Record<string, unknown>) : null) ||
+    (res.media && typeof res.media === "object" ? (res.media as Record<string, unknown>) : null)
+  const contentStr =
+    (typeof resData?.content === "string" && resData.content) ||
+    (typeof res.content === "string" && res.content) ||
+    ""
+  const isMediaMode = resData?.mode === "media" || res.mode === "media"
+  const placeholderMatch = contentStr.match(
+    /\[(?:Visual )?media loaded natively[^:]*:\s*(.+?)\s*\(([^,)]+)(?:,\s*[^)]+)?\)\]/i
+  )
+  if (!rawMedia && !isMediaMode && !placeholderMatch) return null
+  const mimeType =
+    (typeof rawMedia?.mimeType === "string" && rawMedia.mimeType.trim()) ||
+    (placeholderMatch?.[2]?.trim() || "application/octet-stream")
+  const dataUrl =
+    typeof rawMedia?.dataUrl === "string" && rawMedia.dataUrl.startsWith("data:")
+      ? rawMedia.dataUrl
+      : undefined
+  const path =
+    (typeof resData?.path === "string" && resData.path) ||
+    (typeof res.path === "string" && res.path) ||
+    pickArgStr(args, "path", "filename", "file_path") ||
+    placeholderMatch?.[1]?.trim() ||
+    undefined
+  const size =
+    typeof resData?.size === "number"
+      ? resData.size
+      : typeof res.size === "number"
+        ? res.size
+        : undefined
+  return {
+    mimeType,
+    dataUrl,
+    path,
+    size,
+    isPc: step.isPc,
+  }
+}
+
+function ToolMediaPreviewCard({
+  media,
+  compact = false,
+  onOpenLightbox,
+  onOpenFile,
+}: {
+  media: StepMediaPreview
+  compact?: boolean
+  onOpenLightbox?: (img: { src: string; name: string }) => void
+  onOpenFile?: (path: string, isPc?: boolean) => void
+}) {
+  const { L } = useI18n()
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(media.dataUrl || null)
+  const [resolvedMime, setResolvedMime] = useState<string>(media.mimeType)
+  const [loadingDisk, setLoadingDisk] = useState(false)
+  const [diskFailed, setDiskFailed] = useState(false)
+
+  useEffect(() => {
+    if (media.dataUrl) {
+      setResolvedSrc(media.dataUrl)
+      setResolvedMime(media.mimeType)
+      setDiskFailed(false)
+      return
+    }
+    if (!media.path || !media.isPc || !window.lessgravityDesktop?.readLocalFile) return
+    let cancelled = false
+    setLoadingDisk(true)
+    window.lessgravityDesktop
+      .readLocalFile({ rawPath: media.path })
+      .then((res) => {
+        if (cancelled) return
+        if (res.ok && res.base64) {
+          const mime = res.mimeType || media.mimeType || "application/octet-stream"
+          setResolvedMime(mime)
+          setResolvedSrc(`data:${mime};base64,${res.base64}`)
+          setDiskFailed(false)
+        } else {
+          setDiskFailed(true)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDiskFailed(true)
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDisk(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [media.dataUrl, media.path, media.isPc, media.mimeType])
+
+  const fileName = media.path ? media.path.split(/[\\/]/).filter(Boolean).pop() || media.path : "media"
+  const isImage = resolvedMime.startsWith("image/")
+  const isVideo = resolvedMime.startsWith("video/")
+  const isAudio = resolvedMime.startsWith("audio/")
+  const isPdf = resolvedMime === "application/pdf"
+
+  if (compact) {
+    if (!isImage || !resolvedSrc) return null
+    return (
+      <div className="border-t border-white/[0.05] bg-[#07080f]/80 px-2.5 py-2 flex items-center">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            if (onOpenLightbox) {
+              onOpenLightbox({ src: resolvedSrc, name: fileName })
+            } else if (media.path && onOpenFile) {
+              onOpenFile(media.path, media.isPc)
+            }
+          }}
+          onContextMenu={(event) =>
+            openContextMenu(
+              event,
+              [
+                {
+                  label: L("Копировать изображение", "Copy image"),
+                  icon: <Copy className="w-3.5 h-3.5" />,
+                  onSelect: () => copyImageFromSrc(resolvedSrc),
+                },
+                {
+                  label: L("Скачать", "Download"),
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  onSelect: () => downloadFromSrc(resolvedSrc, fileName),
+                },
+              ],
+              { title: fileName }
+            )
+          }
+          className="group/thumb relative rounded-lg overflow-hidden border border-white/[0.1] bg-black/40 hover:border-white/[0.25] transition cursor-zoom-in shrink-0"
+          title={fileName}
+        >
+          <img
+            src={resolvedSrc}
+            alt={fileName}
+            className="h-20 max-w-[180px] object-contain block"
+          />
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="rounded-lg border border-white/[0.08] bg-[#06070d] overflow-hidden font-sans p-2.5">
+        {loadingDisk && !resolvedSrc && (
+          <div className="flex items-center gap-2 text-xs text-zinc-400 py-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" />
+          </div>
+        )}
+
+        {isImage && resolvedSrc && (
+          <div className="flex flex-col items-start gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenLightbox) {
+                  onOpenLightbox({ src: resolvedSrc, name: fileName })
+                } else if (media.path && onOpenFile) {
+                  onOpenFile(media.path, media.isPc)
+                }
+              }}
+              onContextMenu={(event) =>
+                openContextMenu(
+                  event,
+                  [
+                    {
+                      label: L("Копировать изображение", "Copy image"),
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => copyImageFromSrc(resolvedSrc),
+                    },
+                    {
+                      label: L("Скачать", "Download"),
+                      icon: <Download className="w-3.5 h-3.5" />,
+                      onSelect: () => downloadFromSrc(resolvedSrc, fileName),
+                    },
+                  ],
+                  { title: fileName }
+                )
+              }
+              className="rounded-lg overflow-hidden border border-white/[0.1] bg-black/50 hover:border-white/[0.25] transition cursor-zoom-in"
+              title={fileName}
+            >
+              <img
+                src={resolvedSrc}
+                alt={fileName}
+                className="max-h-[420px] max-w-full object-contain block"
+              />
+            </button>
+          </div>
+        )}
+
+        {isVideo && resolvedSrc && (
+          <video
+            src={resolvedSrc}
+            controls
+            preload="metadata"
+            className="max-h-[380px] max-w-full rounded-lg border border-white/[0.1] bg-black"
+          />
+        )}
+
+        {isAudio && resolvedSrc && (
+          <audio src={resolvedSrc} controls className="w-full max-w-md" />
+        )}
+
+        {isPdf && (
+          <div className="flex items-center justify-between gap-3 py-1 text-xs text-zinc-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <FileText className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="truncate font-mono">{fileName}</span>
+            </div>
+            {resolvedSrc && (
+              <a
+                href={resolvedSrc}
+                download={fileName}
+                className="px-2 py-1 rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-[11px] text-zinc-100 shrink-0"
+              >
+                {L("Скачать PDF", "Download PDF")}
+              </a>
+            )}
+          </div>
+        )}
+
+        {!resolvedSrc && !loadingDisk && diskFailed && (
+          <div className="flex items-center gap-2 text-xs text-zinc-400 py-1">
+            <ImageIcon className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+            <span className="truncate font-mono">{fileName}</span>
+          </div>
+        )}
+    </div>
+  )
+}
+
+function sanitizeJsonForDisplay(raw: string): string {
+  if (!raw || !raw.includes("data:")) return raw
+  return raw.replace(/"data:([^";]+);base64,[A-Za-z0-9+/=]{120,}"/g, (m, mime: string) => {
+    const approxKb = Math.max(1, Math.round((m.length * 0.75) / 1024))
+    return `"[inline ${mime} · ~${approxKb} KB]"`
+  })
 }
 
 function extractStructuredStepView(
@@ -2204,8 +2498,14 @@ function extractStructuredStepView(
     }
   }
 
+  // 1.5 Multimodal media preview (images, video, audio, PDF sent natively to LLM)
+  const stepMedia = extractStepMediaPreview(step)
+  if (stepMedia) {
+    view.media = stepMedia
+  }
+
   // 2. File reads / temp writes / web fetch content
-  if (!view.command) {
+  if (!view.command && !view.media) {
     const readContent =
       (typeof resData?.content === "string" && resData.content) ||
       (typeof res?.content === "string" && res.content) ||
@@ -2324,6 +2624,7 @@ interface AgentTurnCardProps {
   onDelete?: (msg: SessionMessage) => void
   onFork?: (msg: SessionMessage) => void
   onOpenFile?: (path: string, isPc?: boolean) => void
+  onOpenLightbox?: (img: { src: string; name: string }) => void
   onInspectSubagent?: (subagentId: string) => void
 }
 
@@ -2362,6 +2663,7 @@ const AgentTurnCardInner = function AgentTurnCard({
   onDelete,
   onFork,
   onOpenFile,
+  onOpenLightbox,
   onInspectSubagent,
 }: AgentTurnCardProps) {
   const { L, locale } = useI18n()
@@ -2857,6 +3159,8 @@ const AgentTurnCardInner = function AgentTurnCard({
                   const stepOpen = Boolean(expandedSteps[step.id])
                   const stepDiff = stepOpen && step.kind === "tool" ? extractStepDiff(step.argsRaw, step.toolName) : null
                   const structuredView = stepOpen && step.kind === "tool" ? extractStructuredStepView(step) : null
+                  const collapsedMedia =
+                    !stepOpen && step.kind === "tool" ? extractStepMediaPreview(step) : null
 
                   if (step.kind === "thinking") {
                     return (
@@ -3022,6 +3326,16 @@ const AgentTurnCardInner = function AgentTurnCard({
                           <Brain className="w-3 h-3 text-violet-400/80 shrink-0 mt-0.5" />
                           <span className="line-clamp-2 break-words">{step.reason}</span>
                         </div>
+                      )}
+
+                      {/* Compact visual preview right under collapsed media-read steps so you see what the AI sees immediately */}
+                      {collapsedMedia && !stepOpen && (
+                        <ToolMediaPreviewCard
+                          media={collapsedMedia}
+                          compact
+                          onOpenLightbox={onOpenLightbox}
+                          onOpenFile={onOpenFile}
+                        />
                       )}
 
                       {/* Live streaming preview while the model is still typing code / command / unrecognized raw args */}
@@ -3273,8 +3587,17 @@ const AgentTurnCardInner = function AgentTurnCard({
                             </div>
                           )}
 
+                          {/* Multimodal visual/audio/video/PDF preview (what the AI actually sees!) */}
+                          {structuredView?.media && (
+                            <ToolMediaPreviewCard
+                              media={structuredView.media}
+                              onOpenLightbox={onOpenLightbox}
+                              onOpenFile={onOpenFile}
+                            />
+                          )}
+
                           {/* Structured File Content (when not already shown by DiffLines) */}
-                          {!stepDiff && structuredView?.fileBody && (
+                          {!stepDiff && !structuredView?.media && structuredView?.fileBody && (
                             <div className="rounded-lg border border-white/[0.07] bg-[#05060b] overflow-hidden">
                               <div className="px-2.5 py-1 border-b border-white/[0.06] bg-white/[0.02] text-[10px] text-zinc-400 flex items-center justify-between gap-2">
                                 <span>{structuredView.fileBody.label}</span>
@@ -3308,6 +3631,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                             open={
                               !stepDiff &&
                               !structuredView?.command &&
+                              !structuredView?.media &&
                               !structuredView?.fileBody &&
                               !structuredView?.listItems &&
                               !liveStreamSnippet
@@ -3366,7 +3690,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                                             icon: <Copy className="w-3.5 h-3.5" />,
                                             onSelect: () =>
                                               copyText(
-                                                prettyJson(step.resultRaw ?? ""),
+                                                prettyJson(sanitizeJsonForDisplay(step.resultRaw ?? "")),
                                                 L("Результат скопирован", "Result copied")
                                               ),
                                           },
@@ -3376,7 +3700,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                                     }
                                     className="text-zinc-300 overflow-x-auto max-h-52 whitespace-pre-wrap"
                                   >
-                                    {prettyJson(step.resultRaw)}
+                                    {prettyJson(sanitizeJsonForDisplay(step.resultRaw))}
                                   </pre>
                                 </div>
                               )}
@@ -3480,17 +3804,14 @@ const AgentTurnCardInner = function AgentTurnCard({
                   </span>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-zinc-500">
-                {ws.readsCount > 0 && (
-                  <span>{L("чтений:", "reads:")} {ws.readsCount}</span>
-                )}
-                {ws.commandsRun > 0 && (
-                  <span className={ws.commandsFailed > 0 ? "text-amber-300" : "text-zinc-400"}>
-                    {L("команд:", "commands:")} {ws.commandsRun}
-                    {ws.commandsFailed > 0 ? ` (${L("ошибок:", "failed:")} ${ws.commandsFailed})` : ""}
-                  </span>
-                )}
-              </div>
+              {ws.stepsCount > 0 && (
+                <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono text-zinc-400">
+                  <span>{pluralSteps(ws.stepsCount)}</span>
+                  {ws.errorsCount > 0 && (
+                    <span className="text-rose-400">({pluralErrors(ws.errorsCount)})</span>
+                  )}
+                </div>
+              )}
             </div>
 
             {ws.files.length > 0 && (
@@ -3648,7 +3969,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                 type="button"
                 disabled={Boolean(isBusy)}
                 onClick={() => onRevert(revertAnchor)}
-                className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
+                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
                 title={L(
                   "Откатить диалог до этого шага и вернуть изменения файлов в песочнице",
                   "Revert conversation to this step and roll back sandbox file changes"
@@ -3697,6 +4018,7 @@ export const AgentTurnCard = memo(AgentTurnCardInner, (prev, next) => {
     prev.onDelete !== next.onDelete ||
     prev.onFork !== next.onFork ||
     prev.onOpenFile !== next.onOpenFile ||
+    prev.onOpenLightbox !== next.onOpenLightbox ||
     prev.onInspectSubagent !== next.onInspectSubagent
   ) {
     return false

@@ -130,46 +130,77 @@ function detectClickablePath(
     return { path: raw, target: "sandbox" }
   }
   if (
-    /^\/(?:Users|home|Applications|Volumes|private|opt|var|tmp)\/[^\s"'<>]+$/i.test(raw) ||
-    /^~\/[^\s"'<>]+$/.test(raw) ||
-    /^[a-zA-Z]:[\\/][^\s"'<>]+$/.test(raw)
+    /^\/(?:Users|home|Applications|Volumes|private|opt|var|tmp)\/[^"'<>|\r\n\t]+$/i.test(raw) ||
+    /^~\/[^"'<>|\r\n\t]+$/.test(raw) ||
+    /^[a-zA-Z]:[\\/][^"'<>|\r\n\t]+$/.test(raw)
   ) {
-    return { path: raw, target: "pc" }
+    // Reject obvious multi-word shell commands accidentally wrapped in backticks (e.g. "/Users/a/app --flag arg")
+    if (!/\s--?[a-zA-Z0-9]|\s[|&;><]/.test(raw)) {
+      return { path: raw, target: "pc" }
+    }
   }
   if (raw === "temp" || /^temp\/[^\s"'<>]+$/i.test(raw)) {
     return { path: raw, target: "sandbox" }
   }
-  // Relative file path with directory separator and recognizable extension (no spaces)
-  if (!/\s/.test(raw) && raw.includes("/") && !raw.startsWith("/") && CLICKABLE_FILE_EXT_RE.test(raw)) {
+  // Relative file path with directory separator and recognizable extension (allows single spaces inside folder/file names)
+  if (
+    !/\s--?[a-zA-Z0-9]|\s[|&;><]|[\r\n\t]/.test(raw) &&
+    raw.includes("/") &&
+    !raw.startsWith("/") &&
+    CLICKABLE_FILE_EXT_RE.test(raw)
+  ) {
     return { path: raw, target: "auto" }
   }
   return null
 }
 
 /**
- * Converts bare host/sandbox paths in prose (outside code blocks, inline code, and existing links)
- * into clickable Markdown links so paths like `/Applications/Lessgravity.app`, `/Users/...`,
- * or `/workspace/...` always open directly on click even if a model forgot Markdown link syntax.
+ * Percent-encodes raw spaces inside Markdown `(file:///...)`, `(pc://...)`, or `(sandbox:///...)`
+ * link destinations outside code blocks, because CommonMark rejects unencoded spaces in `[label](url)`!
  */
-function autoLinkBarePaths(md: string): string {
-  if (!md || (!md.includes("/") && !md.includes(":\\"))) return md
-  const parts = md.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|\[[^\]]*\]\([^)]+\))/g)
+function encodeLocalLinkSpaces(md: string): string {
+  if (!md || !/(?:file|pc|sandbox):\/\//i.test(md)) return md
+  const parts = md.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g)
   return parts
     .map((segment, idx) => {
       if (idx % 2 === 1) return segment
       return segment.replace(
-        /(^|[\s([{"'«—–])((?:\/(?:Users|home|Applications|Volumes|opt|var|tmp|workspace)\/[^\s)\]}"'»,;:!?]+|~\/[^\s)\]}"'»,;:!?]+))/g,
-        (full, prefix: string, rawPath: string) => {
-          const cleanPath = rawPath.replace(/[.,;:]+$/, "")
-          const trailing = rawPath.slice(cleanPath.length)
-          if (!cleanPath || cleanPath.length < 4) return full
-          const encoded = encodeURI(cleanPath)
-          const href = cleanPath.startsWith("/workspace/")
-            ? `sandbox:///${cleanPath.slice("/workspace/".length)}`
-            : `file://${encoded}`
-          return `${prefix}[${cleanPath}](${href})${trailing}`
+        /(\[[^\]]+\]\()((?:file|pc|sandbox):\/\/[^\r\n)]+)(\))/gi,
+        (full, open: string, href: string, close: string) => {
+          if (!/\s/.test(href)) return full
+          return `${open}${href.replace(/ /g, "%20")}${close}`
         }
       )
+    })
+    .join("")
+}
+
+/**
+ * Converts bare host/sandbox paths in prose (outside code blocks, inline code, and existing links)
+ * into clickable Markdown links so paths like `/Applications/Lessgravity.app`,
+ * `/Users/artem/CoDe/IT/nintendo switch/file.jpg`, or `/workspace/...` always open directly on click.
+ */
+function autoLinkBarePaths(md: string): string {
+  const normalized = encodeLocalLinkSpaces(md)
+  if (!normalized || (!normalized.includes("/") && !normalized.includes(":\\"))) return normalized
+  const parts = normalized.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|\[[^\]]*\]\([^)]+\))/g)
+  // Matches path segments, allowing internal spaces inside directory segments that continue with `/`
+  // (e.g. `/Users/artem/CoDe/IT/nintendo switch/live_test_shots/09.jpg`) or end in a known extension.
+  const barePathRe =
+    /(^|[\s([{"'«—–])((?:\/(?:Users|home|Applications|Volumes|opt|var|tmp|workspace)\/|~\/)(?:[^\s)\]}"'»,;:!?/]+(?: [a-zA-Z0-9._-]+(?=\/|\.(?:[a-zA-Z0-9]{1,8})(?:$|[\s)\]}"'»,;:!?])))*\/)*[^\s)\]}"'»,;:!?/]+(?: [a-zA-Z0-9._-]+\.(?:[a-zA-Z0-9]{1,8}))?)/g
+  return parts
+    .map((segment, idx) => {
+      if (idx % 2 === 1) return segment
+      return segment.replace(barePathRe, (full, prefix: string, rawPath: string) => {
+        const cleanPath = rawPath.replace(/[.,;:]+$/, "")
+        const trailing = rawPath.slice(cleanPath.length)
+        if (!cleanPath || cleanPath.length < 4) return full
+        const encoded = encodeURI(cleanPath)
+        const href = cleanPath.startsWith("/workspace/")
+          ? `sandbox:///${encodeURI(cleanPath.slice("/workspace/".length))}`
+          : `file://${encoded}`
+        return `${prefix}[${cleanPath}](${href})${trailing}`
+      })
     })
     .join("")
 }

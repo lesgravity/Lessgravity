@@ -32,7 +32,12 @@ import { useIsMobile } from "../hooks/useIsMobile"
 import { readLocalUiPreferences, type UiPreferences } from "../theme"
 import { toast } from "../toast"
 import { downloadBlob, downloadTextFile } from "../utils/format"
-import { resolveLocalWorkingFolder, setLocalProjectFolder, setLocalSessionFolder } from "../utils/local-folders"
+import {
+  getLocalProjectFolder,
+  resolveLocalWorkingFolder,
+  setLocalProjectFolder,
+  setLocalSessionFolder,
+} from "../utils/local-folders"
 import {
   copyImageFromSrc,
   copyText,
@@ -274,6 +279,7 @@ export function WorkspaceView({
   const [historyCursor, setHistoryCursor] = useState<number>(-1)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const draftsRef = useRef<Record<string, string>>({})
+  const attachmentDraftsRef = useRef<Record<string, ChatAttachment[]>>({})
   const prevSessionIdRef = useRef<string | null>(null)
   const isNearBottomRef = useRef(true)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -458,14 +464,15 @@ export function WorkspaceView({
     [messages]
   )
 
-  // Preserve per-session drafts when switching sessions
+  // Preserve per-session text & media drafts when switching sessions
   useEffect(() => {
-    const prevId = prevSessionIdRef.current
-    if (prevId && prevId !== activeSessionId) {
-      draftsRef.current[prevId] = prompt
-    }
-    if (activeSessionId && prevId !== activeSessionId) {
-      setPrompt(draftsRef.current[activeSessionId] || "")
+    const prevKey = prevSessionIdRef.current || "__new__"
+    const nextKey = activeSessionId || "__new__"
+    if (prevKey !== nextKey) {
+      draftsRef.current[prevKey] = prompt
+      attachmentDraftsRef.current[prevKey] = pendingAttachments
+      setPrompt(draftsRef.current[nextKey] || "")
+      setPendingAttachments(attachmentDraftsRef.current[nextKey] || [])
       setUndoEnhancePrompt(null)
       setHistoryCursor(-1)
       setRunStartedAt(null)
@@ -2014,11 +2021,26 @@ export function WorkspaceView({
   async function handleCreateSession(projectId?: string | null) {
     try {
       const proj = projectId ? projects.find((p) => p.id === projectId) : null
+      const desktop = !!window.lessgravityDesktop
+      const localProjFolder = desktop && projectId ? getLocalProjectFolder(client.baseUrl, projectId) : ""
+      const effectiveWorkingDir = localProjFolder || proj?.rootPath || undefined
+      const hasPc = desktop && !!pcBridgeState?.clientId
+      const createClientCtx: RequestClientContext | undefined = hasPc
+        ? {
+            clientType: "desktop",
+            pcId: pcBridgeState?.clientId,
+            pcHostname: pcBridgeState?.hostname,
+            pcPlatform: pcBridgeState?.platform,
+            pcArch: pcBridgeState?.arch,
+            ...(effectiveWorkingDir ? { localWorkingDir: effectiveWorkingDir } : {}),
+          }
+        : undefined
       const res = await client.post<{ session: AgentSession }>("/api/sessions", {
         projectId: projectId ?? null,
         model: proj?.defaultModel || selectedModel,
         permissionMode: proj?.defaultPermissionMode || permissionMode,
-        workingDir: proj?.rootPath || undefined,
+        workingDir: effectiveWorkingDir,
+        ...(createClientCtx ? { clientContext: createClientCtx } : {}),
       })
       setSessions((prev) => [res.session, ...prev])
       if (projectId) {
@@ -2042,25 +2064,47 @@ export function WorkspaceView({
     localFolder: string | null
   }) {
     const { localFolder, ...serverFields } = payload
+    const pcSync =
+      localFolder !== null && pcBridgeState?.clientId
+        ? { pcId: pcBridgeState.clientId, localFolder }
+        : {}
     if (payload.id) {
       if (localFolder !== null) setLocalProjectFolder(client.baseUrl, payload.id, localFolder)
-      await client.patch(`/api/projects/${payload.id}`, serverFields)
+      await client.patch(`/api/projects/${payload.id}`, { ...serverFields, ...pcSync })
       toast.success(tr(`Проект «${payload.name}» обновлён`, `Project "${payload.name}" updated`))
       await loadSessionsAndModels()
       return
     }
 
-    const created = await client.post<{ project: AgentProject }>("/api/projects", serverFields)
+    const created = await client.post<{ project: AgentProject }>("/api/projects", {
+      ...serverFields,
+      ...pcSync,
+    })
     if (localFolder !== null) setLocalProjectFolder(client.baseUrl, created.project.id, localFolder)
     toast.success(tr(`Проект «${payload.name}» создан`, `Project "${payload.name}" created`))
     await loadSessionsAndModels()
 
     // Auto-create the first session so a freshly created project opens straight into a ready chat.
     try {
+      const effectiveDir = (localFolder ?? payload.rootPath ?? "").trim() || undefined
+      const hasPc = !!window.lessgravityDesktop && !!pcBridgeState?.clientId
       const res = await client.post<{ session: AgentSession }>("/api/sessions", {
         projectId: created.project.id,
         model: payload.defaultModel || selectedModel,
         permissionMode: payload.defaultPermissionMode || permissionMode,
+        ...(effectiveDir ? { workingDir: effectiveDir } : {}),
+        ...(hasPc
+          ? {
+              clientContext: {
+                clientType: "desktop",
+                pcId: pcBridgeState?.clientId,
+                pcHostname: pcBridgeState?.hostname,
+                pcPlatform: pcBridgeState?.platform,
+                pcArch: pcBridgeState?.arch,
+                ...(effectiveDir ? { localWorkingDir: effectiveDir } : {}),
+              },
+            }
+          : {}),
       })
       setSessions((prev) => [res.session, ...prev.filter((s) => s.id !== res.session.id)])
       setCollapsedProjects((prev) => ({ ...prev, [created.project.id]: false }))
@@ -2099,7 +2143,22 @@ export function WorkspaceView({
   ) {
     const { localFolder, ...serverFields } = payload
     if (localFolder !== null) setLocalSessionFolder(client.baseUrl, sessionId, localFolder)
-    await client.patch(`/api/sessions/${sessionId}`, serverFields)
+    const hasPc = !!window.lessgravityDesktop && !!pcBridgeState?.clientId
+    const patchClientCtx: RequestClientContext | undefined =
+      localFolder !== null && hasPc
+        ? {
+            clientType: "desktop",
+            pcId: pcBridgeState?.clientId,
+            pcHostname: pcBridgeState?.hostname,
+            pcPlatform: pcBridgeState?.platform,
+            pcArch: pcBridgeState?.arch,
+            localWorkingDir: localFolder,
+          }
+        : undefined
+    await client.patch(`/api/sessions/${sessionId}`, {
+      ...serverFields,
+      ...(patchClientCtx ? { clientContext: patchClientCtx } : {}),
+    })
     toast.success(tr("Настройки сессии сохранены", "Session settings saved"))
     await loadSessionsAndModels()
     if (sessionId === activeSessionId) {
@@ -2110,6 +2169,8 @@ export function WorkspaceView({
   async function handleDeleteSession(id: string) {
     try {
       await client.del(`/api/sessions/${id}`)
+      delete draftsRef.current[id]
+      delete attachmentDraftsRef.current[id]
       setSessions((prev) => prev.filter((s) => s.id !== id))
       if (activeSessionId === id) {
         sessionLoadSeqRef.current += 1
@@ -2138,6 +2199,10 @@ export function WorkspaceView({
         { sessionIds: cleanIds }
       )
       const deletedSet = new Set(res.deletedIds?.length ? res.deletedIds : cleanIds)
+      for (const delId of deletedSet) {
+        delete draftsRef.current[delId]
+        delete attachmentDraftsRef.current[delId]
+      }
       const remaining = sessions.filter((s) => !deletedSet.has(s.id))
       setSessions(remaining)
       if (activeSessionId && deletedSet.has(activeSessionId)) {
@@ -2271,8 +2336,9 @@ export function WorkspaceView({
         startedAt: now,
       })
     }
+    let sid = activeSessionId
     try {
-      let sid = activeSessionId
+      const hadSessionBefore = Boolean(sid)
       if (!sid) {
         const created = await client.post<{ session: AgentSession }>("/api/sessions", {
           model: selectedModel,
@@ -2280,12 +2346,18 @@ export function WorkspaceView({
           ...(selectedHarness !== "vanilla" ? { harnessTarget: selectedHarnessTarget } : {}),
         })
         sid = created.session.id
+        delete draftsRef.current["__new__"]
+        if (!overrideAttachments) delete attachmentDraftsRef.current["__new__"]
         setSessions((prev) => [created.session, ...prev])
         setActiveSessionId(sid)
       }
       setPrompt("")
       setUndoEnhancePrompt(null)
-      if (!overrideAttachments) setPendingAttachments([])
+      if (!overrideAttachments) {
+        setPendingAttachments([])
+        if (sid) delete attachmentDraftsRef.current[sid]
+        if (!hadSessionBefore) delete attachmentDraftsRef.current["__new__"]
+      }
       if (sid) delete draftsRef.current[sid]
       setHistoryCursor(-1)
       scrollToBottomSticky(false)
@@ -2326,7 +2398,12 @@ export function WorkspaceView({
         setRunStartedAt(null)
       }
       if (!overrideAttachments && attachmentsToSend.length > 0) {
-        setPendingAttachments(attachmentsToSend)
+        const targetKey = sid || "__new__"
+        if ((activeSessionIdRef.current || "__new__") === targetKey) {
+          setPendingAttachments(attachmentsToSend)
+        } else {
+          attachmentDraftsRef.current[targetKey] = attachmentsToSend
+        }
       }
       toast.error(err, tr("Не удалось отправить сообщение", "Failed to send message"))
     } finally {
@@ -2483,8 +2560,9 @@ export function WorkspaceView({
     const attachmentsToSend = pendingAttachments
     if (!text && attachmentsToSend.length === 0) return
     setSending(true)
+    let sid = activeSessionId
     try {
-      let sid = activeSessionId
+      const hadSessionBefore = Boolean(sid)
       if (!sid) {
         const created = await client.post<{ session: AgentSession }>("/api/sessions", {
           model: selectedModel,
@@ -2492,13 +2570,22 @@ export function WorkspaceView({
           ...(selectedHarness !== "vanilla" ? { harnessTarget: selectedHarnessTarget } : {}),
         })
         sid = created.session.id
+        delete draftsRef.current["__new__"]
+        delete attachmentDraftsRef.current["__new__"]
         setSessions((prev) => [created.session, ...prev])
         setActiveSessionId(sid)
       }
       setPrompt("")
       setUndoEnhancePrompt(null)
       setPendingAttachments([])
-      if (sid) delete draftsRef.current[sid]
+      if (sid) {
+        delete draftsRef.current[sid]
+        delete attachmentDraftsRef.current[sid]
+      }
+      if (!hadSessionBefore) {
+        delete draftsRef.current["__new__"]
+        delete attachmentDraftsRef.current["__new__"]
+      }
       setHistoryCursor(-1)
       const effectiveEffort = resolveEffectiveEffort(models, selectedModel, selectedEffort)
       const res = await client.post<{
@@ -2520,7 +2607,14 @@ export function WorkspaceView({
         tr("Задача добавлена в очередь с триггером события", "Added to queue with event trigger")
       )
     } catch (err) {
-      if (attachmentsToSend.length > 0) setPendingAttachments(attachmentsToSend)
+      if (attachmentsToSend.length > 0) {
+        const targetKey = sid || "__new__"
+        if ((activeSessionIdRef.current || "__new__") === targetKey) {
+          setPendingAttachments(attachmentsToSend)
+        } else {
+          attachmentDraftsRef.current[targetKey] = attachmentsToSend
+        }
+      }
       toast.error(err, tr("Не удалось запланировать сообщение", "Failed to schedule queued message"))
     } finally {
       setSending(false)
@@ -4381,7 +4475,7 @@ export function WorkspaceView({
                                 type="button"
                                 disabled={actionBusyId === m.id}
                                 onClick={() => handleRevertMessage(m, true)}
-                                className="p-1.5 rounded-lg hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
+                                className="p-1.5 rounded-lg hover:bg-white/[0.07] hover:text-zinc-100 cursor-pointer"
                                 title={L(
                                   "Откатить диалог до этого шага и вернуть изменения файлов в песочнице",
                                   "Revert conversation to this step and roll back sandbox file changes"
@@ -4445,6 +4539,7 @@ export function WorkspaceView({
                     onDelete={stableTurnOnDelete}
                     onFork={stableTurnOnFork}
                     onOpenFile={stableTurnOnOpenFile}
+                    onOpenLightbox={setLightboxImage}
                     onInspectSubagent={stableTurnOnInspectSubagent}
                   />
                 </div>
@@ -4717,7 +4812,13 @@ export function WorkspaceView({
               setEditableDraft(null)
             }}
             tempDirPath={activeTempDir?.location === "pc_appdata" ? activeTempDir.path : undefined}
-            projectRootPath={activeProject?.rootPath || undefined}
+            projectRootPath={
+              (window.lessgravityDesktop
+                ? resolveLocalWorkingFolder(client.baseUrl, activeSessionId, activeSession?.projectId)
+                : undefined) ||
+              activeProject?.rootPath ||
+              undefined
+            }
             sandboxPath={activeSession?.sandboxPath || undefined}
             isWideExpanded={
               typeof window !== "undefined" && sandboxPanel.width >= Math.round(window.innerWidth * 0.58)

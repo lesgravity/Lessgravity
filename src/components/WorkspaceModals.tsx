@@ -85,8 +85,7 @@ export function ProjectModal({ project, models, onClose, onSave, onDelete, serve
       await onSave({
         id: project?.id,
         name: name.trim(),
-        // legacy server-side path stays untouched; the per-PC folder is stored locally
-        rootPath: project?.rootPath || "",
+        rootPath: isDesktop ? rootPath.trim() : project?.rootPath || "",
         localFolder: isDesktop ? rootPath.trim() : null,
         description: description.trim(),
         defaultModel,
@@ -336,7 +335,11 @@ export function SessionSettingsModal({
       await onSave(session.id, {
         title: title.trim() || session.title,
         projectId: projectId || null,
-        workingDir: typeof session.metadata?.workingDir === "string" ? session.metadata.workingDir : "",
+        workingDir: isDesktop
+          ? workingDir.trim()
+          : typeof session.metadata?.workingDir === "string"
+            ? session.metadata.workingDir
+            : "",
         localFolder: isDesktop ? workingDir.trim() : null,
         model,
         permissionMode,

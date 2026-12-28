@@ -443,16 +443,11 @@ export function MessageQueueBar({
     <div ref={containerRef} className="mx-4 mb-2 space-y-2 lg-fade-up">
       {/* Editing Draft Card — strictly OUTSIDE the active queue so it can NEVER auto-send mid-edit */}
       {editingItem && (
-        <div className="rounded-xl border border-amber-500/35 bg-[#141418]/98 shadow-lg shadow-black/50 p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Pencil className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <span className="text-xs font-semibold text-amber-100 truncate">
-                {L("Редактирование сообщения (снято с очереди)", "Editing message (removed from active queue)")}
-              </span>
-            </div>
-            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-200 shrink-0">
-              {L("Не отправится до сохранения", "Won't send until saved")}
+        <div className="rounded-xl border border-white/[0.12] bg-[#121216]/98 shadow-lg shadow-black/50 p-3 space-y-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <Pencil className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            <span className="text-xs font-semibold text-zinc-100 truncate">
+              {L("Редактирование сообщения", "Edit message")}
             </span>
           </div>
           <textarea
@@ -471,7 +466,7 @@ export function MessageQueueBar({
                 void commitEdit(editingItem.id)
               }
             }}
-            className="w-full resize-y rounded-lg border border-amber-500/40 bg-[#070709] px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none leading-relaxed overflow-y-auto"
+            className="w-full resize-y rounded-lg border border-white/[0.12] focus:border-white/[0.24] bg-[#070709] px-2.5 py-2 text-xs text-zinc-100 focus:outline-none leading-relaxed overflow-y-auto transition-colors"
           />
           <div className="flex items-center justify-between gap-2">
             <button
@@ -482,7 +477,7 @@ export function MessageQueueBar({
                 setEditDraft("")
                 void onDelete(delId)
               }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[11px] text-rose-200 cursor-pointer transition"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.03] hover:bg-rose-500/15 border border-white/[0.08] hover:border-rose-500/30 text-[11px] text-zinc-400 hover:text-rose-300 cursor-pointer transition"
             >
               <Trash2 className="w-3 h-3" /> {L("Удалить", "Delete")}
             </button>
@@ -490,7 +485,7 @@ export function MessageQueueBar({
               <button
                 type="button"
                 onClick={cancelEdit}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300 cursor-pointer transition"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer transition"
               >
                 <X className="w-3 h-3" /> {L("Отмена", "Cancel")}
               </button>
@@ -501,9 +496,9 @@ export function MessageQueueBar({
                   (!editDraft.trim() && !(editingItem.attachments?.length))
                 }
                 onClick={() => void commitEdit(editingItem.id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-[11px] font-semibold text-white cursor-pointer transition"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#24242b] hover:bg-[#303039] border border-white/[0.18] disabled:opacity-40 text-[11px] font-semibold text-white cursor-pointer transition"
               >
-                <Check className="w-3 h-3" /> {L("Сохранить в очередь", "Save & re-queue")}
+                <Check className="w-3 h-3" /> {L("Сохранить", "Save")}
               </button>
             </div>
           </div>
@@ -761,10 +756,7 @@ export function MessageQueueBar({
                           type="button"
                           onClick={() => beginEdit(item)}
                           className="p-1 rounded-md text-zinc-400 hover:text-violet-200 hover:bg-white/[0.06] cursor-pointer transition"
-                          title={L(
-                            "Редактировать (временно снимается с очереди)",
-                            "Edit (temporarily held out of queue)"
-                          )}
+                          title={L("Редактировать", "Edit")}
                         >
                           <Pencil className="w-3 h-3" />
                         </button>
@@ -955,10 +947,10 @@ export function MessageQueueBar({
               {heldItems.map((item) => (
                 <div
                   key={item.id}
-                  className="group relative px-3 py-2 bg-amber-500/[0.03] hover:bg-amber-500/[0.06] transition-all opacity-80"
+                  className="group relative px-3 py-2 bg-white/[0.02] hover:bg-white/[0.04] transition-all opacity-80"
                 >
                   <div className="flex items-start gap-2">
-                    <span className="mt-0.5 text-[10px] font-medium text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded px-1.5 py-0.25 shrink-0">
+                    <span className="mt-0.5 text-[10px] font-medium text-zinc-300 bg-white/[0.06] border border-white/[0.1] rounded px-1.5 py-0.25 shrink-0">
                       {L("Пауза", "Held")}
                     </span>
                     <div className="min-w-0 flex-1">
