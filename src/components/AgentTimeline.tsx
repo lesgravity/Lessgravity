@@ -44,6 +44,9 @@ export interface LiveToolEvent {
   streamingChars?: number
   streamingLines?: number
   targetPreview?: string
+  reasonPreview?: string
+  contentPreview?: string
+  rawPreview?: string
 }
 
 export interface LiveStageEvent {
@@ -86,6 +89,7 @@ export type TimelineStep =
       kind: "note"
       id: string
       text: string
+      isLive?: boolean
     }
   | {
       kind: "tool"
@@ -93,6 +97,7 @@ export type TimelineStep =
       toolName: string
       title: string
       target: string
+      reason?: string
       summary: string
       addedLines?: number
       removedLines?: number
@@ -100,6 +105,10 @@ export type TimelineStep =
       status: "pending" | "preparing" | "running" | "done" | "error" | "interrupted"
       argsRaw: string
       resultRaw: string | null
+      streamingPreview?: string
+      rawPreview?: string
+      streamingChars?: number
+      streamingLines?: number
       isPc: boolean
       isSsh?: boolean
     }
@@ -538,6 +547,7 @@ function describeToolAction(
 ): {
   title: string
   target: string
+  reason: string
   summary: string
   addedLines?: number
   removedLines?: number
@@ -584,6 +594,11 @@ function describeToolAction(
   let icon: ToolIconKind = "cpu"
 
   switch (cleanName) {
+    case "preparing":
+      title = tr("Генерация действия...", "Generating action...")
+      target = pickArgStr(args, "path", "file_path", "filename", "command", "query", "pattern", "url", "title")
+      icon = "cpu"
+      break
     case "sandbox_list_files":
     case "pc_list_files":
     case "pc_list_dir":
@@ -1020,7 +1035,15 @@ function describeToolAction(
     }
   }
 
-  return { title, target, summary, addedLines, removedLines, icon, failed, isPc, isSsh }
+  const rawReason = pickArgStr(args, "reason", "reasoning", "explanation", "intent", "thought", "summary")
+  const descFallback = pickArgStr(args, "description")
+  const reason =
+    rawReason ||
+    (descFallback && descFallback !== target && !target.startsWith(descFallback.slice(0, 32))
+      ? descFallback
+      : "")
+
+  return { title, target, reason, summary, addedLines, removedLines, icon, failed, isPc, isSsh }
 }
 
 function isHostFilesystemPath(rawPath: string): boolean {
@@ -1298,12 +1321,14 @@ function buildLiveToolTimelineStep(liveTool: LiveToolEvent): Extract<TimelineSte
     summary = parts.join(" · ")
   }
   const resolvedTarget = desc.target || (liveTool.targetPreview ? truncateText(liveTool.targetPreview, 64) : "")
+  const resolvedReason = desc.reason || liveTool.reasonPreview || ""
   return {
     kind: "tool",
     id: liveTool.toolCallId,
     toolName: liveTool.name,
     title: desc.title,
     target: resolvedTarget,
+    ...(resolvedReason ? { reason: resolvedReason } : {}),
     summary,
     addedLines: liveStatus === "preparing" ? undefined : desc.addedLines,
     removedLines: liveStatus === "preparing" ? undefined : desc.removedLines,
@@ -1311,6 +1336,10 @@ function buildLiveToolTimelineStep(liveTool: LiveToolEvent): Extract<TimelineSte
     status: liveStatus,
     argsRaw,
     resultRaw: liveResultRaw,
+    ...(liveTool.contentPreview ? { streamingPreview: liveTool.contentPreview } : {}),
+    ...(liveTool.rawPreview ? { rawPreview: liveTool.rawPreview } : {}),
+    ...(liveTool.streamingChars !== undefined ? { streamingChars: liveTool.streamingChars } : {}),
+    ...(liveTool.streamingLines !== undefined ? { streamingLines: liveTool.streamingLines } : {}),
     isPc: desc.isPc,
     isSsh: desc.isSsh,
   }
@@ -1541,6 +1570,7 @@ export function groupSessionMessages(
             toolName: tc.name,
             title: desc.title,
             target: desc.target,
+            ...(desc.reason ? { reason: desc.reason } : {}),
             summary: desc.summary,
             addedLines: desc.addedLines,
             removedLines: desc.removedLines,
@@ -1917,6 +1947,7 @@ export function applyLiveOverlayToEntries(
         kind: "note",
         id: "live_note",
         text: live.streamingText.trim(),
+        isLive: true,
       })
     }
     const nextLast: Extract<ChatTimelineEntry, { kind: "agent_turn" }> = {
@@ -1942,6 +1973,15 @@ export function applyLiveOverlayToEntries(
       kind: "thinking",
       id: "live_thinking",
       text: live.streamingThinking.trim(),
+      isLive: true,
+    })
+  }
+  const hasPendingTools = activeToolList.length > 0
+  if (hasPendingTools && live.streamingText.trim()) {
+    liveSteps.push({
+      kind: "note",
+      id: "live_note",
+      text: live.streamingText.trim(),
       isLive: true,
     })
   }
@@ -1989,7 +2029,7 @@ export function applyLiveOverlayToEntries(
       finalText: "",
       isErrorFinal: false,
       isLive: true,
-      liveText: live.streamingText,
+      liveText: hasPendingTools ? "" : live.streamingText,
       liveThinkingLength: live.streamingThinking.length,
       liveStatusLabel,
       liveStage: live.liveStage || null,
@@ -2050,6 +2090,203 @@ const LiveTurnElapsed = memo(function LiveTurnElapsed({
     </span>
   )
 })
+
+const LiveThinkingPulse = memo(function LiveThinkingPulse({
+  textLength,
+}: {
+  textLength: number
+}) {
+  const { L } = useI18n()
+  const lastChangeRef = useRef<number>(Date.now())
+  const [idleSec, setIdleSec] = useState(0)
+
+  useEffect(() => {
+    lastChangeRef.current = Date.now()
+    setIdleSec(0)
+  }, [textLength])
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      const s = Math.floor((Date.now() - lastChangeRef.current) / 1000)
+      setIdleSec(s)
+    }, 1000)
+    return () => clearInterval(id)
+  }, [])
+
+  if (idleSec < 8) return null
+  return (
+    <div className="mt-2 pt-1.5 border-t border-violet-500/15 flex items-center gap-2 text-[10px] font-sans text-violet-300/80">
+      <Loader2 className="w-3 h-3 text-violet-400 animate-spin shrink-0" />
+      <span>
+        {L(
+          "Модель продолжает генерацию следующего шага / кода...",
+          "Model is still generating the next step / code..."
+        )}
+      </span>
+      <span className="ml-auto font-mono text-violet-300/60">{idleSec}s</span>
+    </div>
+  )
+})
+
+interface StructuredStepView {
+  command?: {
+    cmd: string
+    cwd?: string
+    exitCode?: number | null
+    output?: string
+    durationMs?: number
+  }
+  fileBody?: {
+    label: string
+    path?: string
+    text: string
+  }
+  listItems?: {
+    label: string
+    items: string[]
+    total?: number
+  }
+  errorText?: string
+}
+
+function extractStructuredStepView(
+  step: Extract<TimelineStep, { kind: "tool" }>
+): StructuredStepView | null {
+  const args = safeParseJson(step.argsRaw) || {}
+  const res = safeParseJson(step.resultRaw)
+  const resData =
+    res?.data && typeof res.data === "object" && !Array.isArray(res.data)
+      ? (res.data as Record<string, unknown>)
+      : null
+  const cleanName = normalizeToolName(step.toolName)
+  const view: StructuredStepView = {}
+
+  if (res && (res.ok === false || (typeof res.error === "string" && res.error.trim()))) {
+    view.errorText = String(res.error || tr("Ошибка выполнения шага", "Step execution failed"))
+  }
+
+  // 1. Terminal / shell commands
+  if (COMMAND_TOOL_NAMES.has(step.toolName) || COMMAND_TOOL_NAMES.has(cleanName)) {
+    const cmd = pickArgStr(args, "command", "CommandLine", "cmd", "input")
+    const cwd =
+      (typeof res?.cwd === "string" && res.cwd) ||
+      (typeof resData?.cwd === "string" && resData.cwd) ||
+      pickArgStr(args, "cwd")
+    const exitCode =
+      typeof res?.exitCode === "number"
+        ? res.exitCode
+        : typeof resData?.exitCode === "number"
+          ? resData.exitCode
+          : null
+    const durationMs =
+      typeof res?.durationMs === "number"
+        ? res.durationMs
+        : typeof resData?.durationMs === "number"
+          ? resData.durationMs
+          : undefined
+    const rawOut =
+      (typeof res?.output === "string" && res.output) ||
+      (typeof resData?.output === "string" && resData.output) ||
+      [
+        typeof res?.stdout === "string" ? res.stdout : typeof resData?.stdout === "string" ? resData.stdout : "",
+        typeof res?.stderr === "string" ? res.stderr : typeof resData?.stderr === "string" ? resData.stderr : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    if (cmd || rawOut) {
+      view.command = {
+        cmd,
+        ...(cwd ? { cwd } : {}),
+        exitCode,
+        ...(rawOut ? { output: rawOut } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      }
+    }
+  }
+
+  // 2. File reads / temp writes / web fetch content
+  if (!view.command) {
+    const readContent =
+      (typeof resData?.content === "string" && resData.content) ||
+      (typeof res?.content === "string" && res.content) ||
+      (typeof res?.text === "string" && res.text) ||
+      ""
+    if (readContent) {
+      view.fileBody = {
+        label: tr("Содержимое", "Content"),
+        path: pickArgStr(args, "path", "filename", "url", "file_path") || undefined,
+        text: readContent.length > 16_000 ? `${readContent.slice(0, 16_000)}\n…` : readContent,
+      }
+    } else if (
+      (cleanName === "sandbox_write_file" ||
+        cleanName === "pc_write_file" ||
+        cleanName === "write_file" ||
+        cleanName === "session_temp_write") &&
+      typeof args.content === "string" &&
+      args.content
+    ) {
+      view.fileBody = {
+        label: tr("Записанное содержимое", "Written content"),
+        path: pickArgStr(args, "path", "filename", "file_path") || undefined,
+        text: args.content.length > 16_000 ? `${args.content.slice(0, 16_000)}\n…` : args.content,
+      }
+    }
+  }
+
+  // 3. Search / grep / glob / directory listing
+  const rawMatches = Array.isArray(resData?.matches)
+    ? resData!.matches
+    : Array.isArray(res?.matches)
+      ? res!.matches
+      : null
+  const rawFiles = Array.isArray(resData?.files)
+    ? resData!.files
+    : Array.isArray(res?.files)
+      ? res!.files
+      : Array.isArray(resData?.entries)
+        ? resData!.entries
+        : Array.isArray(res?.entries)
+          ? res!.entries
+          : null
+  if (rawMatches && rawMatches.length > 0) {
+    const items = rawMatches.slice(0, 40).map((m) => {
+      if (typeof m === "string") return m
+      if (m && typeof m === "object") {
+        const obj = m as Record<string, unknown>
+        const loc = [obj.path || obj.file, obj.line != null ? `:${obj.line}` : ""].filter(Boolean).join("")
+        const txt = typeof obj.text === "string" ? obj.text.trim() : typeof obj.content === "string" ? obj.content.trim() : ""
+        return loc && txt ? `${loc}  ${txt}` : loc || txt || JSON.stringify(obj)
+      }
+      return String(m)
+    })
+    view.listItems = {
+      label: tr("Совпадения", "Matches"),
+      items,
+      total: rawMatches.length,
+    }
+  } else if (rawFiles && rawFiles.length > 0) {
+    const items = rawFiles.slice(0, 50).map((f) => {
+      if (typeof f === "string") return f
+      if (f && typeof f === "object") {
+        const obj = f as Record<string, unknown>
+        const name = String(obj.path || obj.name || "")
+        const kind = obj.type === "directory" || obj.isDir ? "/" : ""
+        return `${name}${kind}`
+      }
+      return String(f)
+    })
+    view.listItems = {
+      label: tr("Файлы", "Files"),
+      items,
+      total: rawFiles.length,
+    }
+  }
+
+  if (!view.command && !view.fileBody && !view.listItems && !view.errorText) {
+    return null
+  }
+  return view
+}
 
 function ToolActionIcon({ kind }: { kind: ToolIconKind }) {
   const cls = "w-3.5 h-3.5 shrink-0 text-zinc-400"
@@ -2613,11 +2850,13 @@ const AgentTurnCardInner = function AgentTurnCard({
                   className="px-2 py-1 text-[11px] font-mono text-violet-100/80 whitespace-pre-wrap max-h-72 overflow-y-auto leading-relaxed"
                 >
                   {turn.steps[0].text}
+                  {turn.steps[0].isLive && <LiveThinkingPulse textLength={turn.steps[0].text.length} />}
                 </div>
               ) : (
                 turn.steps.map((step) => {
                   const stepOpen = Boolean(expandedSteps[step.id])
                   const stepDiff = stepOpen && step.kind === "tool" ? extractStepDiff(step.argsRaw, step.toolName) : null
+                  const structuredView = stepOpen && step.kind === "tool" ? extractStructuredStepView(step) : null
 
                   if (step.kind === "thinking") {
                     return (
@@ -2657,6 +2896,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                             className="px-3 pb-2.5 pt-1.5 text-[11px] font-mono text-violet-100/80 whitespace-pre-wrap border-t border-violet-500/10 max-h-60 overflow-y-auto leading-relaxed lg-accordion-reveal"
                           >
                             {step.text}
+                            {step.isLive && <LiveThinkingPulse textLength={step.text.length} />}
                           </div>
                         )}
                       </div>
@@ -2671,17 +2911,29 @@ const AgentTurnCardInner = function AgentTurnCard({
                       >
                         <Sparkles className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-0.5" />
                         <div className="min-w-0 flex-1">
-                          <MarkdownContent content={step.text} compact />
+                          <MarkdownContent content={step.text} compact streaming={Boolean(step.isLive)} />
+                          {step.isLive && (
+                            <span className="inline-block w-1.5 h-3.5 ml-0.5 bg-cyan-400 animate-pulse align-middle" />
+                          )}
                         </div>
                       </div>
                     )
                   }
 
-                  // Tool action step (paired call + result in ONE clean row!)
+                  const liveStreamSnippet =
+                    step.status === "preparing" ? step.streamingPreview || step.rawPreview || "" : ""
+
+                  // Tool action step (paired call + result in ONE clean row + visible reasoning & live preview!)
                   return (
                     <div
                       key={step.id}
-                      className="rounded-lg border border-white/[0.05] bg-[#0b0c14]/75 overflow-hidden"
+                      className={`rounded-lg border overflow-hidden ${
+                        step.status === "preparing"
+                          ? "border-violet-500/25 bg-[#0e1020]/90"
+                          : step.status === "running"
+                            ? "border-cyan-500/20 bg-[#0b0d17]/85"
+                            : "border-white/[0.05] bg-[#0b0c14]/75"
+                      }`}
                     >
                       <button
                         type="button"
@@ -2693,7 +2945,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                         {step.status === "running" ? (
                           <Loader2 className="w-3.5 h-3.5 text-violet-400 animate-spin shrink-0" />
                         ) : step.status === "preparing" ? (
-                          <Loader2 className="w-3.5 h-3.5 text-zinc-400 animate-spin shrink-0" />
+                          <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" />
                         ) : step.status === "pending" ? (
                           <Clock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                         ) : step.status === "error" ? (
@@ -2740,7 +2992,11 @@ const AgentTurnCardInner = function AgentTurnCard({
                             step.summary && (
                               <span
                                 className={`font-mono text-[10px] ${
-                                  step.status === "error" ? "text-rose-300" : "text-zinc-500"
+                                  step.status === "error"
+                                    ? "text-rose-300"
+                                    : step.status === "preparing"
+                                      ? "text-cyan-300/80"
+                                      : "text-zinc-500"
                                 }`}
                               >
                                 {step.summary}
@@ -2755,8 +3011,81 @@ const AgentTurnCardInner = function AgentTurnCard({
                         </div>
                       </button>
 
+                      {/* Model's explicit step reasoning / intent (always visible right under the step header!) */}
+                      {step.reason && !stepOpen && (
+                        <div
+                          onClick={() =>
+                            setExpandedSteps((prev) => ({ ...prev, [step.id]: !prev[step.id] }))
+                          }
+                          className="px-2.5 py-1 border-t border-white/[0.04] bg-violet-500/[0.03] flex items-start gap-1.5 text-[11px] text-violet-200/80 leading-snug cursor-pointer hover:bg-violet-500/[0.05] transition"
+                        >
+                          <Brain className="w-3 h-3 text-violet-400/80 shrink-0 mt-0.5" />
+                          <span className="line-clamp-2 break-words">{step.reason}</span>
+                        </div>
+                      )}
+
+                      {/* Live streaming preview while the model is still typing code / command / unrecognized raw args */}
+                      {liveStreamSnippet && !stepOpen && (
+                        <div className="border-t border-violet-500/15 bg-[#07080f] px-2.5 py-2 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-cyan-300/80 font-mono">
+                            <span>
+                              {step.streamingPreview
+                                ? L("Генерируемое содержимое", "Streaming content")
+                                : L("Сырой вывод модели", "Raw model stream")}
+                            </span>
+                            {((step.streamingLines ?? 0) > 0 || (step.streamingChars ?? 0) > 0) && (
+                              <span className="text-zinc-500">
+                                {(step.streamingLines ?? 0) >= 2 ? `${step.streamingLines} ${L("стр", "ln")} · ` : ""}
+                                {(step.streamingChars ?? 0) >= 1024
+                                  ? `${((step.streamingChars ?? 0) / 1024).toFixed(1)} ${L("КБ", "KB")}`
+                                  : `${step.streamingChars ?? 0} ${L("Б", "B")}`}
+                              </span>
+                            )}
+                          </div>
+                          <pre className="text-[11px] font-mono text-zinc-300/90 whitespace-pre-wrap break-words max-h-40 overflow-y-auto leading-relaxed">
+                            {liveStreamSnippet}
+                            <span className="inline-block w-1.5 h-3.5 ml-0.5 bg-cyan-400 animate-pulse align-middle" />
+                          </pre>
+                        </div>
+                      )}
+
                       {stepOpen && (
-                        <div className="border-t border-white/[0.06] bg-[#080910] px-3 py-2 space-y-2 text-[11px] font-mono lg-accordion-reveal">
+                        <div className="border-t border-white/[0.06] bg-[#080910] px-3 py-2 space-y-2.5 text-[11px] font-mono lg-accordion-reveal">
+                          {/* Full step reasoning / intent */}
+                          {step.reason && (
+                            <div className="font-sans rounded-lg border border-violet-500/20 bg-violet-500/[0.05] px-2.5 py-2 flex items-start gap-2 text-xs text-violet-100/90 leading-relaxed">
+                              <Brain className="w-3.5 h-3.5 text-violet-400 shrink-0 mt-0.5" />
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="text-[10px] uppercase tracking-wider text-violet-300/75 font-medium">
+                                  {L("Намерение шага (Reasoning)", "Step intent (Reasoning)")}
+                                </div>
+                                <div className="whitespace-pre-wrap break-words">{step.reason}</div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Live streaming body when expanded during preparing */}
+                          {liveStreamSnippet && (
+                            <div className="rounded-lg border border-cyan-500/20 bg-[#05060c] p-2 space-y-1">
+                              <div className="text-[10px] uppercase tracking-wider text-cyan-300/80">
+                                {step.streamingPreview
+                                  ? L("Живой вывод", "Live stream")
+                                  : L("Сырой вывод модели", "Raw model stream")}
+                              </div>
+                              <pre className="text-zinc-200 overflow-x-auto max-h-60 whitespace-pre-wrap break-words leading-relaxed">
+                                {liveStreamSnippet}
+                                <span className="inline-block w-1.5 h-3.5 ml-0.5 bg-cyan-400 animate-pulse align-middle" />
+                              </pre>
+                            </div>
+                          )}
+
+                          {/* Error banner */}
+                          {structuredView?.errorText && (
+                            <div className="font-sans rounded-lg border border-rose-500/30 bg-rose-500/[0.08] px-2.5 py-1.5 text-xs text-rose-200 flex items-start gap-2">
+                              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                              <span className="whitespace-pre-wrap break-words">{structuredView.errorText}</span>
+                            </div>
+                          )}
                           {/* Rich Subagent Cards for subagent_create / agent_delegate / agent_delegate_parallel */}
                           {(step.toolName === "agent_delegate" ||
                             step.toolName === "agent_delegate_parallel" ||
@@ -2905,64 +3234,154 @@ const AgentTurnCardInner = function AgentTurnCard({
                               />
                             </div>
                           )}
-                          <div>
-                            <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
-                              {L("Параметры", "Arguments")} ({step.toolName})
-                            </div>
-                            <pre
-                              onContextMenu={(event) =>
-                                openContextMenu(
-                                  event,
-                                  [
-                                    {
-                                      label: L("Копировать параметры", "Copy arguments"),
-                                      hint: "⌘C",
-                                      icon: <Copy className="w-3.5 h-3.5" />,
-                                      onSelect: () =>
-                                        copyText(
-                                          prettyJson(step.argsRaw || "{}"),
-                                          L("Параметры скопированы", "Arguments copied")
-                                        ),
-                                    },
-                                  ],
-                                  { title: step.toolName }
-                                )
-                              }
-                              className="text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap"
-                            >
-                              {prettyJson(step.argsRaw || "{}")}
-                            </pre>
-                          </div>
-                          {step.resultRaw !== null && (
-                            <div className="border-t border-white/[0.05] pt-2">
-                              <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
-                                {L("Результат", "Result")}
+
+                          {/* Structured Command + Terminal Output */}
+                          {structuredView?.command && (
+                            <div className="rounded-lg border border-white/[0.07] bg-[#05060b] overflow-hidden">
+                              <div className="px-2.5 py-1.5 border-b border-white/[0.06] bg-white/[0.02] flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-400">
+                                <span className="truncate font-mono">
+                                  {structuredView.command.cwd || L("Терминал", "Terminal")}
+                                </span>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {typeof structuredView.command.durationMs === "number" && (
+                                    <span>{formatDurationMs(structuredView.command.durationMs)}</span>
+                                  )}
+                                  {structuredView.command.exitCode !== null &&
+                                    structuredView.command.exitCode !== undefined && (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded ${
+                                          structuredView.command.exitCode === 0
+                                            ? "bg-emerald-500/15 text-emerald-300"
+                                            : "bg-rose-500/15 text-rose-300"
+                                        }`}
+                                      >
+                                        exit {structuredView.command.exitCode}
+                                      </span>
+                                    )}
+                                </div>
                               </div>
-                              <pre
-                                onContextMenu={(event) =>
-                                  openContextMenu(
-                                    event,
-                                    [
-                                      {
-                                        label: L("Копировать результат", "Copy result"),
-                                        hint: "⌘C",
-                                        icon: <Copy className="w-3.5 h-3.5" />,
-                                        onSelect: () =>
-                                          copyText(
-                                            prettyJson(step.resultRaw ?? ""),
-                                            L("Результат скопирован", "Result copied")
-                                          ),
-                                      },
-                                    ],
-                                    { title: step.toolName }
-                                  )
-                                }
-                                className="text-zinc-300 overflow-x-auto max-h-52 whitespace-pre-wrap"
-                              >
-                                {prettyJson(step.resultRaw)}
+                              {structuredView.command.cmd && (
+                                <pre className="px-2.5 py-1.5 text-cyan-200/95 whitespace-pre-wrap break-all border-b border-white/[0.05] max-h-36 overflow-y-auto">
+                                  $ {structuredView.command.cmd}
+                                </pre>
+                              )}
+                              {structuredView.command.output && (
+                                <pre className="px-2.5 py-2 text-zinc-300 whitespace-pre-wrap break-words max-h-60 overflow-y-auto leading-relaxed">
+                                  {structuredView.command.output}
+                                </pre>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Structured File Content (when not already shown by DiffLines) */}
+                          {!stepDiff && structuredView?.fileBody && (
+                            <div className="rounded-lg border border-white/[0.07] bg-[#05060b] overflow-hidden">
+                              <div className="px-2.5 py-1 border-b border-white/[0.06] bg-white/[0.02] text-[10px] text-zinc-400 flex items-center justify-between gap-2">
+                                <span>{structuredView.fileBody.label}</span>
+                                {structuredView.fileBody.path && (
+                                  <span className="text-cyan-300/80 truncate">{structuredView.fileBody.path}</span>
+                                )}
+                              </div>
+                              <pre className="px-2.5 py-2 text-zinc-300 whitespace-pre-wrap break-words max-h-60 overflow-y-auto leading-relaxed">
+                                {structuredView.fileBody.text}
                               </pre>
                             </div>
                           )}
+
+                          {/* Structured Search Matches / File List */}
+                          {structuredView?.listItems && structuredView.listItems.items.length > 0 && (
+                            <div className="rounded-lg border border-white/[0.07] bg-[#05060b] overflow-hidden">
+                              <div className="px-2.5 py-1 border-b border-white/[0.06] bg-white/[0.02] text-[10px] text-zinc-400 flex items-center justify-between gap-2">
+                                <span>{structuredView.listItems.label}</span>
+                                <span className="text-zinc-500">
+                                  {structuredView.listItems.total ?? structuredView.listItems.items.length}
+                                </span>
+                              </div>
+                              <pre className="px-2.5 py-2 text-zinc-300 whitespace-pre-wrap break-words max-h-56 overflow-y-auto leading-relaxed">
+                                {structuredView.listItems.items.join("\n")}
+                              </pre>
+                            </div>
+                          )}
+
+                          {/* Raw JSON parameters & result (collapsed when rich view is already displayed) */}
+                          <details
+                            open={
+                              !stepDiff &&
+                              !structuredView?.command &&
+                              !structuredView?.fileBody &&
+                              !structuredView?.listItems &&
+                              !liveStreamSnippet
+                            }
+                            className="group"
+                          >
+                            <summary className="cursor-pointer select-none text-[10px] uppercase tracking-wider text-zinc-500 hover:text-zinc-300 py-0.5 list-none inline-flex items-center gap-1">
+                              <ChevronRight className="w-3 h-3 transition-transform group-open:rotate-90" />
+                              <span>
+                                {L("Сырой JSON (параметры и результат)", "Raw JSON (arguments & result)")} ·{" "}
+                                {step.toolName}
+                              </span>
+                            </summary>
+                            <div className="mt-1.5 space-y-2">
+                              <div>
+                                <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
+                                  {L("Параметры", "Arguments")} ({step.toolName})
+                                </div>
+                                <pre
+                                  onContextMenu={(event) =>
+                                    openContextMenu(
+                                      event,
+                                      [
+                                        {
+                                          label: L("Копировать параметры", "Copy arguments"),
+                                          hint: "⌘C",
+                                          icon: <Copy className="w-3.5 h-3.5" />,
+                                          onSelect: () =>
+                                            copyText(
+                                              prettyJson(step.argsRaw || "{}"),
+                                              L("Параметры скопированы", "Arguments copied")
+                                            ),
+                                        },
+                                      ],
+                                      { title: step.toolName }
+                                    )
+                                  }
+                                  className="text-zinc-300 overflow-x-auto max-h-40 whitespace-pre-wrap"
+                                >
+                                  {prettyJson(step.argsRaw || "{}")}
+                                </pre>
+                              </div>
+                              {step.resultRaw !== null && (
+                                <div className="border-t border-white/[0.05] pt-2">
+                                  <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
+                                    {L("Результат", "Result")}
+                                  </div>
+                                  <pre
+                                    onContextMenu={(event) =>
+                                      openContextMenu(
+                                        event,
+                                        [
+                                          {
+                                            label: L("Копировать результат", "Copy result"),
+                                            hint: "⌘C",
+                                            icon: <Copy className="w-3.5 h-3.5" />,
+                                            onSelect: () =>
+                                              copyText(
+                                                prettyJson(step.resultRaw ?? ""),
+                                                L("Результат скопирован", "Result copied")
+                                              ),
+                                          },
+                                        ],
+                                        { title: step.toolName }
+                                      )
+                                    }
+                                    className="text-zinc-300 overflow-x-auto max-h-52 whitespace-pre-wrap"
+                                  >
+                                    {prettyJson(step.resultRaw)}
+                                  </pre>
+                                </div>
+                              )}
+                            </div>
+                          </details>
                         </div>
                       )}
                     </div>

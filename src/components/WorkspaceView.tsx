@@ -108,6 +108,7 @@ import type {
   SanitizedAccount,
   ServerSettings,
   SessionGitRepoSummary,
+  SessionLiveRunSnapshot,
   SessionMessage,
   SessionPlan,
   SessionSubagentsSnapshot,
@@ -665,6 +666,7 @@ export function WorkspaceView({
           usageSummary?: { tokens: number; costUsd: number }
           pendingApprovals: PcApproval[]
           pendingQuestion?: AgentQuestionPrompt | null
+          liveRun?: SessionLiveRunSnapshot | null
           queue?: QueuedSessionMessage[]
           terminals?: SessionTerminalInfo[]
           tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
@@ -748,15 +750,85 @@ export function WorkspaceView({
       )
       setSessions((prev) => prev.map((s) => (s.id === detail.session.id ? detail.session : s)))
       if (detail.session.status === "idle" || detail.session.status === "error") {
+        resetStreamingBuffers()
+        setActiveTools({})
         setLiveStage(null)
+        setLiveMetrics(null)
         setRunStartedAt(null)
       } else if (
         detail.session.status === "running" ||
-        detail.session.status === "awaiting_pc_approval"
+        detail.session.status === "awaiting_pc_approval" ||
+        detail.session.status === "awaiting_user_input"
       ) {
-        const lastUser = [...nextMsgs].reverse().find((m) => m.role === "user")
-        const fallbackTs = lastUser?.createdAt ? Date.parse(lastUser.createdAt) : Date.now()
-        setRunStartedAt((prev) => prev ?? (Number.isFinite(fallbackTs) ? fallbackTs : Date.now()))
+        const lr = detail.liveRun
+        if (lr) {
+          setRunStartedAt(lr.startedAt || Date.now())
+          if (lr.stage) {
+            setLiveStage({
+              phase: lr.stage.phase,
+              label: lr.stage.label,
+              detail: lr.stage.detail,
+              resolvedModel: lr.stage.resolvedModel,
+              startedAt: lr.stage.startedAt || lr.startedAt || Date.now(),
+            })
+          }
+          if (lr.liveMetrics) {
+            setLiveMetrics({
+              inputTokens: Number(lr.liveMetrics.inputTokens || 0),
+              outputTokens: Number(lr.liveMetrics.outputTokens || 0),
+              cachedTokens: Number(lr.liveMetrics.cachedTokens || 0),
+              costUsd: Number(lr.liveMetrics.costUsd || 0),
+              llmSteps: Number(lr.liveMetrics.llmSteps || 0),
+              accountLabel: lr.liveMetrics.accountLabel,
+            })
+          }
+          if (lr.streamingThinking) {
+            setStreamingThinking((prev) =>
+              isSwitchingSession || lr.streamingThinking.length >= prev.length ? lr.streamingThinking : prev
+            )
+          }
+          if (lr.streamingText) {
+            setStreamingText((prev) =>
+              isSwitchingSession || lr.streamingText.length >= prev.length ? lr.streamingText : prev
+            )
+          }
+          if (Array.isArray(lr.liveTools) && lr.liveTools.length > 0) {
+            setActiveTools((prev) => {
+              const next: Record<string, LiveToolEvent> = isSwitchingSession ? {} : { ...prev }
+              for (const t of lr.liveTools) {
+                const cur = next[t.toolCallId]
+                // Never overwrite a more advanced local live tool with an older snapshot
+                if (
+                  cur &&
+                  !isSwitchingSession &&
+                  (cur.status === "done" || cur.status === "error") &&
+                  t.status !== "done" &&
+                  t.status !== "error"
+                ) {
+                  continue
+                }
+                next[t.toolCallId] = {
+                  toolCallId: t.toolCallId,
+                  name: t.name,
+                  args: t.args || {},
+                  status: t.status,
+                  ...(t.resultRaw !== undefined ? { resultRaw: t.resultRaw } : {}),
+                  ...(t.streamingChars !== undefined ? { streamingChars: t.streamingChars } : {}),
+                  ...(t.streamingLines !== undefined ? { streamingLines: t.streamingLines } : {}),
+                  ...(t.targetPreview ? { targetPreview: t.targetPreview } : {}),
+                  ...(t.reasonPreview ? { reasonPreview: t.reasonPreview } : {}),
+                  ...(t.contentPreview ? { contentPreview: t.contentPreview } : {}),
+                  ...(t.rawPreview ? { rawPreview: t.rawPreview } : {}),
+                }
+              }
+              return next
+            })
+          }
+        } else {
+          const lastUser = [...nextMsgs].reverse().find((m) => m.role === "user")
+          const fallbackTs = lastUser?.createdAt ? Date.parse(lastUser.createdAt) : Date.now()
+          setRunStartedAt((prev) => prev ?? (Number.isFinite(fallbackTs) ? fallbackTs : Date.now()))
+        }
       }
       setSelectedModel(detail.session.model || "auto")
       const sessRuntime = normalizeClientHarnessId(detail.session.runtime)
@@ -1116,6 +1188,18 @@ export function WorkspaceView({
               typeof p.targetPreview === "string" && p.targetPreview.trim()
                 ? p.targetPreview.trim()
                 : existing?.targetPreview
+            const reasonPreview =
+              typeof p.reasonPreview === "string" && p.reasonPreview.trim()
+                ? p.reasonPreview.trim()
+                : existing?.reasonPreview
+            const contentPreview =
+              typeof p.contentPreview === "string" && p.contentPreview.trim()
+                ? p.contentPreview
+                : existing?.contentPreview
+            const rawPreview =
+              typeof p.rawPreview === "string" && p.rawPreview.trim()
+                ? p.rawPreview
+                : existing?.rawPreview
             if (!changed) {
               next = { ...next }
               changed = true
@@ -1130,8 +1214,13 @@ export function WorkspaceView({
                     ...(streamingChars !== undefined ? { streamingChars } : {}),
                     ...(streamingLines !== undefined ? { streamingLines } : {}),
                     ...(targetPreview ? { targetPreview } : {}),
+                    ...(reasonPreview ? { reasonPreview } : {}),
+                    ...(contentPreview ? { contentPreview } : {}),
+                    ...(rawPreview ? { rawPreview } : {}),
                   }
-                : {}),
+                : {
+                    ...(reasonPreview ? { reasonPreview } : {}),
+                  }),
               ...(existing?.resultRaw !== undefined ? { resultRaw: existing.resultRaw } : {}),
             }
           } else if (patch.kind === "result") {

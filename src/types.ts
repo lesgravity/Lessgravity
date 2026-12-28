@@ -1195,6 +1195,43 @@ export interface SessionSubagentsSnapshot {
   customSubagents?: CustomSubagentDef[]
 }
 
+export interface SessionLiveToolSnapshot {
+  toolCallId: string
+  name: string
+  args: Record<string, unknown>
+  status: "preparing" | "running" | "done" | "error"
+  resultRaw?: string | null
+  streamingChars?: number
+  streamingLines?: number
+  targetPreview?: string
+  reasonPreview?: string
+  contentPreview?: string
+  rawPreview?: string
+}
+
+export interface SessionLiveRunSnapshot {
+  runId: string
+  startedAt: number
+  stage: {
+    phase: string
+    label: string
+    detail?: string
+    resolvedModel?: string
+    startedAt: number
+  } | null
+  streamingThinking: string
+  streamingText: string
+  liveTools: SessionLiveToolSnapshot[]
+  liveMetrics: {
+    inputTokens: number
+    outputTokens: number
+    cachedTokens: number
+    costUsd: number
+    llmSteps: number
+    accountLabel?: string
+  } | null
+}
+
 export type AutoUpdatePolicy = "always" | "incompatible_only" | "manual"
 
 export interface TerminalCommandEntry {
