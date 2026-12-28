@@ -8,7 +8,7 @@ import type {
   SessionMessage,
   UnifiedModel,
 } from "../../types"
-import { formatTokenCount } from "../../utils/format"
+import { downloadTextFile, formatTokenCount } from "../../utils/format"
 import { getLocale, tr } from "../../i18n"
 
 export { formatTokenCount }
@@ -405,13 +405,40 @@ export function exportSessionToMarkdown(
       }
     }
   }
-  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
   const slug = (session.title || "session").replace(/[^a-zA-Zа-яА-Я0-9_-]+/g, "_").slice(0, 40)
-  a.download = `${slug}-${Date.now()}.md`
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  downloadTextFile(lines.join("\n"), `${slug}-${Date.now()}.md`, "text/markdown;charset=utf-8")
   toast.success(tr("Диалог экспортирован в Markdown", "Conversation exported to Markdown"))
+}
+
+export function findElementForSeq(container: HTMLElement, targetSeq: number): HTMLElement | null {
+  const exactUser = container.querySelector<HTMLElement>(`[data-lg-user-seq="${targetSeq}"]`)
+  if (exactUser) return exactUser
+  const turns = container.querySelectorAll<HTMLElement>("[data-lg-turn-min-seq]")
+  for (const node of turns) {
+    const minSeq = Number(node.dataset.lgTurnMinSeq)
+    const maxSeq = Number(node.dataset.lgTurnMaxSeq)
+    if (Number.isFinite(minSeq) && Number.isFinite(maxSeq) && targetSeq >= minSeq && targetSeq <= maxSeq) {
+      return node
+    }
+  }
+  return null
+}
+
+export function takeSmoothChunk(
+  buffer: string,
+  maxCharsPerTick: number
+): { chunk: string; rest: string } {
+  if (buffer.length <= maxCharsPerTick) {
+    return { chunk: buffer, rest: "" }
+  }
+  let cut = maxCharsPerTick
+  const lookAheadEnd = Math.min(buffer.length, maxCharsPerTick + 14)
+  for (let index = maxCharsPerTick; index < lookAheadEnd; index++) {
+    const char = buffer[index]
+    if (char === " " || char === "\n" || char === "\t") {
+      cut = index + 1
+      break
+    }
+  }
+  return { chunk: buffer.slice(0, cut), rest: buffer.slice(cut) }
 }

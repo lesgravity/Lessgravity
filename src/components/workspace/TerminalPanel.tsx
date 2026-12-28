@@ -32,6 +32,7 @@ import type { EngineApiClient } from "../../api"
 import { toast } from "../../toast"
 import type { SessionTerminalInfo, TerminalCommandEntry } from "../../types"
 import { getLocale, useI18n } from "../../i18n"
+import { formatDurationMs as formatDurationMsShared } from "../../utils/format"
 
 const ANSI_FG: Record<number, string> = {
   30: "#52525b",
@@ -371,12 +372,8 @@ function shortCwdLabel(cwd: string): string {
 }
 
 function formatDurationMs(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms)) return ""
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
-  const mins = Math.floor(ms / 60_000)
-  const secs = Math.round((ms % 60_000) / 1000)
-  return `${mins}m ${secs}s`
+  if (ms === null || !Number.isFinite(ms) || ms <= 0) return ""
+  return formatDurationMsShared(ms)
 }
 
 function formatShortTime(iso: string): string {

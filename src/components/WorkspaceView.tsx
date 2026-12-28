@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   ArrowDown,
@@ -56,14 +56,11 @@ import {
   type LiveTurnMetrics,
 } from "./AgentTimeline"
 import { ResizeHandle, useResizableWidth } from "./ResizeHandle"
-import { ProjectModal, SessionSettingsModal } from "./WorkspaceModals"
 import { AgentQuestionCard } from "./workspace/AgentQuestionCard"
-import { GlobalSearchModal } from "./workspace/GlobalSearchModal"
 import { MessageQueueBar } from "./workspace/MessageQueueBar"
 import { MessageScrubRail, type SessionTurnNavItem } from "./workspace/MessageScrubRail"
 import { PlanTrackerWidget } from "./workspace/PlanTrackerWidget"
 import { PromptComposer } from "./workspace/PromptComposer"
-import { PromptTemplatesModal } from "./workspace/PromptTemplatesModal"
 import {
   classifySandboxPreviewKind,
   SANDBOX_DRAG_MIME,
@@ -71,12 +68,11 @@ import {
   type SandboxInspectorTab,
   type SandboxPreviewState,
 } from "./workspace/SandboxInspector"
-import { SessionImportModal } from "./workspace/SessionImportModal"
 import { SessionsSidebar } from "./workspace/SessionsSidebar"
-import { SessionResourcesModal } from "./workspace/SessionResourcesModal"
 import { BootSplash } from "./BootSplash"
 import type { SubagentLiveBuffer } from "./workspace/SubagentsPanel"
 import {
+  findElementForSeq,
   getEffortMeta,
   exportSessionToMarkdown,
   formatAttachmentSize,
@@ -87,10 +83,30 @@ import {
   getSamplePrompts,
   getSlashCommands,
   formatTokenCount,
+  takeSmoothChunk,
   type ComposerPicker,
   type SandboxFileItem,
   type SessionContextStatus,
 } from "./workspace/workspace-utils"
+
+const ProjectModal = lazy(() =>
+  import("./WorkspaceModals").then((m) => ({ default: m.ProjectModal }))
+)
+const SessionSettingsModal = lazy(() =>
+  import("./WorkspaceModals").then((m) => ({ default: m.SessionSettingsModal }))
+)
+const GlobalSearchModal = lazy(() =>
+  import("./workspace/GlobalSearchModal").then((m) => ({ default: m.GlobalSearchModal }))
+)
+const PromptTemplatesModal = lazy(() =>
+  import("./workspace/PromptTemplatesModal").then((m) => ({ default: m.PromptTemplatesModal }))
+)
+const SessionImportModal = lazy(() =>
+  import("./workspace/SessionImportModal").then((m) => ({ default: m.SessionImportModal }))
+)
+const SessionResourcesModal = lazy(() =>
+  import("./workspace/SessionResourcesModal").then((m) => ({ default: m.SessionResourcesModal }))
+)
 import { tr, useI18n } from "../i18n"
 import type {
   AgentProject,
@@ -980,20 +996,6 @@ export function WorkspaceView({
     }
   }
 
-  function findElementForSeq(el: HTMLElement, targetSeq: number): HTMLElement | null {
-    const exactUser = el.querySelector<HTMLElement>(`[data-lg-user-seq="${targetSeq}"]`)
-    if (exactUser) return exactUser
-    const turns = el.querySelectorAll<HTMLElement>("[data-lg-turn-min-seq]")
-    for (const node of turns) {
-      const minSeq = Number(node.dataset.lgTurnMinSeq)
-      const maxSeq = Number(node.dataset.lgTurnMaxSeq)
-      if (Number.isFinite(minSeq) && Number.isFinite(maxSeq) && targetSeq >= minSeq && targetSeq <= maxSeq) {
-        return node
-      }
-    }
-    return null
-  }
-
   function handleJumpToTurnSeq(targetSeq: number) {
     const el = scrollRef.current
     if (el) {
@@ -1084,23 +1086,6 @@ export function WorkspaceView({
   async function refreshSandboxFiles(sessionId: string) {
     const r = await client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`)
     setSandboxFiles(r.files || [])
-  }
-
-  function takeSmoothChunk(buf: string, maxCharsPerTick: number): { chunk: string; rest: string } {
-    if (buf.length <= maxCharsPerTick) {
-      return { chunk: buf, rest: "" }
-    }
-    // Snap forward slightly to a natural whitespace boundary when close so words never split mid-character
-    let cut = maxCharsPerTick
-    const lookAheadEnd = Math.min(buf.length, maxCharsPerTick + 14)
-    for (let i = maxCharsPerTick; i < lookAheadEnd; i++) {
-      const ch = buf[i]
-      if (ch === " " || ch === "\n" || ch === "\t") {
-        cut = i + 1
-        break
-      }
-    }
-    return { chunk: buf.slice(0, cut), rest: buf.slice(cut) }
   }
 
   function resetStreamingBuffers() {
@@ -1251,6 +1236,8 @@ export function WorkspaceView({
               args: existing?.args || {},
               status: isErr ? "error" : "done",
               resultRaw,
+              ...(existing?.targetPreview ? { targetPreview: existing.targetPreview } : {}),
+              ...(existing?.reasonPreview ? { reasonPreview: existing.reasonPreview } : {}),
             }
           }
         }
@@ -4870,77 +4857,85 @@ export function WorkspaceView({
         )
       })()}
 
-      {projectModalState.open && (
-        <ProjectModal
-          project={projectModalState.project}
-          models={models}
-          onClose={() => setProjectModalState({ open: false, project: null })}
-          onSave={handleSaveProject}
-          onDelete={handleDeleteProject}
-          serverUrl={client.baseUrl}
-        />
-      )}
+      <Suspense fallback={null}>
+        {projectModalState.open && (
+          <ProjectModal
+            project={projectModalState.project}
+            models={models}
+            onClose={() => setProjectModalState({ open: false, project: null })}
+            onSave={handleSaveProject}
+            onDelete={handleDeleteProject}
+            serverUrl={client.baseUrl}
+          />
+        )}
 
-      {resourcesOpen && activeSession && (
-        <SessionResourcesModal
-          client={client}
-          sessionId={activeSession.id}
-          sessionTitle={activeSession.title}
-          fallbackTokens={sessionTotals.tokens}
-          fallbackCostUsd={sessionTotals.costUsd}
-          context={effectiveContextStatus}
-          onClose={() => setResourcesOpen(false)}
-        />
-      )}
+        {resourcesOpen && activeSession && (
+          <SessionResourcesModal
+            client={client}
+            sessionId={activeSession.id}
+            sessionTitle={activeSession.title}
+            fallbackTokens={sessionTotals.tokens}
+            fallbackCostUsd={sessionTotals.costUsd}
+            context={effectiveContextStatus}
+            onClose={() => setResourcesOpen(false)}
+          />
+        )}
 
-      {settingsSession && (
-        <SessionSettingsModal
-          session={settingsSession}
-          projects={projects}
-          models={models}
-          tempDirInfo={settingsSession.id === activeSessionId ? activeTempDir : null}
-          onClose={() => setSettingsSession(null)}
-          onSave={handleSaveSessionSettings}
-          onDelete={handleDeleteSession}
-          serverUrl={client.baseUrl}
-        />
-      )}
+        {settingsSession && (
+          <SessionSettingsModal
+            session={settingsSession}
+            projects={projects}
+            models={models}
+            tempDirInfo={settingsSession.id === activeSessionId ? activeTempDir : null}
+            onClose={() => setSettingsSession(null)}
+            onSave={handleSaveSessionSettings}
+            onDelete={handleDeleteSession}
+            serverUrl={client.baseUrl}
+          />
+        )}
 
-      <SessionImportModal
-        open={importModalOpen}
-        client={client}
-        onClose={() => setImportModalOpen(false)}
-        onImported={() => {
-          loadSessionsAndModels().catch(() => {})
-        }}
-      />
+        {importModalOpen && (
+          <SessionImportModal
+            open={importModalOpen}
+            client={client}
+            onClose={() => setImportModalOpen(false)}
+            onImported={() => {
+              loadSessionsAndModels().catch(() => {})
+            }}
+          />
+        )}
 
-      <GlobalSearchModal
-        open={globalSearchOpen}
-        client={client}
-        projects={projects}
-        activeProjectId={activeSession?.projectId ?? null}
-        onClose={() => setGlobalSearchOpen(false)}
-        onSelectHit={handleSelectGlobalSearchHit}
-      />
+        {globalSearchOpen && (
+          <GlobalSearchModal
+            open={globalSearchOpen}
+            client={client}
+            projects={projects}
+            activeProjectId={activeSession?.projectId ?? null}
+            onClose={() => setGlobalSearchOpen(false)}
+            onSelectHit={handleSelectGlobalSearchHit}
+          />
+        )}
 
-      <PromptTemplatesModal
-        open={templatesModalOpen}
-        client={client}
-        isAdmin={isAdmin}
-        templates={promptTemplates}
-        initialDraft={templatesInitialDraft}
-        onTemplatesChange={setPromptTemplates}
-        onUseTemplate={(tpl) => {
-          setTemplatesModalOpen(false)
-          setTemplatesInitialDraft(null)
-          setSelectedTemplateTrigger({ template: tpl, nonce: Date.now(), alreadyCounted: true })
-        }}
-        onClose={() => {
-          setTemplatesModalOpen(false)
-          setTemplatesInitialDraft(null)
-        }}
-      />
+        {templatesModalOpen && (
+          <PromptTemplatesModal
+            open={templatesModalOpen}
+            client={client}
+            isAdmin={isAdmin}
+            templates={promptTemplates}
+            initialDraft={templatesInitialDraft}
+            onTemplatesChange={setPromptTemplates}
+            onUseTemplate={(tpl) => {
+              setTemplatesModalOpen(false)
+              setTemplatesInitialDraft(null)
+              setSelectedTemplateTrigger({ template: tpl, nonce: Date.now(), alreadyCounted: true })
+            }}
+            onClose={() => {
+              setTemplatesModalOpen(false)
+              setTemplatesInitialDraft(null)
+            }}
+          />
+        )}
+      </Suspense>
 
       {lightboxImage && (
         <div

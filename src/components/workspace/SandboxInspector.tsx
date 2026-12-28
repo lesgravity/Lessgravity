@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import {
   Bot,
   Braces,
@@ -44,10 +44,16 @@ import type {
 } from "../../types"
 import { formatAttachmentSize, type SandboxFileItem } from "./workspace-utils"
 import { CodeLines } from "./CodeView"
-import { GitPanel } from "./GitPanel"
-import { SubagentsPanel, type SubagentLiveBuffer } from "./SubagentsPanel"
-import { TerminalPanel } from "./TerminalPanel"
+import type { SubagentLiveBuffer } from "./SubagentsPanel"
 import { MarkdownContent } from "../MarkdownContent"
+
+const GitPanel = lazy(() => import("./GitPanel").then((m) => ({ default: m.GitPanel })))
+const SubagentsPanel = lazy(() =>
+  import("./SubagentsPanel").then((m) => ({ default: m.SubagentsPanel }))
+)
+const TerminalPanel = lazy(() =>
+  import("./TerminalPanel").then((m) => ({ default: m.TerminalPanel }))
+)
 import { copyText, openContextMenu } from "../ContextMenu"
 import { toast } from "../../toast"
 import { BootSplash } from "../BootSplash"
@@ -1000,36 +1006,60 @@ export function SandboxInspector({
 
       {activeTab === "git" && canUseSandbox ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
-          <GitPanel
-            client={client}
-            sessionId={activeSessionId}
-            refreshTick={gitRefreshTick}
-            onChanged={onGitChanged}
-            onOpenGitSettings={onOpenGitSettings}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-zinc-500 text-xs">
+                <Loader2 className="w-4 h-4 animate-spin" />
+              </div>
+            }
+          >
+            <GitPanel
+              client={client}
+              sessionId={activeSessionId}
+              refreshTick={gitRefreshTick}
+              onChanged={onGitChanged}
+              onOpenGitSettings={onOpenGitSettings}
+            />
+          </Suspense>
         </div>
       ) : activeTab === "terminals" && canUseSandbox ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
-          <TerminalPanel
-            client={client}
-            sessionId={activeSessionId}
-            terminals={terminals}
-            pcOnline={pcOnline}
-            onTerminalsChange={onTerminalsChange}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-zinc-500 text-xs">
+                <Loader2 className="w-4 h-4 animate-spin" />
+              </div>
+            }
+          >
+            <TerminalPanel
+              client={client}
+              sessionId={activeSessionId}
+              terminals={terminals}
+              pcOnline={pcOnline}
+              onTerminalsChange={onTerminalsChange}
+            />
+          </Suspense>
         </div>
       ) : activeTab === "subagents" || !canUseSandbox ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
-          <SubagentsPanel
-            runs={subagents}
-            peerMessages={subagentPeerMessages}
-            selectedSubagentId={selectedSubagentId}
-            selectedDetail={selectedSubagentDetail}
-            loadingDetail={loadingSubagentDetail}
-            liveBuffers={subagentLiveBuffers}
-            onSelectSubagent={(id) => onSelectSubagent?.(id)}
-            onStopSubagent={onStopSubagent}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-zinc-500 text-xs">
+                <Loader2 className="w-4 h-4 animate-spin" />
+              </div>
+            }
+          >
+            <SubagentsPanel
+              runs={subagents}
+              peerMessages={subagentPeerMessages}
+              selectedSubagentId={selectedSubagentId}
+              selectedDetail={selectedSubagentDetail}
+              loadingDetail={loadingSubagentDetail}
+              liveBuffers={subagentLiveBuffers}
+              onSelectSubagent={(id) => onSelectSubagent?.(id)}
+              onStopSubagent={onStopSubagent}
+            />
+          </Suspense>
         </div>
       ) : (
         <div className="flex-1 flex flex-col overflow-hidden lg-tab-reveal">
