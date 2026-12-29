@@ -433,6 +433,7 @@ interface TerminalPanelProps {
   sessionId: string | null
   terminals: SessionTerminalInfo[]
   pcOnline: boolean
+  preferredTerminalId?: string | null
   onTerminalsChange: (list: SessionTerminalInfo[]) => void
 }
 
@@ -441,6 +442,7 @@ export function TerminalPanel({
   sessionId,
   terminals,
   pcOnline,
+  preferredTerminalId = null,
   onTerminalsChange,
 }: TerminalPanelProps) {
   const { L } = useI18n()
@@ -496,6 +498,13 @@ export function TerminalPanel({
       return plainOut.includes(q)
     })
   }, [commands, searchQuery])
+
+  useEffect(() => {
+    if (!preferredTerminalId) return
+    if (activeList.some((item) => item.id === preferredTerminalId)) {
+      setSelectedId(preferredTerminalId)
+    }
+  }, [preferredTerminalId, activeList])
 
   useEffect(() => {
     if (selected && selected.id !== selectedId) {

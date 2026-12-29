@@ -203,7 +203,7 @@ export function DashboardView({
   const [refreshingAll, setRefreshingAll] = useState(false)
 
   const { currency, setCurrency } = useDisplayCurrency()
-  const [period, setPeriod] = useState<"24h" | "7d" | "14d">("24h")
+  const [period, setPeriod] = useState<"24h" | "7d" | "14d" | "all">("24h")
   const [chartMetric, setChartMetric] = useState<ChartMetric>("tokens")
   const [donutMetric, setDonutMetric] = useState<"tokens" | "cost" | "requests">("tokens")
   const [accountFilter, setAccountFilter] = useState<"all" | "subscriptions" | "api">("all")
@@ -293,6 +293,9 @@ export function DashboardView({
     if (period === "24h") {
       return (stats?.hourly24h || []).map((b) => ({ ...b, key: b.hour }))
     }
+    if (period === "all") {
+      return (stats?.allTimeSeries || []).map((b) => ({ ...b, key: b.day }))
+    }
     const daily = (stats?.daily14d || []).map((b) => ({ ...b, key: b.day }))
     return period === "7d" ? daily.slice(-7) : daily
   }, [stats, period])
@@ -307,6 +310,17 @@ export function DashboardView({
       const errors = stats?.totals.errors24h ?? 0
       const costUsd = stats?.totals.costUsd24h ?? overview?.stats24h.costUsdExact ?? overview?.stats24h.costUsd ?? 0
       const avgLatencyMs = stats?.totals.avgLatencyMs24h ?? overview?.stats24h.avgLatencyMs ?? 0
+      return { inTok, outTok, cached, tokens, requests, errors, costUsd, avgLatencyMs }
+    }
+    if (period === "all" && typeof stats?.totals.requestsAll === "number") {
+      const inTok = stats.totals.inputTokensAll ?? 0
+      const outTok = stats.totals.outputTokensAll ?? 0
+      const cached = stats.totals.cachedTokensAll ?? 0
+      const tokens = stats.totals.tokensAll ?? inTok + outTok
+      const requests = stats.totals.requestsAll ?? 0
+      const errors = stats.totals.errorsAll ?? 0
+      const costUsd = stats.totals.costUsdAll ?? 0
+      const avgLatencyMs = stats.totals.avgLatencyMsAll ?? 0
       return { inTok, outTok, cached, tokens, requests, errors, costUsd, avgLatencyMs }
     }
     let inTok = 0
@@ -365,11 +379,19 @@ export function DashboardView({
     })
     return [...list].sort((a, b) => {
       if (accountSort === "name") return a.label.localeCompare(b.label)
-      if (accountSort === "tokens") return b.stats.tokens24h - a.stats.tokens24h
-      if (accountSort === "cost") return b.stats.costUsd7d - a.stats.costUsd7d
+      if (accountSort === "tokens") {
+        const aTok = period === "all" ? (a.stats.tokensAll ?? a.stats.totalTokens) : a.stats.tokens24h
+        const bTok = period === "all" ? (b.stats.tokensAll ?? b.stats.totalTokens) : b.stats.tokens24h
+        return bTok - aTok
+      }
+      if (accountSort === "cost") {
+        const aCost = period === "all" ? (a.stats.costUsdAll ?? a.stats.costUsd7d) : a.stats.costUsd7d
+        const bCost = period === "all" ? (b.stats.costUsdAll ?? b.stats.costUsd7d) : b.stats.costUsd7d
+        return bCost - aCost
+      }
       return a.quota.overallRemainingPct - b.quota.overallRemainingPct
     })
-  }, [stats, accountFilter, accountSort])
+  }, [stats, accountFilter, accountSort, period])
 
   if (loading && !overview) {
     return (
@@ -419,10 +441,24 @@ export function DashboardView({
       ? Math.max(0, Math.round(((periodTotals.requests - periodTotals.errors) / periodTotals.requests) * 100))
       : 100
   const avgQuota = Math.round(stats?.totals.avgRemainingPct ?? 100)
-  const costSources = stats?.costSourceBreakdown24h || {}
+  const costSources =
+    period === "all"
+      ? stats?.costSourceBreakdownAll || stats?.costSourceBreakdown24h || {}
+      : stats?.costSourceBreakdown24h || {}
   const apiPricedReqs = (costSources.api_response || 0) + (costSources.api_catalog || 0)
   const subReqs = costSources.subscription || 0
   const estReqs = costSources.estimated || 0
+  const periodShortLabel =
+    period === "24h"
+      ? L("24ч", "24h")
+      : period === "7d"
+        ? L("7д", "7d")
+        : period === "14d"
+          ? L("14д", "14d")
+          : L("всё время", "all time")
+  const firstLogLabel = stats?.totals.firstLogAt
+    ? new Date(stats.totals.firstLogAt).toLocaleDateString()
+    : null
   const fxLabel =
     currency === "USD"
       ? L("Базовая валюта USD", "Base currency USD")
@@ -589,7 +625,11 @@ export function DashboardView({
                     ? L("за 24 часа", "last 24h")
                     : period === "7d"
                       ? L("за 7 дней", "last 7d")
-                      : L("за 14 дней", "last 14d")}
+                      : period === "14d"
+                        ? L("за 14 дней", "last 14d")
+                        : firstLogLabel
+                          ? `${L("за всё время · с", "all time · since")} ${firstLogLabel}`
+                          : L("за всё время", "all time")}
                   )
                 </div>
                 <div className="mt-1 text-3xl font-bold text-white tabular-nums leading-none">
@@ -614,6 +654,11 @@ export function DashboardView({
                   {period === "24h" && (stats?.totals.costUsd7d ?? 0) > 0 && (
                     <span className="tabular-nums">
                       {L("7д", "7d")}: {formatConvertedUsd(stats?.totals.costUsd7d, currency, fxRates)}
+                    </span>
+                  )}
+                  {period !== "all" && (stats?.totals.costUsdAll ?? 0) > 0 && (
+                    <span className="tabular-nums">
+                      {L("всего", "all time")}: {formatConvertedUsd(stats?.totals.costUsdAll, currency, fxRates)}
                     </span>
                   )}
                 </div>
@@ -673,7 +718,11 @@ export function DashboardView({
             {/* Pricing Accuracy Transparency Bar */}
             {(apiPricedReqs > 0 || subReqs > 0 || estReqs > 0) && (
               <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-400 pt-0.5">
-                <span className="text-zinc-500">{L("Источник тарифов (24ч):", "Pricing source (24h):")}</span>
+                <span className="text-zinc-500">
+                  {period === "all"
+                    ? L("Источник тарифов (всё время):", "Pricing source (all time):")
+                    : L("Источник тарифов (24ч):", "Pricing source (24h):")}
+                </span>
                 {apiPricedReqs > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/25 text-emerald-300 tabular-nums">
                     {L("API-данные", "API-reported")}: {apiPricedReqs}
@@ -707,7 +756,7 @@ export function DashboardView({
         />
         <StatCard
           icon={<Zap className="w-3.5 h-3.5" />}
-          label={`${L("Запросы", "Requests")} (${period})`}
+          label={`${L("Запросы", "Requests")} (${periodShortLabel})`}
           value={formatTokenCount(periodTotals.requests)}
           hint={`${successRate}% OK · ${periodTotals.errors} ${L("ош.", "err")}`}
           tone="cyan"
@@ -716,7 +765,11 @@ export function DashboardView({
           icon={<Clock className="w-3.5 h-3.5" />}
           label={L("Ср. задержка", "Avg latency")}
           value={formatLatency(periodTotals.avgLatencyMs)}
-          hint={`${L("7д", "7d")}: ${formatTokenCount(stats?.totals.requests7d ?? 0)} ${L("запр.", "req")}`}
+          hint={
+            period === "all"
+              ? `${L("всего", "all time")}: ${formatTokenCount(stats?.totals.requestsAll ?? periodTotals.requests)} ${L("запр.", "req")}`
+              : `${L("7д", "7d")}: ${formatTokenCount(stats?.totals.requests7d ?? 0)} ${L("запр.", "req")}`
+          }
           tone="amber"
         />
         <StatCard
@@ -771,6 +824,7 @@ export function DashboardView({
                     ["24h", L("24ч", "24h")],
                     ["7d", L("7д", "7d")],
                     ["14d", L("14д", "14d")],
+                    ["all", L("Всё время", "All time")],
                   ] as const
                 ).map(([p, label]) => (
                   <button
@@ -827,7 +881,13 @@ export function DashboardView({
             <div className="flex items-center gap-2">
               <PieChart className="w-4 h-4 text-cyan-400" />
               <div>
-                <h2 className="text-sm font-semibold text-white">{L("Доли провайдеров (7д)", "Provider share (7d)")}</h2>
+                <h2 className="text-sm font-semibold text-white">
+                  {period === "all"
+                    ? L("Доли провайдеров (всё время)", "Provider share (all time)")
+                    : period === "24h"
+                      ? L("Доли провайдеров (24ч)", "Provider share (24h)")
+                      : L("Доли провайдеров (7д)", "Provider share (7d)")}
+                </h2>
               </div>
             </div>
             <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0a0b13] p-0.5 text-[10.5px]">
@@ -857,6 +917,7 @@ export function DashboardView({
           <ProviderDonutChart
             providers={stats?.byProvider || []}
             metric={donutMetric}
+            period={period}
             currency={currency}
             fxRates={fxRates}
           />
@@ -893,7 +954,11 @@ export function DashboardView({
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-violet-400" />
               <div>
-                <h2 className="text-sm font-semibold text-white">{L("Топ моделей (14 дней)", "Top models (14d)")}</h2>
+                <h2 className="text-sm font-semibold text-white">
+                  {period === "all"
+                    ? L("Топ моделей (всё время)", "Top models (all time)")
+                    : L("Топ моделей (14 дней)", "Top models (14d)")}
+                </h2>
               </div>
             </div>
             <button
@@ -904,7 +969,16 @@ export function DashboardView({
               {L("Оркестраторы →", "Orchestrators →")}
             </button>
           </div>
-          <RankedModelBars models={stats?.byModel || []} currency={currency} fxRates={fxRates} />
+          <RankedModelBars
+            models={period === "all" ? stats?.byModelAll || [] : stats?.byModel || []}
+            currency={currency}
+            fxRates={fxRates}
+            emptyLabel={
+              period === "all"
+                ? L("Нет вызовов моделей за всё время", "No model calls recorded yet")
+                : undefined
+            }
+          />
         </div>
 
         <div className="rounded-2xl border border-white/[0.08] bg-[#11121c]/92 p-4 sm:p-5 space-y-3">
@@ -1040,8 +1114,12 @@ export function DashboardView({
               className="px-2.5 py-1 rounded-lg bg-[#0a0b13] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer"
             >
               <option value="quota">{L("Сначала с низкой квотой", "Lowest quota first")}</option>
-              <option value="tokens">{L("По токенам (24ч)", "By tokens (24h)")}</option>
-              <option value="cost">{L("По расходу (7д)", "By spend (7d)")}</option>
+              <option value="tokens">
+                {period === "all" ? L("По токенам (всё время)", "By tokens (all time)") : L("По токенам (24ч)", "By tokens (24h)")}
+              </option>
+              <option value="cost">
+                {period === "all" ? L("По расходу (всё время)", "By spend (all time)") : L("По расходу (7д)", "By spend (7d)")}
+              </option>
               <option value="name">{L("По имени", "By name")}</option>
             </select>
           </div>
@@ -1125,21 +1203,35 @@ export function DashboardView({
 
                   <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono tabular-nums pt-1 border-t border-white/[0.05]">
                     <div>
-                      <div className="text-zinc-500">{L("24ч токены", "24h tokens")}</div>
-                      <div className="text-zinc-200">{formatTokenCount(acc.stats.tokens24h)}</div>
+                      <div className="text-zinc-500">
+                        {period === "all" ? L("Всего токенов", "All tokens") : L("24ч токены", "24h tokens")}
+                      </div>
+                      <div className="text-zinc-200">
+                        {formatTokenCount(
+                          period === "all" ? (acc.stats.tokensAll ?? acc.stats.totalTokens) : acc.stats.tokens24h
+                        )}
+                      </div>
                     </div>
                     <div>
                       <div className="text-zinc-500">{L("Запросов", "Requests")}</div>
                       <div className="text-zinc-200">
-                        {acc.stats.requests24h}
-                        {acc.stats.errors24h > 0 && (
-                          <span className="text-rose-400 ml-1">({acc.stats.errors24h}!)</span>
+                        {period === "all" ? (acc.stats.requestsAll ?? acc.stats.totalRequests) : acc.stats.requests24h}
+                        {(period === "all" ? (acc.stats.errorsAll ?? 0) : acc.stats.errors24h) > 0 && (
+                          <span className="text-rose-400 ml-1">
+                            ({period === "all" ? acc.stats.errorsAll : acc.stats.errors24h}!)
+                          </span>
                         )}
                       </div>
                     </div>
                     <div className="text-right">
                       <div className="text-zinc-500">{L("Задержка", "Latency")}</div>
-                      <div className="text-zinc-200">{formatLatency(acc.stats.avgLatencyMs)}</div>
+                      <div className="text-zinc-200">
+                        {formatLatency(
+                          period === "all"
+                            ? (acc.stats.avgLatencyMsAll ?? acc.stats.avgLatencyMs)
+                            : acc.stats.avgLatencyMs
+                        )}
+                      </div>
                     </div>
                   </div>
 

@@ -11,6 +11,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitFork,
+  Loader2,
   MinusSquare,
   PanelLeftClose,
   Plus,
@@ -20,7 +21,12 @@ import {
   Trash2,
   X,
 } from "lucide-react"
-import type { AgentProject, AgentSession } from "../../types"
+import type {
+  AgentProject,
+  AgentSession,
+  SessionContentSearchMatch,
+  SessionSortMode,
+} from "../../types"
 import { copyText, openContextMenu, type ContextMenuItem } from "../ContextMenu"
 import { BootSplash } from "../BootSplash"
 import { useI18n } from "../../i18n"
@@ -35,6 +41,7 @@ interface SessionRowProps {
   selected: boolean
   selectedIds: Set<string>
   projects: AgentProject[]
+  searchMatch?: SessionContentSearchMatch
   onRowClick: (id: string, e: MouseEvent<HTMLDivElement>) => void
   onToggleSelect: (id: string, shiftKey?: boolean) => void
   onEnterSelectionMode: (id: string, openMoveMenu?: boolean) => void
@@ -45,6 +52,31 @@ interface SessionRowProps {
   onBatchDelete?: (sessionIds: string[]) => void
 }
 
+function HighlightedSnippet({
+  snippet,
+  matchStart,
+  matchLength,
+}: {
+  snippet: string
+  matchStart: number
+  matchLength: number
+}) {
+  if (!snippet) return null
+  if (matchStart >= 0 && matchLength > 0 && matchStart < snippet.length) {
+    const before = snippet.slice(0, matchStart)
+    const hit = snippet.slice(matchStart, matchStart + matchLength)
+    const after = snippet.slice(matchStart + matchLength)
+    return (
+      <>
+        {before}
+        <mark className="bg-violet-500/35 text-violet-100 rounded px-0.5">{hit}</mark>
+        {after}
+      </>
+    )
+  }
+  return <>{snippet}</>
+}
+
 function SessionRow({
   session,
   active,
@@ -53,6 +85,7 @@ function SessionRow({
   selected,
   selectedIds,
   projects,
+  searchMatch,
   onRowClick,
   onToggleSelect,
   onEnterSelectionMode,
@@ -217,9 +250,31 @@ function SessionRow({
             </span>
           )}
         </div>
-        <div className="text-[10px] font-mono text-zinc-500 truncate mt-0.5">
-          {session.model} · {session.status}
+        <div className="flex items-center justify-between gap-1.5 mt-0.5">
+          <div className="text-[10px] font-mono text-zinc-500 truncate">
+            {session.model} · {session.status}
+          </div>
+          {searchMatch && searchMatch.matchCount > 0 && (
+            <span
+              className="shrink-0 px-1.5 py-0.2 rounded bg-violet-500/20 border border-violet-500/30 text-[9px] font-mono text-violet-200 tabular-nums"
+              title={L(
+                `Совпадений в чате: ${searchMatch.matchCount}`,
+                `Matches in chat: ${searchMatch.matchCount}`
+              )}
+            >
+              {searchMatch.matchCount}
+            </span>
+          )}
         </div>
+        {searchMatch?.snippet && searchMatch.role !== "session" && (
+          <div className="mt-1 text-[10px] leading-snug text-zinc-400 line-clamp-2 break-words">
+            <HighlightedSnippet
+              snippet={searchMatch.snippet}
+              matchStart={searchMatch.matchStart}
+              matchLength={searchMatch.matchLength}
+            />
+          </div>
+        )}
       </div>
       {!selectionMode && (
         <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 shrink-0">
@@ -262,9 +317,12 @@ interface SessionsSidebarProps {
   activeSessionId: string | null
   collapsedProjects: Record<string, boolean>
   sessionSearch: string
-  sessionSort: "updated" | "name" | "active"
+  sessionSort: SessionSortMode
+  contentSearchMatches?: Record<string, SessionContentSearchMatch>
+  contentSearchLoading?: boolean
   onSessionSearchChange: (val: string) => void
-  onSessionSortChange: (val: "updated" | "name" | "active") => void
+  onSessionSortChange: (val: SessionSortMode) => void
+  onSelectSearchMatch?: (sessionId: string, seq: number | null) => void
   onToggleProjectCollapse: (projectId: string) => void
   onOpenProjectModal: (project: AgentProject | null) => void
   onCreateSession: (projectId: string | null) => void
@@ -292,8 +350,11 @@ export function SessionsSidebar({
   collapsedProjects,
   sessionSearch,
   sessionSort,
+  contentSearchMatches = {},
+  contentSearchLoading = false,
   onSessionSearchChange,
   onSessionSortChange,
+  onSelectSearchMatch,
   onToggleProjectCollapse,
   onOpenProjectModal,
   onCreateSession,
@@ -318,14 +379,15 @@ export function SessionsSidebar({
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null)
 
   const GENERAL_GROUP_KEY = "__general__"
-  const generalCollapsed = Boolean(collapsedProjects[GENERAL_GROUP_KEY])
+  const hasActiveSearch = Boolean(sessionSearch.trim())
+  const generalCollapsed = hasActiveSearch ? false : Boolean(collapsedProjects[GENERAL_GROUP_KEY])
   const validProjIds = new Set(projects.map((p) => p.id))
   const unassigned = filteredSessions.filter((s) => !s.projectId || !validProjIds.has(s.projectId))
 
   const visibleSessionOrder = useMemo(() => {
     const order: string[] = []
     for (const proj of projects) {
-      if (collapsedProjects[proj.id] !== false) continue
+      if (!hasActiveSearch && collapsedProjects[proj.id] !== false) continue
       for (const s of filteredSessions) {
         if (s.projectId === proj.id) order.push(s.id)
       }
@@ -334,7 +396,7 @@ export function SessionsSidebar({
       for (const s of unassigned) order.push(s.id)
     }
     return order
-  }, [projects, collapsedProjects, filteredSessions, unassigned, generalCollapsed])
+  }, [projects, collapsedProjects, filteredSessions, unassigned, generalCollapsed, hasActiveSearch])
 
   useEffect(() => {
     const validIds = new Set(sessions.map((s) => s.id))
@@ -405,6 +467,11 @@ export function SessionsSidebar({
       return
     }
     setLastClickedId(id)
+    const match = hasActiveSearch ? contentSearchMatches[id] : undefined
+    if (match && match.bestSeq && onSelectSearchMatch) {
+      onSelectSearchMatch(id, match.bestSeq)
+      return
+    }
     onSelectSession(id)
   }
 
@@ -570,23 +637,41 @@ export function SessionsSidebar({
       {(sessions.length > 0 || projects.length > 0) && (
         <div className="px-2 pt-2 pb-1 flex items-center gap-1.5 border-b border-white/[0.05]">
           <div className="relative flex-1 min-w-0">
-            <Search className="w-3 h-3 text-zinc-500 absolute left-2 top-1/2 -translate-y-1/2" />
+            {contentSearchLoading ? (
+              <Loader2 className="w-3 h-3 text-violet-400 animate-spin absolute left-2 top-1/2 -translate-y-1/2" />
+            ) : (
+              <Search className="w-3 h-3 text-zinc-500 absolute left-2 top-1/2 -translate-y-1/2" />
+            )}
             <input
               value={sessionSearch}
               onChange={(e) => onSessionSearchChange(e.target.value)}
-              placeholder={L("Фильтр...", "Filter...")}
-              className="w-full rounded-lg bg-[#06070b] border border-white/[0.08] pl-6 pr-2 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+              placeholder={L("Поиск по чатам...", "Search all chats...")}
+              className="w-full rounded-lg bg-[#06070b] border border-white/[0.08] pl-6 pr-6 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
             />
+            {sessionSearch && (
+              <button
+                type="button"
+                onClick={() => onSessionSearchChange("")}
+                className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                title={L("Очистить поиск", "Clear search")}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
           <select
             value={sessionSort}
-            onChange={(e) => onSessionSortChange(e.target.value as "updated" | "name" | "active")}
+            onChange={(e) => onSessionSortChange(e.target.value as SessionSortMode)}
             className="rounded-lg bg-[#06070b] border border-white/[0.08] px-1.5 py-1 text-[10px] text-zinc-400 focus:outline-none cursor-pointer shrink-0"
-            title={L("Сортировка сессий", "Sort sessions")}
+            title={L("Сортировка чатов", "Sort chats")}
           >
-            <option value="updated">{L("Новые", "Newest")}</option>
+            <option value="updated">{L("Недавние", "Recent")}</option>
+            <option value="created">{L("По созданию", "Created")}</option>
+            <option value="oldest">{L("Старые", "Oldest")}</option>
             <option value="active">{L("Активные", "Active")}</option>
             <option value="name">{L("А–Я", "A–Z")}</option>
+            <option value="name_desc">{L("Я–А", "Z–A")}</option>
+            <option value="model">{L("Модель", "Model")}</option>
           </select>
         </div>
       )}
@@ -637,7 +722,7 @@ export function SessionsSidebar({
               ) {
                 return null
               }
-              const collapsed = collapsedProjects[proj.id] !== false
+              const collapsed = hasActiveSearch ? false : collapsedProjects[proj.id] !== false
               const shortPath = proj.rootPath
                 ? proj.rootPath.split(/[\\/]/).filter(Boolean).slice(-2).join("/")
                 : ""
@@ -747,6 +832,7 @@ export function SessionsSidebar({
                             selected={selectedIds.has(s.id)}
                             selectedIds={selectedIds}
                             projects={projects}
+                            searchMatch={hasActiveSearch ? contentSearchMatches[s.id] : undefined}
                             onRowClick={handleRowClick}
                             onToggleSelect={applyToggleId}
                             onEnterSelectionMode={handleEnterSelectionMode}
@@ -778,6 +864,7 @@ export function SessionsSidebar({
 
             {/* General (standalone) sessions: first-class collapsible group & permanent drag-and-drop zone (no settings button) */}
             {(() => {
+              if (hasActiveSearch && unassigned.length === 0) return null
               const unassignedIds = unassigned.map((s) => s.id)
               const unassignedSelCount = unassignedIds.filter((id) => selectedIds.has(id)).length
               const unassignedAllSel =
@@ -887,6 +974,7 @@ export function SessionsSidebar({
                             selected={selectedIds.has(s.id)}
                             selectedIds={selectedIds}
                             projects={projects}
+                            searchMatch={hasActiveSearch ? contentSearchMatches[s.id] : undefined}
                             onRowClick={handleRowClick}
                             onToggleSelect={applyToggleId}
                             onEnterSelectionMode={handleEnterSelectionMode}
@@ -915,6 +1003,11 @@ export function SessionsSidebar({
                 </div>
               )
             })()}
+            {hasActiveSearch && filteredSessions.length === 0 && !contentSearchLoading && (
+              <div className="px-3 py-6 text-center text-[11px] text-zinc-500">
+                {L("Совпадений в чатах не найдено", "No matching chats found")}
+              </div>
+            )}
           </>
         )}
       </div>

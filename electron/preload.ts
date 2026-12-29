@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld("lessgravityDesktop", {
     return () => ipcRenderer.removeListener("docker:update-progress", listener)
   },
   importerScanAiApps: () => ipcRenderer.invoke("importer:scan"),
+  detectLocalGitCredentials: (extraHosts?: string[]) =>
+    ipcRenderer.invoke("git:detect-local", extraHosts),
   importerReadSessions: (
     targets: Array<{
       externalKey: string

@@ -51,6 +51,9 @@ const GitPanel = lazy(() => import("./GitPanel").then((m) => ({ default: m.GitPa
 const SubagentsPanel = lazy(() =>
   import("./SubagentsPanel").then((m) => ({ default: m.SubagentsPanel }))
 )
+const SubagentMiniChatView = lazy(() =>
+  import("./SubagentsPanel").then((m) => ({ default: m.SubagentMiniChatView }))
+)
 const TerminalPanel = lazy(() =>
   import("./TerminalPanel").then((m) => ({ default: m.TerminalPanel }))
 )
@@ -241,7 +244,12 @@ function FileIcon({ name }: { name: string }) {
   return <File className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
 }
 
-export type SandboxInspectorTab = "files" | "git" | "terminals" | "subagents"
+export type SandboxInspectorTab =
+  | "files"
+  | "git"
+  | "terminals"
+  | "subagents"
+  | `subagent:${string}`
 
 interface SandboxInspectorProps {
   width: number
@@ -277,12 +285,18 @@ interface SandboxInspectorProps {
   canUseSandbox?: boolean
   subagents?: SubagentRunSummary[]
   subagentPeerMessages?: SubagentPeerMessage[]
+  openSubagentTabIds?: string[]
   selectedSubagentId?: string | null
   selectedSubagentDetail?: SubagentRunDetail | null
   loadingSubagentDetail?: boolean
   subagentLiveBuffers?: Record<string, SubagentLiveBuffer>
   onSelectSubagent?: (subagentId: string) => void
+  onOpenSubagentTab?: (subagentId: string) => void
+  onCloseSubagentTab?: (subagentId: string) => void
   onStopSubagent?: (subagentId: string) => void
+  selectedTerminalId?: string | null
+  onInspectTerminal?: (terminalId: string) => void
+  onOpenChatFile?: (path: string, isPc?: boolean) => void
   tempDirPath?: string
   projectRootPath?: string
   sandboxPath?: string
@@ -324,12 +338,18 @@ export function SandboxInspector({
   canUseSandbox = true,
   subagents = [],
   subagentPeerMessages = [],
+  openSubagentTabIds = [],
   selectedSubagentId = null,
   selectedSubagentDetail = null,
   loadingSubagentDetail = false,
   subagentLiveBuffers = {},
   onSelectSubagent,
+  onOpenSubagentTab,
+  onCloseSubagentTab,
   onStopSubagent,
+  selectedTerminalId = null,
+  onInspectTerminal,
+  onOpenChatFile,
   tempDirPath,
   projectRootPath,
   sandboxPath,
@@ -341,10 +361,52 @@ export function SandboxInspector({
     canUseSandbox ? "files" : "subagents"
   )
   const rawActiveTab = controlledTab ?? internalTab
-  const activeTab = !canUseSandbox ? "subagents" : rawActiveTab
+  const activeTab: SandboxInspectorTab =
+    !canUseSandbox && !rawActiveTab.startsWith("subagent:") ? "subagents" : rawActiveTab
+  const activeSubagentTabId = activeTab.startsWith("subagent:")
+    ? activeTab.slice("subagent:".length)
+    : null
+  const isSubagentsSection = activeTab === "subagents" || Boolean(activeSubagentTabId)
+  const lastSubagentTabRef = useRef<SandboxInspectorTab | null>(null)
+  const activeSubagentRun = useMemo(
+    () => (activeSubagentTabId ? subagents.find((item) => item.subagentId === activeSubagentTabId) || null : null),
+    [activeSubagentTabId, subagents]
+  )
+  const openSubagentTabs = useMemo(
+    () =>
+      openSubagentTabIds
+        .map((tabId) => subagents.find((item) => item.subagentId === tabId))
+        .filter((item): item is SubagentRunSummary => Boolean(item)),
+    [openSubagentTabIds, subagents]
+  )
+  useEffect(() => {
+    if (activeSubagentTabId && openSubagentTabIds.includes(activeSubagentTabId)) {
+      lastSubagentTabRef.current = `subagent:${activeSubagentTabId}`
+    } else if (
+      lastSubagentTabRef.current &&
+      !openSubagentTabIds.includes(lastSubagentTabRef.current.slice("subagent:".length))
+    ) {
+      lastSubagentTabRef.current = null
+    }
+  }, [activeSubagentTabId, openSubagentTabIds])
   const setActiveTab = (next: SandboxInspectorTab) => {
     setInternalTab(next)
     onActiveTabChange?.(next)
+  }
+  const handleSubagentsHeaderClick = () => {
+    if (activeSubagentTabId) {
+      setActiveTab("subagents")
+      return
+    }
+    if (activeTab === "subagents") {
+      return
+    }
+    const remembered = lastSubagentTabRef.current
+    if (remembered && openSubagentTabs.some((sub) => `subagent:${sub.subagentId}` === remembered)) {
+      setActiveTab(remembered)
+      return
+    }
+    setActiveTab("subagents")
   }
   const [search, setSearch] = useState("")
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
@@ -952,29 +1014,41 @@ export function SandboxInspector({
           )}
           <button
             type="button"
-            onClick={() => setActiveTab("subagents")}
+            onClick={handleSubagentsHeaderClick}
             title={
-              runningSubagentCount > 0
-                ? L(
-                    `Сабагенты (${runningSubagentCount} активн. / всего ${subagents.length})`,
-                    `Subagents (${runningSubagentCount} active / ${subagents.length} total)`
-                  )
-                : `${L("Сабагенты", "Subagents")} (${subagents.length})`
+              activeSubagentTabId
+                ? L("Нажмите ещё раз, чтобы вернуться к списку сабагентов", "Click again to return to subagents list")
+                : runningSubagentCount > 0
+                  ? L(
+                      `Сабагенты (${runningSubagentCount} активн. / всего ${subagents.length})`,
+                      `Subagents (${runningSubagentCount} active / ${subagents.length} total)`
+                    )
+                  : `${L("Сабагенты", "Subagents")} (${subagents.length})`
             }
             className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
-              activeTab === "subagents"
+              isSubagentsSection
                 ? "bg-violet-600/25 text-white border border-violet-500/35"
                 : "text-zinc-400 hover:text-zinc-200 border border-transparent"
             }`}
           >
             <Bot
               className={`w-3.5 h-3.5 shrink-0 ${
-                runningSubagentCount > 0 ? "text-zinc-100 animate-pulse" : "text-zinc-400"
+                runningSubagentCount > 0
+                  ? "text-violet-300 animate-pulse"
+                  : isSubagentsSection
+                    ? "text-violet-300"
+                    : "text-zinc-400"
               }`}
             />
             <span className="truncate">{L("Сабагенты", "Subagents")}</span>
             {(runningSubagentCount > 0 || subagents.length > 0) && (
-              <span className="px-1 rounded bg-white/[0.08] text-zinc-200 text-[9px] font-mono tabular-nums shrink-0">
+              <span
+                className={`px-1 rounded text-[9px] font-mono tabular-nums shrink-0 ${
+                  isSubagentsSection
+                    ? "bg-violet-500/25 text-violet-100"
+                    : "bg-white/[0.08] text-zinc-200"
+                }`}
+              >
                 {runningSubagentCount > 0 ? runningSubagentCount : subagents.length}
               </span>
             )}
@@ -1004,7 +1078,104 @@ export function SandboxInspector({
         </button>
       </div>
 
-      {activeTab === "git" && canUseSandbox ? (
+      {isSubagentsSection && openSubagentTabs.length > 0 && (
+        <div className="px-2 py-1 border-b border-white/[0.06] bg-[#0a0b11] flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab("subagents")}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] shrink-0 transition cursor-pointer ${
+              activeTab === "subagents"
+                ? "bg-violet-600/20 border-violet-500/40 text-white font-medium"
+                : "bg-white/[0.03] border-white/[0.06] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]"
+            }`}
+            title={L("Список всех сабагентов", "All subagents list")}
+          >
+            <Bot className="w-3 h-3 shrink-0" />
+            <span>{L("Все", "All")}</span>
+          </button>
+          {openSubagentTabs.map((sub) => {
+            const tabKey: SandboxInspectorTab = `subagent:${sub.subagentId}`
+            const isTabActive = activeTab === tabKey
+            return (
+              <div
+                key={sub.subagentId}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  onSelectSubagent?.(sub.subagentId)
+                  setActiveTab(tabKey)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault()
+                    onSelectSubagent?.(sub.subagentId)
+                    setActiveTab(tabKey)
+                  }
+                }}
+                title={`${sub.role || sub.name} (${sub.model})`}
+                className={`group/subtab inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-md border text-[11px] max-w-[180px] shrink-0 transition cursor-pointer ${
+                  isTabActive
+                    ? "bg-violet-600/20 border-violet-500/40 text-white"
+                    : "bg-white/[0.03] border-white/[0.06] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    sub.status === "running"
+                      ? "bg-violet-400 animate-pulse"
+                      : sub.status === "error"
+                        ? "bg-rose-400"
+                        : "bg-emerald-400"
+                  }`}
+                />
+                <span className="truncate font-medium">{sub.role || sub.name}</span>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onCloseSubagentTab?.(sub.subagentId)
+                  }}
+                  className="p-0.5 rounded hover:bg-white/[0.12] text-zinc-500 hover:text-zinc-100 cursor-pointer shrink-0 transition"
+                  title={L("Закрыть вкладку", "Close tab")}
+                  aria-label={L("Закрыть вкладку сабагента", "Close subagent tab")}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {activeSubagentRun ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-zinc-500 text-xs">
+                <Loader2 className="w-4 h-4 animate-spin" />
+              </div>
+            }
+          >
+            <SubagentMiniChatView
+              run={activeSubagentRun}
+              detail={
+                selectedSubagentDetail && selectedSubagentDetail.subagentId === activeSubagentRun.subagentId
+                  ? selectedSubagentDetail
+                  : null
+              }
+              loadingDetail={loadingSubagentDetail}
+              liveBuffer={subagentLiveBuffers[activeSubagentRun.subagentId]}
+              peerMessages={subagentPeerMessages}
+              terminals={terminals}
+              onStopSubagent={onStopSubagent}
+              onCloseTab={onCloseSubagentTab}
+              onOpenFile={onOpenChatFile}
+              onOpenLightbox={onOpenLightbox}
+              onInspectTerminal={onInspectTerminal}
+            />
+          </Suspense>
+        </div>
+      ) : activeTab === "git" && canUseSandbox ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg-tab-reveal">
           <Suspense
             fallback={
@@ -1036,6 +1207,7 @@ export function SandboxInspector({
               sessionId={activeSessionId}
               terminals={terminals}
               pcOnline={pcOnline}
+              preferredTerminalId={selectedTerminalId}
               onTerminalsChange={onTerminalsChange}
             />
           </Suspense>
@@ -1052,11 +1224,16 @@ export function SandboxInspector({
             <SubagentsPanel
               runs={subagents}
               peerMessages={subagentPeerMessages}
+              openTabIds={openSubagentTabIds}
               selectedSubagentId={selectedSubagentId}
-              selectedDetail={selectedSubagentDetail}
-              loadingDetail={loadingSubagentDetail}
-              liveBuffers={subagentLiveBuffers}
-              onSelectSubagent={(id) => onSelectSubagent?.(id)}
+              onOpenSubagentTab={(id) => {
+                if (onOpenSubagentTab) {
+                  onOpenSubagentTab(id)
+                } else {
+                  onSelectSubagent?.(id)
+                  setActiveTab(`subagent:${id}`)
+                }
+              }}
               onStopSubagent={onStopSubagent}
             />
           </Suspense>

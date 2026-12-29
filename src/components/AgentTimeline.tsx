@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react"
 import { DiffLines } from "./workspace/CodeView"
 import {
   AlertTriangle,
+  Bot,
   Brain,
   Check,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   Clock,
   Copy,
   Cpu,
+  ExternalLink,
   FilePenLine,
   FilePlus2,
   FileText,
@@ -30,7 +32,7 @@ import {
 } from "lucide-react"
 import { formatTokens, formatUsd, splitModelEffort, useDisplayCurrency } from "../api"
 import { readLocalUiPreferences, type UiPreferences } from "../theme"
-import type { SessionMessage } from "../types"
+import type { SessionMessage, SessionTerminalInfo, SubagentRunSummary } from "../types"
 import { copyText, downloadFromSrc, openContextMenu } from "./ContextMenu"
 import { MarkdownContent } from "./MarkdownContent"
 import { useI18n } from "../i18n"
@@ -194,13 +196,17 @@ interface AgentTurnCardProps {
   copiedId: string | null
   busyId: string | null
   onCopy: (id: string, text: string) => void
-  onRegenerate: (msg: SessionMessage) => void
-  onRevert: (msg: SessionMessage) => void
+  onRegenerate?: (msg: SessionMessage) => void
+  onRevert?: (msg: SessionMessage) => void
   onDelete?: (msg: SessionMessage) => void
   onFork?: (msg: SessionMessage) => void
   onOpenFile?: (path: string, isPc?: boolean) => void
   onOpenLightbox?: (img: { src: string; name: string }) => void
   onInspectSubagent?: (subagentId: string) => void
+  onInspectTerminal?: (terminalId: string) => void
+  subagentRuns?: SubagentRunSummary[]
+  terminals?: SessionTerminalInfo[]
+  fullWidth?: boolean
 }
 
 function StageIcon({ phase }: { phase?: string }) {
@@ -240,6 +246,10 @@ const AgentTurnCardInner = function AgentTurnCard({
   onOpenFile,
   onOpenLightbox,
   onInspectSubagent,
+  onInspectTerminal,
+  subagentRuns,
+  terminals,
+  fullWidth = false,
 }: AgentTurnCardProps) {
   const { L, locale } = useI18n()
   useDisplayCurrency()
@@ -617,7 +627,7 @@ const AgentTurnCardInner = function AgentTurnCard({
   }
 
   return (
-    <div className="max-w-full sm:max-w-[90%] w-full min-w-0 space-y-2.5">
+    <div className={fullWidth ? "w-full min-w-0 space-y-2.5" : "max-w-full sm:max-w-[90%] w-full min-w-0 space-y-2.5"}>
       {/* Unified Collapsible Agent Activity Timeline + Sticky Status/Collapse Bar (active & past messages) */}
       {showTimeline && (
         <div
@@ -1292,6 +1302,316 @@ const AgentTurnCardInner = function AgentTurnCard({
         </div>
       )}
 
+      {(() => {
+        interface TurnSubagentLaunchItem {
+          subagentId: string
+          label: string
+          model?: string
+          status: "running" | "completed" | "error"
+          stepCount?: number
+          taskPreview?: string
+        }
+        interface TurnBackgroundTerminalItem {
+          terminalId: string
+          label: string
+          commandPreview?: string
+          isRunning: boolean
+          exitCode?: number | null
+        }
+
+        const subagentItems: TurnSubagentLaunchItem[] = []
+        const seenSubagentIds = new Set<string>()
+        const runsById = new Map<string, SubagentRunSummary>()
+        const runsByParentToolId = new Map<string, SubagentRunSummary[]>()
+        for (const run of subagentRuns || []) {
+          runsById.set(run.subagentId, run)
+          if (run.parentToolCallId) {
+            const list = runsByParentToolId.get(run.parentToolCallId) || []
+            list.push(run)
+            runsByParentToolId.set(run.parentToolCallId, list)
+          }
+        }
+
+        const terminalItems: TurnBackgroundTerminalItem[] = []
+        const seenTerminalIds = new Set<string>()
+        const terminalById = new Map<string, SessionTerminalInfo>()
+        for (const term of terminals || []) {
+          terminalById.set(term.id, term)
+        }
+
+        for (const step of turn.steps) {
+          if (step.kind !== "tool") continue
+          const cleanTool = step.toolName.replace(/^mcp__[^_]+__/i, "")
+          const isSubagentTool =
+            cleanTool === "agent_delegate" ||
+            cleanTool === "agent_delegate_parallel" ||
+            cleanTool === "invoke_subagent" ||
+            cleanTool === "Task" ||
+            cleanTool === "Agent" ||
+            cleanTool === "spawn_agent"
+
+          if (isSubagentTool) {
+            const linkedRuns = runsByParentToolId.get(step.id) || []
+            for (const run of linkedRuns) {
+              if (seenSubagentIds.has(run.subagentId)) continue
+              seenSubagentIds.add(run.subagentId)
+              subagentItems.push({
+                subagentId: run.subagentId,
+                label: run.role || run.name || L("Сабагент", "Subagent"),
+                model: run.model,
+                status: run.status,
+                stepCount: run.step,
+                taskPreview: run.taskPreview,
+              })
+            }
+
+            if (step.resultRaw) {
+              const parsed = safeParseJson(step.resultRaw)
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                const record = parsed as Record<string, unknown>
+                if (typeof record.subagentId === "string" && record.subagentId && !seenSubagentIds.has(record.subagentId)) {
+                  seenSubagentIds.add(record.subagentId)
+                  const liveRun = runsById.get(record.subagentId)
+                  subagentItems.push({
+                    subagentId: record.subagentId,
+                    label:
+                      liveRun?.role ||
+                      liveRun?.name ||
+                      String(record.role || record.agent || L("Сабагент", "Subagent")),
+                    model: liveRun?.model || (typeof record.model === "string" ? record.model : undefined),
+                    status: liveRun?.status || (record.ok === false ? "error" : "completed"),
+                    stepCount:
+                      liveRun?.step ?? (typeof record.steps === "number" ? record.steps : undefined),
+                    taskPreview: liveRun?.taskPreview,
+                  })
+                }
+                if (Array.isArray(record.results)) {
+                  for (const entry of record.results) {
+                    if (!entry || typeof entry !== "object") continue
+                    const item = entry as Record<string, unknown>
+                    const subId = typeof item.subagentId === "string" ? item.subagentId : ""
+                    if (!subId || seenSubagentIds.has(subId)) continue
+                    seenSubagentIds.add(subId)
+                    const liveRun = runsById.get(subId)
+                    subagentItems.push({
+                      subagentId: subId,
+                      label:
+                        liveRun?.role ||
+                        liveRun?.name ||
+                        String(item.role || item.agent || L("Сабагент", "Subagent")),
+                      model: liveRun?.model || (typeof item.model === "string" ? item.model : undefined),
+                      status: liveRun?.status || (item.ok === false ? "error" : "completed"),
+                      stepCount:
+                        liveRun?.step ?? (typeof item.steps === "number" ? item.steps : undefined),
+                      taskPreview: liveRun?.taskPreview,
+                    })
+                  }
+                }
+              }
+            }
+          }
+
+          if (cleanTool === "terminal_exec" || cleanTool === "terminal_wait") {
+            const parsedArgs = safeParseJson(step.argsRaw)
+            const argsObj =
+              parsedArgs && typeof parsedArgs === "object" && !Array.isArray(parsedArgs)
+                ? (parsedArgs as Record<string, unknown>)
+                : {}
+            const parsedRes = step.resultRaw ? safeParseJson(step.resultRaw) : null
+            const resObj =
+              parsedRes && typeof parsedRes === "object" && !Array.isArray(parsedRes)
+                ? (parsedRes as Record<string, unknown>)
+                : {}
+
+            const isBackgroundExec =
+              cleanTool === "terminal_exec" &&
+              (argsObj.background === true || resObj.background === true || resObj.status === "running")
+
+            if (isBackgroundExec) {
+              const termId =
+                (typeof resObj.terminalId === "string" && resObj.terminalId) ||
+                (typeof argsObj.terminal_id === "string" && argsObj.terminal_id) ||
+                ""
+              if (termId && !seenTerminalIds.has(termId)) {
+                seenTerminalIds.add(termId)
+                const liveTerm = terminalById.get(termId)
+                terminalItems.push({
+                  terminalId: termId,
+                  label:
+                    liveTerm?.name ||
+                    (typeof resObj.terminalName === "string" && resObj.terminalName) ||
+                    (typeof argsObj.name === "string" && argsObj.name) ||
+                    termId,
+                  commandPreview:
+                    typeof argsObj.command === "string" ? truncateText(argsObj.command, 56) : undefined,
+                  isRunning: liveTerm ? liveTerm.status === "running" : step.status === "running" || resObj.status === "running",
+                  exitCode: liveTerm ? liveTerm.lastExitCode : typeof resObj.exitCode === "number" ? resObj.exitCode : null,
+                })
+              }
+            } else if (cleanTool === "terminal_wait") {
+              const waitResults = Array.isArray(resObj.results) ? (resObj.results as Array<Record<string, unknown>>) : []
+              for (const entry of waitResults) {
+                const termId = typeof entry.terminalId === "string" ? entry.terminalId : ""
+                if (!termId || seenTerminalIds.has(termId)) continue
+                seenTerminalIds.add(termId)
+                const liveTerm = terminalById.get(termId)
+                terminalItems.push({
+                  terminalId: termId,
+                  label: liveTerm?.name || (typeof entry.name === "string" && entry.name) || termId,
+                  commandPreview: typeof entry.command === "string" ? truncateText(entry.command, 56) : undefined,
+                  isRunning: liveTerm ? liveTerm.status === "running" : entry.status === "running",
+                  exitCode: liveTerm ? liveTerm.lastExitCode : typeof entry.exitCode === "number" ? entry.exitCode : null,
+                })
+              }
+              if (waitResults.length === 0) {
+                const argIds: string[] = []
+                if (typeof argsObj.terminal_id === "string" && argsObj.terminal_id) {
+                  argIds.push(argsObj.terminal_id)
+                }
+                if (Array.isArray(argsObj.terminal_ids)) {
+                  for (const item of argsObj.terminal_ids) {
+                    if (typeof item === "string" && item) argIds.push(item)
+                  }
+                }
+                for (const termId of argIds) {
+                  if (seenTerminalIds.has(termId)) continue
+                  seenTerminalIds.add(termId)
+                  const liveTerm = terminalById.get(termId)
+                  terminalItems.push({
+                    terminalId: termId,
+                    label: liveTerm?.name || termId,
+                    isRunning: liveTerm ? liveTerm.status === "running" : step.status === "running",
+                    exitCode: liveTerm?.lastExitCode ?? null,
+                  })
+                }
+              }
+            }
+          }
+        }
+
+        if (subagentItems.length === 0 && terminalItems.length === 0) return null
+
+        return (
+          <div className="space-y-1.5">
+            {subagentItems.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {subagentItems.map((item) => (
+                  <button
+                    key={item.subagentId}
+                    type="button"
+                    onClick={() => onInspectSubagent?.(item.subagentId)}
+                    disabled={!onInspectSubagent}
+                    className={`group/sub inline-flex items-center gap-2 max-w-full rounded-xl border px-2.5 py-1.5 text-left transition ${
+                      onInspectSubagent ? "cursor-pointer" : "cursor-default"
+                    } ${
+                      item.status === "running"
+                        ? "border-violet-500/35 bg-violet-500/[0.08] hover:bg-violet-500/[0.14]"
+                        : item.status === "error"
+                          ? "border-rose-500/30 bg-rose-500/[0.06] hover:bg-rose-500/[0.11]"
+                          : "border-white/[0.09] bg-[#11121c] hover:bg-[#171928]"
+                    }`}
+                    title={item.taskPreview || item.label}
+                  >
+                    {item.status === "running" ? (
+                      <Loader2 className="w-3.5 h-3.5 text-violet-400 animate-spin shrink-0" />
+                    ) : item.status === "error" ? (
+                      <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    )}
+                    <Bot className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-zinc-100 truncate max-w-[180px]">
+                        {item.label}
+                      </span>
+                      {typeof item.stepCount === "number" && item.stepCount > 0 && (
+                        <span className="font-mono text-[10px] text-zinc-400 shrink-0">
+                          {item.stepCount} {L("ш.", item.stepCount === 1 ? "step" : "steps")}
+                        </span>
+                      )}
+                      {item.model && (
+                        <span className="hidden sm:inline font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 truncate max-w-[130px]">
+                          {item.model}
+                        </span>
+                      )}
+                    </div>
+                    {onInspectSubagent && (
+                      <span className="ml-1 inline-flex items-center gap-1 text-[10.5px] font-medium text-violet-300 group-hover/sub:text-violet-200 shrink-0">
+                        {L("Открыть", "Open")}
+                        <ExternalLink className="w-3 h-3" />
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {terminalItems.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {terminalItems.map((item) => (
+                  <button
+                    key={item.terminalId}
+                    type="button"
+                    onClick={() => onInspectTerminal?.(item.terminalId)}
+                    disabled={!onInspectTerminal}
+                    className={`group/term inline-flex items-center gap-2 max-w-full rounded-xl border px-2.5 py-1.5 text-left transition ${
+                      onInspectTerminal ? "cursor-pointer" : "cursor-default"
+                    } ${
+                      item.isRunning
+                        ? "border-emerald-500/35 bg-emerald-500/[0.08] hover:bg-emerald-500/[0.14]"
+                        : typeof item.exitCode === "number" && item.exitCode !== 0
+                          ? "border-rose-500/30 bg-rose-500/[0.06] hover:bg-rose-500/[0.11]"
+                          : "border-white/[0.09] bg-[#11121c] hover:bg-[#171928]"
+                    }`}
+                    title={item.commandPreview || item.label}
+                  >
+                    {item.isRunning ? (
+                      <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin shrink-0" />
+                    ) : typeof item.exitCode === "number" && item.exitCode !== 0 ? (
+                      <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    )}
+                    <Terminal className="w-3.5 h-3.5 text-emerald-300/80 shrink-0" />
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-zinc-100 truncate max-w-[160px]">
+                        {item.label}
+                      </span>
+                      {item.commandPreview && (
+                        <span className="hidden sm:inline font-mono text-[10px] text-zinc-400 truncate max-w-[170px]">
+                          {item.commandPreview}
+                        </span>
+                      )}
+                      {item.isRunning ? (
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 shrink-0">
+                          {L("в фоне", "running")}
+                        </span>
+                      ) : typeof item.exitCode === "number" ? (
+                        <span
+                          className={`font-mono text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                            item.exitCode === 0
+                              ? "bg-white/[0.05] text-zinc-400"
+                              : "bg-rose-500/15 text-rose-300"
+                          }`}
+                        >
+                          exit {item.exitCode}
+                        </span>
+                      ) : null}
+                    </div>
+                    {onInspectTerminal && (
+                      <span className="ml-1 inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-300 group-hover/term:text-emerald-200 shrink-0">
+                        {L("Терминал", "Terminal")}
+                        <ExternalLink className="w-3 h-3" />
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )
+      })()}
+
       {/* Single Final Answer (or Error Card) */}
       {displayAnswer &&
         (turn.isErrorFinal && !turn.liveText ? (
@@ -1511,7 +1831,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                 )}
               </button>
             )}
-            {actionAnchor && (
+            {actionAnchor && onRegenerate && (
               <button
                 type="button"
                 disabled={Boolean(isBusy)}
@@ -1539,7 +1859,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                 <GitFork className="w-3.5 h-3.5" />
               </button>
             )}
-            {revertAnchor && (
+            {revertAnchor && onRevert && (
               <button
                 type="button"
                 disabled={Boolean(isBusy)}
@@ -1594,7 +1914,11 @@ export const AgentTurnCard = memo(AgentTurnCardInner, (prev, next) => {
     prev.onFork !== next.onFork ||
     prev.onOpenFile !== next.onOpenFile ||
     prev.onOpenLightbox !== next.onOpenLightbox ||
-    prev.onInspectSubagent !== next.onInspectSubagent
+    prev.onInspectSubagent !== next.onInspectSubagent ||
+    prev.onInspectTerminal !== next.onInspectTerminal ||
+    prev.subagentRuns !== next.subagentRuns ||
+    prev.terminals !== next.terminals ||
+    prev.fullWidth !== next.fullWidth
   ) {
     return false
   }

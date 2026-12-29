@@ -6,6 +6,8 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  Clock,
+  Copy,
   Cpu,
   Download,
   Eye,
@@ -16,6 +18,7 @@ import {
   Languages,
   Laptop,
   Loader2,
+  Pencil,
   Play,
   Plus,
   Puzzle,
@@ -60,6 +63,8 @@ import type {
   ClientUpdateProgress,
   ClientUpdaterConfig,
   DesktopPluginAssetsStatus,
+  DetectedLocalGitCredential,
+  DetectedLocalGitResult,
   DockerUpdateProgress,
   EffortLevel,
   GitCredentialRecord,
@@ -146,8 +151,8 @@ function getCoreSections(): Array<{
       id: "app",
       labelKey: "settings.section.app",
       keywords: tr(
-        "приложение app язык language валюта обновления плагины автообновление bridge пк",
-        "app language currency updates plugins auto-update bridge pc notifications effort"
+        "приложение app язык language валюта обновления плагины автообновление bridge пк api ключи токены",
+        "app language currency updates plugins auto-update bridge pc notifications effort api keys tokens"
       ),
       icon: Sliders,
     },
@@ -197,6 +202,407 @@ function getCoreSections(): Array<{
       icon: Download,
     },
   ]
+}
+
+interface PersonalApiKeyRecord {
+  id: string
+  name: string
+  keyPrefix: string
+  revoked: boolean
+  expiresAt: string | null
+  lastUsedAt: string | null
+  createdAt: string
+}
+
+function toLocalDatetimeInput(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function UserApiKeysCard({ client, auth }: { client: EngineApiClient; auth: AuthMeResponse }) {
+  const { L, locale } = useI18n()
+  const [keys, setKeys] = useState<PersonalApiKeyRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [creating, setCreating] = useState(false)
+  const [showCreate, setShowCreate] = useState(false)
+  const [newName, setNewName] = useState("")
+  const [newExpiry, setNewExpiry] = useState("")
+  const [freshToken, setFreshToken] = useState<{
+    key: string
+    name: string
+    expiresAt: string | null
+  } | null>(null)
+  const [copiedFresh, setCopiedFresh] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingName, setEditingName] = useState("")
+  const [savingRename, setSavingRename] = useState(false)
+
+  async function loadKeys() {
+    setLoading(true)
+    try {
+      const res = await client.get<{ apiKeys?: PersonalApiKeyRecord[] }>("/api/user/api-keys")
+      setKeys(Array.isArray(res?.apiKeys) ? res.apiKeys : [])
+    } catch {
+      // ignore on older engine versions
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadKeys().catch(() => {})
+  }, [client])
+
+  async function handleCreate() {
+    setCreating(true)
+    try {
+      const trimmedExpiry = newExpiry.trim()
+      const expMs = trimmedExpiry ? Date.parse(trimmedExpiry) : NaN
+      const expiresAt = Number.isFinite(expMs) ? new Date(expMs).toISOString() : null
+      const res = await client.post<{
+        id: string
+        name: string
+        key: string
+        expiresAt?: string | null
+      }>("/api/user/api-keys", {
+        name: newName.trim() || undefined,
+        expiresAt,
+      })
+      setFreshToken({
+        key: res.key,
+        name: res.name,
+        expiresAt: res.expiresAt ?? expiresAt,
+      })
+      setNewName("")
+      setNewExpiry("")
+      setShowCreate(false)
+      toast.success(L("API-токен создан", "API token created"))
+      await loadKeys()
+    } catch (err) {
+      toast.error(err, L("Не удалось создать API-токен", "Failed to create API token"))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  async function handleRename(keyId: string) {
+    const trimmed = editingName.trim()
+    if (!trimmed) return
+    setSavingRename(true)
+    try {
+      const res = await client.patch<{ name?: string }>(`/api/user/api-keys/${keyId}`, {
+        name: trimmed,
+      })
+      const finalName = res?.name || trimmed
+      setKeys((prev) => prev.map((k) => (k.id === keyId ? { ...k, name: finalName } : k)))
+      setEditingId(null)
+      setEditingName("")
+      toast.success(L("Название токена обновлено", "Token renamed"))
+    } catch (err) {
+      toast.error(err, L("Не удалось переименовать токен", "Failed to rename token"))
+    } finally {
+      setSavingRename(false)
+    }
+  }
+
+  async function handleRevoke(keyId: string) {
+    try {
+      await client.del(`/api/user/api-keys/${keyId}`)
+      toast.info(L("API-токен отозван", "API token revoked"))
+      await loadKeys()
+    } catch (err) {
+      toast.error(err, L("Не удалось отозвать токен", "Failed to revoke token"))
+    }
+  }
+
+  const formatExpiry = (iso: string) => {
+    const d = new Date(iso)
+    if (!Number.isFinite(d.getTime())) return iso
+    return d.toLocaleString(locale, {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+  }
+
+  const setQuickDays = (days: number) => {
+    const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
+    setNewExpiry(toLocalDatetimeInput(d))
+  }
+
+  const activeCount = keys.filter((k) => !k.revoked).length
+
+  return (
+    <div className="rounded-2xl border border-white/[0.08] bg-[#11121c] p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
+            <KeyRound className="w-3.5 h-3.5 text-violet-400" />
+            <span>{L("API-токены аккаунта", "Account API tokens")}</span>
+            <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] font-mono text-zinc-400">
+              {activeCount}
+            </span>
+          </div>
+          <p className="text-[11px] text-zinc-500 mt-0.5">
+            {L(
+              `Создавайте несколько именованных токенов для @${auth.user.username} (по умолчанию — 8-значный UUID).`,
+              `Create multiple named API tokens for @${auth.user.username} (defaults to an 8-char UUID).`
+            )}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowCreate((v) => !v)}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium cursor-pointer transition ${
+            showCreate
+              ? "bg-violet-600/35 border-violet-400/50 text-white"
+              : "bg-violet-600/20 hover:bg-violet-600/30 border-violet-500/30 text-violet-200"
+          }`}
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>{L("Новый токен", "New token")}</span>
+        </button>
+      </div>
+
+      {freshToken && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 font-semibold text-amber-200">
+              <span>{L("Сохраните токен сейчас (повторно не показывается):", "Save token now (shown once):")}</span>
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 font-mono text-[10px] text-amber-100">
+                {freshToken.name}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFreshToken(null)}
+              className="text-[11px] text-amber-300/75 hover:text-amber-100 cursor-pointer"
+            >
+              {L("Скрыть", "Hide")}
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <code className="flex-1 min-w-0 rounded-lg bg-black/50 px-2.5 py-1.5 text-[11px] font-mono text-white break-all">
+              {freshToken.key}
+            </code>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText(freshToken.key)
+                setCopiedFresh(true)
+                setTimeout(() => setCopiedFresh(false), 1500)
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              {copiedFresh ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{L("Копировать", "Copy")}</span>
+            </button>
+          </div>
+          {freshToken.expiresAt && (
+            <div className="text-[10px] text-amber-200/80 flex items-center gap-1">
+              <Clock className="w-3 h-3" />
+              <span>
+                {L("Действует до", "Expires")}: {formatExpiry(freshToken.expiresAt)}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {showCreate && (
+        <div className="rounded-xl border border-violet-500/30 bg-violet-500/[0.06] p-3 space-y-2.5 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+            <div className="sm:col-span-5">
+              <label className="block text-[11px] text-zinc-400 mb-1">
+                {L("Название (опционально)", "Name (optional)")}
+              </label>
+              <input
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !creating) handleCreate()
+                }}
+                placeholder={L("Пусто = 8-значный UUID", "Empty = 8-char UUID")}
+                className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600"
+              />
+            </div>
+            <div className="sm:col-span-7 space-y-1">
+              <label className="block text-[11px] text-zinc-400">
+                {L("Срок истечения (опционально)", "Expiration (optional)")}
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="datetime-local"
+                  value={newExpiry}
+                  onChange={(e) => setNewExpiry(e.target.value)}
+                  className="flex-1 min-w-[165px] rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs text-zinc-100"
+                />
+                {[7, 30, 90].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setQuickDays(d)}
+                    className="px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[10px] text-zinc-300 cursor-pointer"
+                  >
+                    +{d}{L("д", "d")}
+                  </button>
+                ))}
+                {newExpiry && (
+                  <button
+                    type="button"
+                    onClick={() => setNewExpiry("")}
+                    className="px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[10px] text-zinc-400 cursor-pointer"
+                  >
+                    ∞
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={creating}
+              onClick={handleCreate}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+            >
+              {creating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+              <span>{L("Создать токен", "Create token")}</span>
+            </button>
+            <button
+              type="button"
+              disabled={creating}
+              onClick={() => setShowCreate(false)}
+              className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
+            >
+              {L("Отмена", "Cancel")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex items-center gap-2 text-xs text-zinc-500 py-1">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          <span>{L("Загрузка токенов...", "Loading tokens...")}</span>
+        </div>
+      ) : keys.length === 0 ? (
+        <div className="text-[11px] text-zinc-500">
+          {L(
+            "Дополнительных токенов пока нет. Нажмите «Новый токен», чтобы выпустить отдельный ключ для устройства или скрипта.",
+            "No personal tokens yet. Click \"New token\" to create one for a device or script."
+          )}
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          {keys.map((k) => {
+            const expMs = k.expiresAt ? Date.parse(k.expiresAt) : NaN
+            const isExpired = Number.isFinite(expMs) && expMs <= Date.now()
+            const isEditing = editingId === k.id
+            return (
+              <div
+                key={k.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#090a10] border border-white/[0.06] px-3 py-2 text-xs ${
+                  k.revoked || isExpired ? "opacity-60" : ""
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                  <span className="font-mono text-zinc-200 shrink-0">{k.keyPrefix}...</span>
+                  {isEditing ? (
+                    <div className="inline-flex items-center gap-1 min-w-0">
+                      <input
+                        value={editingName}
+                        onChange={(e) => setEditingName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleRename(k.id)
+                          if (e.key === "Escape") {
+                            setEditingId(null)
+                            setEditingName("")
+                          }
+                        }}
+                        autoFocus
+                        disabled={savingRename}
+                        className="rounded-lg bg-black/50 border border-violet-500/45 px-2 py-0.5 text-xs text-white focus:outline-none w-36"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingRename || !editingName.trim()}
+                        onClick={() => handleRename(k.id)}
+                        className="p-1 rounded-md bg-violet-600/30 hover:bg-violet-600/50 text-violet-200 cursor-pointer disabled:opacity-40"
+                      >
+                        <Check className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingRename}
+                        onClick={() => {
+                          setEditingId(null)
+                          setEditingName("")
+                        }}
+                        className="p-1 rounded-md bg-white/[0.05] hover:bg-white/[0.1] text-zinc-400 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-zinc-300 truncate">{k.name}</span>
+                  )}
+                  {k.revoked && (
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
+                      REVOKED
+                    </span>
+                  )}
+                  {!k.revoked && k.expiresAt && isExpired && (
+                    <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
+                      <Clock className="w-2.5 h-2.5" />
+                      {L("Истёк", "Expired")} {formatExpiry(k.expiresAt)}
+                    </span>
+                  )}
+                  {!k.revoked && k.expiresAt && !isExpired && (
+                    <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/25">
+                      <Clock className="w-2.5 h-2.5" />
+                      {L("До", "Until")} {formatExpiry(k.expiresAt)}
+                    </span>
+                  )}
+                  {!k.revoked && !k.expiresAt && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-500">
+                      {L("Бессрочно", "No expiry")}
+                    </span>
+                  )}
+                </div>
+                {!k.revoked && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!isEditing && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(k.id)
+                          setEditingName(k.name)
+                        }}
+                        className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer transition"
+                        title={L("Переименовать токен", "Rename token")}
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleRevoke(k.id)}
+                      className="text-rose-400 hover:underline text-[11px] cursor-pointer"
+                    >
+                      {L("Отозвать", "Revoke")}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function SettingsModal({
@@ -316,6 +722,10 @@ export function SettingsModal({
   const [gitAuthorName, setGitAuthorName] = useState("")
   const [gitAuthorEmail, setGitAuthorEmail] = useState("")
   const [gitIsShared, setGitIsShared] = useState(false)
+  const [gitDetecting, setGitDetecting] = useState(false)
+  const [gitImporting, setGitImporting] = useState(false)
+  const [gitDetected, setGitDetected] = useState<DetectedLocalGitResult | null>(null)
+  const [gitSelectedImportKeys, setGitSelectedImportKeys] = useState<Record<string, boolean>>({})
 
   const isElectron = Boolean(window.lessgravityDesktop)
   const visibleCoreSections = useMemo(() => getCoreSections(), [lang])
@@ -420,6 +830,153 @@ export function SettingsModal({
       toast.error(err, L("Ошибка проверки Git-токена", "Git token verification error"))
     } finally {
       setGitTestingId(null)
+    }
+  }
+
+  function detectedGitKey(item: DetectedLocalGitCredential, index: number): string {
+    return `${item.host.toLowerCase()}::${item.username.toLowerCase()}::${item.source}::${index}`
+  }
+
+  function isDetectedGitAlreadySaved(item: DetectedLocalGitCredential): boolean {
+    const targetHost = item.host.toLowerCase()
+    const targetUser = item.username.toLowerCase()
+    return gitCreds.some(
+      (existing) =>
+        existing.host.toLowerCase() === targetHost &&
+        existing.username.toLowerCase() === targetUser
+    )
+  }
+
+  async function handleDetectGitFromPc() {
+    setGitDetecting(true)
+    try {
+      let result: DetectedLocalGitResult | null = null
+      if (window.lessgravityDesktop?.detectLocalGitCredentials) {
+        result = await window.lessgravityDesktop.detectLocalGitCredentials()
+      } else {
+        const res = await client.post<DetectedLocalGitResult & { ok?: boolean }>(
+          "/api/git/credentials/detect-pc",
+          {}
+        )
+        result = res
+      }
+      if (!result) {
+        toast.info(L("Не удалось получить настройки Git с ПК", "Could not read Git settings from PC"))
+        return
+      }
+      setGitDetected(result)
+      if (!gitAuthorName.trim() && result.authorName) {
+        setGitAuthorName(result.authorName)
+      }
+      if (!gitAuthorEmail.trim() && result.authorEmail) {
+        setGitAuthorEmail(result.authorEmail)
+      }
+      const initialSelection: Record<string, boolean> = {}
+      const list = Array.isArray(result.credentials) ? result.credentials : []
+      list.forEach((item, index) => {
+        const key = detectedGitKey(item, index)
+        initialSelection[key] = !isDetectedGitAlreadySaved(item)
+      })
+      setGitSelectedImportKeys(initialSelection)
+      if (list.length > 0) {
+        toast.success(
+          L(
+            `Найдено Git-учётных данных на ПК: ${list.length}`,
+            `Found ${list.length} Git credential(s) on PC`
+          )
+        )
+      } else if (result.authorName || result.authorEmail) {
+        toast.info(
+          L(
+            "На ПК найден только автор Git (токены в gh/glab/Keychain не обнаружены)",
+            "Only Git author was found on PC (no tokens in gh/glab/Keychain)"
+          )
+        )
+      } else {
+        toast.info(
+          L(
+            "Локальные Git-токены на ПК не найдены",
+            "No local Git tokens were found on this PC"
+          )
+        )
+      }
+    } catch (err) {
+      toast.error(err, L("Не удалось прочитать настройки Git с ПК", "Failed to read Git settings from PC"))
+    } finally {
+      setGitDetecting(false)
+    }
+  }
+
+  function handleFillGitFormFromDetected(item: DetectedLocalGitCredential) {
+    setGitProvider(item.provider)
+    setGitHost(item.host)
+    setGitLabel(item.label || `${item.provider} (${item.host})`)
+    setGitUsername(item.username || "x-access-token")
+    setGitToken(item.token)
+    if (item.authorName || gitDetected?.authorName) {
+      setGitAuthorName(item.authorName || gitDetected?.authorName || "")
+    }
+    if (item.authorEmail || gitDetected?.authorEmail) {
+      setGitAuthorEmail(item.authorEmail || gitDetected?.authorEmail || "")
+    }
+    toast.success(
+      L(
+        `Подставлено в форму: ${item.host} (${item.username})`,
+        `Filled form: ${item.host} (${item.username})`
+      )
+    )
+  }
+
+  async function handleImportSelectedGitFromPc() {
+    if (!gitDetected) return
+    const items = (gitDetected.credentials || []).filter((item, index) =>
+      Boolean(gitSelectedImportKeys[detectedGitKey(item, index)])
+    )
+    if (items.length === 0) {
+      toast.info(L("Выберите хотя бы один токен для импорта", "Select at least one token to import"))
+      return
+    }
+    setGitImporting(true)
+    let importedCount = 0
+    const createdRecords: GitCredentialRecord[] = []
+    try {
+      for (const item of items) {
+        try {
+          const res = await client.post<{ ok: boolean; credential: GitCredentialRecord }>(
+            "/api/git/credentials",
+            {
+              provider: item.provider,
+              host: item.host,
+              label: item.label || `${item.provider} (${item.host})`,
+              username: item.username || undefined,
+              token: item.token,
+              authorName: item.authorName || gitDetected.authorName || gitAuthorName.trim() || undefined,
+              authorEmail: item.authorEmail || gitDetected.authorEmail || gitAuthorEmail.trim() || undefined,
+              isShared: isAdmin ? gitIsShared : false,
+            }
+          )
+          if (res.credential) {
+            createdRecords.push(res.credential)
+            importedCount += 1
+          }
+        } catch (err) {
+          toast.error(err, L(`Ошибка импорта ${item.host}`, `Failed to import ${item.host}`))
+        }
+      }
+      if (createdRecords.length > 0) {
+        setGitCreds((prev) => [...createdRecords.reverse(), ...prev])
+      }
+      if (importedCount > 0) {
+        toast.success(
+          L(
+            `Импортировано Git-токенов: ${importedCount}`,
+            `Imported ${importedCount} Git token(s)`
+          )
+        )
+        setGitSelectedImportKeys({})
+      }
+    } finally {
+      setGitImporting(false)
     }
   }
 
@@ -1943,6 +2500,9 @@ export function SettingsModal({
                       )}
                     </div>
                     )}
+
+                    {/* Personal Account API Tokens */}
+                    <UserApiKeysCard client={client} auth={auth} />
                   </div>
                 )}
 
@@ -2485,17 +3045,197 @@ export function SettingsModal({
                     )}
 
                     <div className="rounded-2xl border border-white/[0.08] bg-[#11131d] p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <GitBranch className="w-4 h-4 text-zinc-200" />
                           <span className="text-xs font-semibold text-white">
                             {L("Добавить Git-токен (PAT)", "Add Git Token (PAT)")}
                           </span>
                         </div>
-                        <span className="text-[10.5px] text-zinc-500">
-                          {L("AES-256-GCM · доступ без ПК", "AES-256-GCM · works without PC")}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={gitDetecting || (!isElectron && !auth?.server?.pcOnline && !pcBridgeState?.connected)}
+                            onClick={() => {
+                              handleDetectGitFromPc().catch(() => {})
+                            }}
+                            title={
+                              !isElectron && !auth?.server?.pcOnline && !pcBridgeState?.connected
+                                ? L(
+                                    "Подключите ПК через PC Bridge или откройте десктоп-приложение",
+                                    "Connect your PC via PC Bridge or open the desktop app"
+                                  )
+                                : L(
+                                    "Автоматически найти автора Git и токены (gh, glab, ~/.git-credentials, Keychain / Credential Manager)",
+                                    "Auto-detect Git author & tokens (gh, glab, ~/.git-credentials, Keychain / Credential Manager)"
+                                  )
+                            }
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/30 text-[11px] font-medium text-violet-200 transition cursor-pointer disabled:opacity-40"
+                          >
+                            {gitDetecting ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Laptop className="w-3.5 h-3.5" />
+                            )}
+                            <span>{L("Импортировать с ПК", "Import from PC")}</span>
+                          </button>
+                          <span className="text-[10.5px] text-zinc-500 hidden sm:inline">
+                            {L("AES-256-GCM · доступ без ПК", "AES-256-GCM · works without PC")}
+                          </span>
+                        </div>
                       </div>
+
+                      {gitDetected && (
+                        <div className="rounded-xl border border-violet-500/25 bg-[#0b0c14] p-3 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Download className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                              <span className="text-[11px] font-semibold text-zinc-100 truncate">
+                                {L(
+                                  `Найдено на ПК (${gitDetected.hostname || "localhost"})`,
+                                  `Detected on PC (${gitDetected.hostname || "localhost"})`
+                                )}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setGitDetected(null)}
+                              className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
+                              title={L("Скрыть", "Close")}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {(gitDetected.authorName || gitDetected.authorEmail) && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.03] border border-white/[0.06] text-[11px]">
+                              <div className="text-zinc-300 font-mono truncate">
+                                {L("Автор Git:", "Git Author:")}{" "}
+                                <span className="text-zinc-100">
+                                  {gitDetected.authorName || "—"}
+                                  {gitDetected.authorEmail ? ` <${gitDetected.authorEmail}>` : ""}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (gitDetected.authorName) setGitAuthorName(gitDetected.authorName)
+                                  if (gitDetected.authorEmail) setGitAuthorEmail(gitDetected.authorEmail)
+                                  toast.success(L("Данные автора подставлены в форму", "Author fields filled"))
+                                }}
+                                className="px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-zinc-200 cursor-pointer shrink-0"
+                              >
+                                {L("Подставить автора", "Fill author")}
+                              </button>
+                            </div>
+                          )}
+
+                          {gitDetected.credentials.length === 0 ? (
+                            <div className="text-[11px] text-zinc-400 px-1">
+                              {L(
+                                "Токены доступа в gh CLI, glab CLI, ~/.git-credentials и системном хранилище не найдены. Вы можете ввести PAT вручную ниже.",
+                                "No access tokens were found in gh CLI, glab CLI, ~/.git-credentials, or system credential manager. You can enter a PAT manually below."
+                              )}
+                            </div>
+                          ) : (
+                            <>
+                              <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
+                                {gitDetected.credentials.map((item, index) => {
+                                  const itemKey = detectedGitKey(item, index)
+                                  const checked = Boolean(gitSelectedImportKeys[itemKey])
+                                  const alreadySaved = isDetectedGitAlreadySaved(item)
+                                  return (
+                                    <div
+                                      key={itemKey}
+                                      className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#11131d] border border-white/[0.06]"
+                                    >
+                                      <label className="flex items-start gap-2 min-w-0 flex-1 cursor-pointer select-none">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={(e) =>
+                                            setGitSelectedImportKeys((prev) => ({
+                                              ...prev,
+                                              [itemKey]: e.target.checked,
+                                            }))
+                                          }
+                                          className="mt-0.5 rounded border-white/20 bg-[#090a10]"
+                                        />
+                                        <div className="min-w-0">
+                                          <div className="flex items-center gap-1.5 flex-wrap">
+                                            <span className="text-xs font-medium text-zinc-100">
+                                              {item.host}
+                                            </span>
+                                            <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] font-mono text-zinc-300">
+                                              {item.source}
+                                            </span>
+                                            {alreadySaved && (
+                                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                                                {L("Уже добавлен", "Already saved")}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="text-[10.5px] font-mono text-zinc-400 truncate mt-0.5">
+                                            {item.username} · {item.tokenPreview}
+                                          </div>
+                                        </div>
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleFillGitFormFromDetected(item)}
+                                        className="px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.12] text-[10.5px] text-zinc-200 cursor-pointer shrink-0"
+                                      >
+                                        {L("В форму", "Fill form")}
+                                      </button>
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                              <div className="flex items-center justify-between gap-2 pt-1">
+                                <span className="text-[10.5px] text-zinc-500">
+                                  {L(
+                                    "Токены шифруются через AES-256-GCM для доступа из песочницы",
+                                    "Tokens are AES-256-GCM encrypted for sandbox access"
+                                  )}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    gitImporting ||
+                                    !gitDetected.credentials.some((item, index) =>
+                                      Boolean(gitSelectedImportKeys[detectedGitKey(item, index)])
+                                    )
+                                  }
+                                  onClick={() => {
+                                    handleImportSelectedGitFromPc().catch(() => {})
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600/80 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40 shrink-0"
+                                >
+                                  {gitImporting ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>
+                                    {L(
+                                      `Импортировать выбранные (${
+                                        gitDetected.credentials.filter((item, index) =>
+                                          Boolean(gitSelectedImportKeys[detectedGitKey(item, index)])
+                                        ).length
+                                      })`,
+                                      `Import selected (${
+                                        gitDetected.credentials.filter((item, index) =>
+                                          Boolean(gitSelectedImportKeys[detectedGitKey(item, index)])
+                                        ).length
+                                      })`
+                                    )}
+                                  </span>
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>

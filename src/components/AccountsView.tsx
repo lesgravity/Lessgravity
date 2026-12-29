@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { Fragment, useEffect, useMemo, useState } from "react"
 import {
   ArrowDown,
   ArrowUp,
@@ -60,9 +60,10 @@ import {
   type ProviderCardDef,
 } from "./accounts/provider-cards"
 import {
+  AccountDetailedStatsSection,
   AccountsStatsStrip,
-  QuotaStatsModal,
   formatRelativeTime,
+  type AccountStatsEntry,
   type AccountsStatsResponse,
 } from "./accounts/QuotaStats"
 
@@ -101,6 +102,13 @@ export function AccountsView({
   const [accountsLoading, setAccountsLoading] = useState(true)
   const [statsLoading, setStatsLoading] = useState(true)
   const [statsOpen, setStatsOpen] = useState(false)
+  const statsByAccountId = useMemo(() => {
+    const map = new Map<string, AccountStatsEntry>()
+    for (const entry of stats?.accounts ?? []) {
+      map.set(entry.id, entry)
+    }
+    return map
+  }, [stats])
   const [editingAccount, setEditingAccount] = useState<SanitizedAccount | null>(null)
   const [addModal, setAddModal] = useState<{
     tab: "quick" | "local" | "import"
@@ -566,8 +574,9 @@ export function AccountsView({
         loading={statsLoading}
         refreshing={refreshingQuotas}
         isAdmin={isAdmin}
+        detailsOpen={statsOpen}
         onRefreshNow={handleRefreshQuotas}
-        onOpenDetails={() => setStatsOpen(true)}
+        onOpenDetails={() => setStatsOpen((prev) => !prev)}
         onToggleAutoRefresh={handleToggleAutoQuotaRefresh}
         onChangeInterval={handleChangeQuotaInterval}
       />
@@ -775,16 +784,17 @@ export function AccountsView({
                     (isLocal && acc.credentialSummary.baseUrl
                       ? formatLocalEndpointUrl(acc.credentialSummary.baseUrl)
                       : acc.credentialSummary.secretHint)
+                  const accStats = statsByAccountId.get(acc.id)
                   return (
-                    <tr
-                      key={acc.id}
-                      onClick={() => {
-                        if (canModifyAccount(acc)) setEditingAccount(acc)
-                      }}
-                      className={`hover:bg-white/[0.03] transition ${
-                        canModifyAccount(acc) ? "cursor-pointer" : "cursor-default"
-                      } ${!acc.enabled ? "opacity-50" : ""}`}
-                    >
+                    <Fragment key={acc.id}>
+                      <tr
+                        onClick={() => {
+                          if (canModifyAccount(acc)) setEditingAccount(acc)
+                        }}
+                        className={`hover:bg-white/[0.03] transition ${
+                          canModifyAccount(acc) ? "cursor-pointer" : "cursor-default"
+                        } ${!acc.enabled ? "opacity-50" : ""}`}
+                      >
                       <td className="py-2.5 pl-4 pr-3 max-w-[220px]">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span className="font-semibold text-white truncate">{acc.label}</span>
@@ -1019,7 +1029,15 @@ export function AccountsView({
                           </span>
                         )}
                       </td>
-                    </tr>
+                      </tr>
+                      {statsOpen && accStats && (
+                        <tr className="bg-[#0d0e16]/85">
+                          <td colSpan={8} className="px-4 py-3.5">
+                            <AccountDetailedStatsSection account={accStats} inline wide />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   )
                 })}
               </tbody>
@@ -1028,7 +1046,7 @@ export function AccountsView({
         </div>
       ) : (
         (() => {
-          // True tight masonry columns (packs cards flush with zero vertical empty gaps even when heights differ)
+          // True tight masonry columns (keep identical column count when detailed stats open so cards never blow up in width)
           const colCount = Math.max(1, Math.min(masonryCols, visibleAccounts.length))
           const columns: SanitizedAccount[][] = Array.from({ length: colCount }, () => [])
           const colHeights = new Array<number>(colCount).fill(0)
@@ -1049,6 +1067,7 @@ export function AccountsView({
             if (acc.lastError) h += 34
             if (acc.proxyMode === "pool" && acc.proxyId) h += 30
             if (acc.proxyMode !== "direct" && acc.stickyProxyName) h += 30
+            if (statsOpen && statsByAccountId.has(acc.id)) h += 215
             return h
           }
           for (const acc of visibleAccounts) {
@@ -1077,6 +1096,7 @@ export function AccountsView({
                       (isLocal && acc.credentialSummary.baseUrl
                         ? formatLocalEndpointUrl(acc.credentialSummary.baseUrl)
                         : acc.credentialSummary.secretHint)
+                    const accStats = statsByAccountId.get(acc.id)
                     return (
                       <div
                         key={acc.id}
@@ -1263,6 +1283,15 @@ export function AccountsView({
                           </div>
                         )}
 
+                        {statsOpen && accStats && (
+                          <div
+                            className="mt-3 pt-3 border-t border-white/[0.07]"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <AccountDetailedStatsSection account={accStats} inline />
+                          </div>
+                        )}
+
                         <div
                           className="mt-3 pt-3 border-t border-white/[0.06] flex items-center justify-between gap-2"
                           onClick={(e) => e.stopPropagation()}
@@ -1426,17 +1455,6 @@ export function AccountsView({
           onSaved={load}
           onRefresh={handleRefresh}
           onDelete={handleDelete}
-        />
-      )}
-
-      {statsOpen && (
-        <QuotaStatsModal
-          stats={stats}
-          loading={statsLoading}
-          isAdmin={isAdmin}
-          refreshing={refreshingQuotas}
-          onRefreshNow={handleRefreshQuotas}
-          onClose={() => setStatsOpen(false)}
         />
       )}
     </div>

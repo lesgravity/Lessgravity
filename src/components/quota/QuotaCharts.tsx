@@ -41,6 +41,10 @@ export interface ProviderBreakdownItem {
   requests7d: number
   tokens7d: number
   costUsd7d: number
+  requestsAll?: number
+  tokensAll?: number
+  cachedTokensAll?: number
+  costUsdAll?: number
 }
 
 export interface ModelBreakdownItem {
@@ -390,11 +394,13 @@ const PROVIDER_PALETTE = [
 export function ProviderDonutChart({
   providers,
   metric,
+  period = "7d",
   currency,
   fxRates,
 }: {
   providers: ProviderBreakdownItem[]
   metric: "tokens" | "cost" | "requests"
+  period?: "24h" | "7d" | "14d" | "all"
   currency: DisplayCurrency
   fxRates?: Record<string, number> | null
 }) {
@@ -404,7 +410,23 @@ export function ProviderDonutChart({
   const items = useMemo(() => {
     const mapped = providers.map((p, idx) => {
       const value =
-        metric === "cost" ? p.costUsd7d : metric === "requests" ? p.requests7d : p.tokens7d
+        period === "all"
+          ? metric === "cost"
+            ? p.costUsdAll ?? p.costUsd7d
+            : metric === "requests"
+              ? p.requestsAll ?? p.requests7d
+              : p.tokensAll ?? p.tokens7d
+          : period === "24h"
+            ? metric === "cost"
+              ? p.costUsd24h
+              : metric === "requests"
+                ? p.requests24h
+                : p.tokens24h
+            : metric === "cost"
+              ? p.costUsd7d
+              : metric === "requests"
+                ? p.requests7d
+                : p.tokens7d
       return { ...p, value, color: PROVIDER_PALETTE[idx % PROVIDER_PALETTE.length] }
     })
     const total = mapped.reduce((s, x) => s + x.value, 0)
@@ -412,7 +434,7 @@ export function ProviderDonutChart({
       total,
       list: mapped.map((x) => ({ ...x, share: total > 0 ? x.value / total : 0 })),
     }
-  }, [providers, metric])
+  }, [providers, metric, period])
 
   const size = 132
   const stroke = 16
@@ -481,11 +503,23 @@ export function ProviderDonutChart({
           <div className="text-[9.5px] text-zinc-400 truncate max-w-[80px] mt-0.5">
             {focused
               ? PROVIDER_COLORS[focused.provider]?.label || focused.provider
-              : metric === "cost"
-                ? L("за 7 дней", "last 7d")
-                : metric === "requests"
-                  ? L("запросов 7д", "7d reqs")
-                  : L("токенов 7д", "7d tokens")}
+              : period === "all"
+                ? metric === "cost"
+                  ? L("за всё время", "all time")
+                  : metric === "requests"
+                    ? L("запросов", "all reqs")
+                    : L("токенов", "all tokens")
+                : period === "24h"
+                  ? metric === "cost"
+                    ? L("за 24ч", "last 24h")
+                    : metric === "requests"
+                      ? L("запросов 24ч", "24h reqs")
+                      : L("токенов 24ч", "24h tokens")
+                  : metric === "cost"
+                    ? L("за 7 дней", "last 7d")
+                    : metric === "requests"
+                      ? L("запросов 7д", "7d reqs")
+                      : L("токенов 7д", "7d tokens")}
           </div>
         </div>
       </div>
@@ -536,16 +570,18 @@ export function RankedModelBars({
   models,
   currency,
   fxRates,
+  emptyLabel,
 }: {
   models: ModelBreakdownItem[]
   currency: DisplayCurrency
   fxRates?: Record<string, number> | null
+  emptyLabel?: string
 }) {
   const { L } = useI18n()
   if (models.length === 0) {
     return (
       <div className="py-8 text-center text-xs text-zinc-500">
-        {L("Нет вызовов моделей за последние 14 дней", "No model calls in the last 14 days")}
+        {emptyLabel || L("Нет вызовов моделей за последние 14 дней", "No model calls in the last 14 days")}
       </div>
     )
   }

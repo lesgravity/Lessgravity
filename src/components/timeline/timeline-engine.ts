@@ -703,13 +703,32 @@ function describeToolAction(
       break
     case "terminal_exec":
     case "terminal_run":
-      title = `${prefix}${tr("Команда", "Command")}`
+      title =
+        args.background === true
+          ? `${prefix}${tr("Фоновая задача", "Background task")}`
+          : `${prefix}${tr("Команда", "Command")}`
       target = truncateText(
-        pickArgStr(args, "toolSummary", "description", "CommandLine", "command", "cmd", "input"),
+        pickArgStr(args, "toolSummary", "description", "name", "CommandLine", "command", "cmd", "input"),
         70
       )
       icon = "terminal"
       break
+    case "terminal_wait": {
+      title = `${prefix}${tr("Ожидание терминала", "Wait for terminal")}`
+      const waitIds = Array.isArray(args.terminal_ids)
+        ? args.terminal_ids.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        : []
+      const singleId = pickArgStr(args, "terminal_id")
+      if (singleId) {
+        target = truncateText(singleId, 60)
+      } else if (waitIds.length > 0) {
+        target = `${waitIds.length} ${tr("терм.", waitIds.length === 1 ? "term." : "terms.")}`
+      } else {
+        target = tr("активные задачи", "running tasks")
+      }
+      icon = "terminal"
+      break
+    }
     case "terminal_open":
       title = isSsh
         ? tr("SSH · Подключение", "SSH · Connect")
@@ -901,6 +920,23 @@ function describeToolAction(
         summary = res.appliedFiles.length === 0 ? tr("без изменений", "no changes") : pluralFiles(res.appliedFiles.length)
       } else if (Array.isArray(res.files)) {
         summary = res.files.length === 0 ? tr("пусто", "empty") : pluralFiles(res.files.length)
+      } else if (res.background === true || (cleanName === "terminal_exec" && res.status === "running")) {
+        const bgName = typeof res.terminalName === "string" && res.terminalName ? ` · ${truncateText(res.terminalName, 24)}` : ""
+        summary = `${tr("в фоне", "in background")}${bgName}`
+      } else if (cleanName === "terminal_wait" && Array.isArray(res.results)) {
+        const waitResults = res.results as Array<Record<string, unknown>>
+        const finishedCount = waitResults.filter((item) => item.status !== "running").length
+        const anyFailed = waitResults.some(
+          (item) => typeof item.exitCode === "number" && item.exitCode !== 0
+        )
+        failed = anyFailed
+        if (res.timedOut === true) {
+          summary = `${finishedCount}/${waitResults.length} · ${tr("таймаут", "timed out")}`
+        } else if (waitResults.length === 1 && typeof waitResults[0]?.exitCode === "number") {
+          summary = `exit ${waitResults[0].exitCode}`
+        } else {
+          summary = `${finishedCount}/${waitResults.length} ${tr("готово", "done")}`
+        }
       } else if (typeof res.exitCode === "number") {
         failed = res.exitCode !== 0
         summary = `exit ${res.exitCode}`
@@ -908,7 +944,40 @@ function describeToolAction(
         res.mode === "media" ||
         (res.data && typeof res.data === "object" && (res.data as Record<string, unknown>).mode === "media")
       ) {
-        summary = ""
+        const mediaPayload =
+          res.mode === "media" ? res : ((res.data as Record<string, unknown>) || {})
+        const nestedMedia =
+          mediaPayload.media && typeof mediaPayload.media === "object"
+            ? (mediaPayload.media as Record<string, unknown>)
+            : null
+        const rawMime =
+          typeof nestedMedia?.mimeType === "string"
+            ? nestedMedia.mimeType
+            : typeof mediaPayload.mimeType === "string"
+              ? mediaPayload.mimeType
+              : ""
+        const mimeShort =
+          rawMime === "application/pdf"
+            ? "PDF"
+            : rawMime === "image/jpeg" || rawMime === "image/jpg"
+              ? "JPEG"
+              : rawMime === "image/svg+xml"
+                ? "SVG"
+                : rawMime === "audio/mpeg"
+                  ? "MP3"
+                  : rawMime.includes("/")
+                    ? rawMime.split("/")[1].replace(/^x-/, "").split("+")[0].toUpperCase()
+                    : ""
+        const rawSize = typeof mediaPayload.size === "number" ? mediaPayload.size : undefined
+        const sizeLabel =
+          typeof rawSize === "number" && Number.isFinite(rawSize) && rawSize > 0
+            ? rawSize >= 1024 * 1024
+              ? `${(rawSize / (1024 * 1024)).toFixed(1)} ${tr("МБ", "MB")}`
+              : rawSize >= 1024
+                ? `${Math.round(rawSize / 1024)} ${tr("КБ", "KB")}`
+                : `${rawSize} ${tr("Б", "B")}`
+            : ""
+        summary = [mimeShort, sizeLabel].filter(Boolean).join(" · ")
       } else if (typeof res.bytes === "number") {
         summary = `${res.bytes} ${tr("Б", "B")}`
       } else if (typeof res.content === "string") {

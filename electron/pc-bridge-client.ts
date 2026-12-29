@@ -33,6 +33,7 @@ import {
   smartReadPcFile,
 } from "./pc-file-tools"
 import { collectLocalLanIpv4s, scanHostLocalApis } from "./local-api-scanner"
+import { detectLocalGitCredentials } from "./git-local-import"
 
 const PC_SENSITIVE_PATH_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /(?:^|\/)\.(?:ssh|aws|gnupg|kube|docker|npmrc|netrc|pypirc|git-credentials)(?:\/|$)/i, reason: "sensitive credential directory/file" },
@@ -1137,6 +1138,7 @@ export class PcBridgeClient {
           "pc_terminal_read",
           "pc_terminal_write",
           "pc_terminal_close",
+          "pc_git_detect_credentials",
           "pc_mcp_call",
           "scan_local_apis",
           "harness_exec",
@@ -3692,6 +3694,11 @@ export class PcBridgeClient {
           )
         })
         return res
+      }
+
+      case "pc_git_detect_credentials": {
+        const extraHosts = Array.isArray(args.hosts) ? args.hosts.map((item) => String(item)) : undefined
+        return await detectLocalGitCredentials(extraHosts)
       }
 
       case "pc_mcp_call": {

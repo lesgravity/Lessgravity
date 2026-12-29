@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import os from "node:os"
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path"
 import { DockerDeployManager, type LocalDeployOptions } from "./docker-manager"
+import { detectLocalGitCredentials } from "./git-local-import"
 import { etr, onElectronLangChange, setElectronLang } from "./i18n"
 import { scanHostLocalApis, type ScanHostLocalApisOptions } from "./local-api-scanner"
 import {
@@ -429,6 +430,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 
   // PC AI App Session & Project Importer
   ipcMain.handle("importer:scan", () => scanAllInstalledAiApps())
+  ipcMain.handle("git:detect-local", (_e, extraHosts?: string[]) =>
+    detectLocalGitCredentials(Array.isArray(extraHosts) ? extraHosts : undefined)
+  )
   ipcMain.handle(
     "importer:read-sessions",
     (

@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowDownToLine,
   ArrowUpFromLine,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coins,
   Database,
@@ -95,6 +97,17 @@ export interface AccountStatsEntry {
     costUsd7d: number
     costNative7d?: number
     errors7d: number
+    requestsAll?: number
+    inputTokensAll?: number
+    outputTokensAll?: number
+    cachedTokensAll?: number
+    tokensAll?: number
+    costUsdAll?: number
+    costNativeAll?: number
+    errorsAll?: number
+    avgLatencyMsAll?: number
+    maxLatencyMsAll?: number
+    firstRequestAt?: string | null
     totalRequests: number
     totalTokens: number
     series: Array<{ day: string; requests: number; tokens: number; costUsd: number; errors: number }>
@@ -131,6 +144,16 @@ export interface AccountsStatsResponse {
     requests7d: number
     tokens7d: number
     costUsd7d: number
+    requestsAll?: number
+    inputTokensAll?: number
+    outputTokensAll?: number
+    cachedTokensAll?: number
+    tokensAll?: number
+    costUsdAll?: number
+    errorsAll?: number
+    avgLatencyMsAll?: number
+    errorRateAll?: number
+    firstLogAt?: string | null
     quotaSum: number
     critical: number
     low: number
@@ -162,9 +185,23 @@ export interface AccountsStatsResponse {
     errors: number
     avgLatencyMs: number
   }>
+  allTimeSeries?: Array<{
+    day: string
+    label: string
+    requests: number
+    inputTokens: number
+    outputTokens: number
+    cachedTokens: number
+    tokens: number
+    costUsd: number
+    errors: number
+    avgLatencyMs: number
+  }>
   byModel?: ModelBreakdownItem[]
+  byModelAll?: ModelBreakdownItem[]
   byProvider?: ProviderBreakdownItem[]
   costSourceBreakdown24h?: Record<string, number>
+  costSourceBreakdownAll?: Record<string, number>
   accounts: AccountStatsEntry[]
 }
 
@@ -320,6 +357,7 @@ export function AccountsStatsStrip({
   loading,
   refreshing,
   isAdmin = true,
+  detailsOpen = false,
   onRefreshNow,
   onOpenDetails,
   onToggleAutoRefresh,
@@ -329,17 +367,31 @@ export function AccountsStatsStrip({
   loading: boolean
   refreshing: boolean
   isAdmin?: boolean
+  detailsOpen?: boolean
   onRefreshNow: () => void
   onOpenDetails: () => void
   onToggleAutoRefresh: (enabled: boolean) => void
   onChangeInterval: (seconds: number) => void
 }) {
   useDisplayCurrency()
-  const { L } = useI18n()
+  const { L, locale } = useI18n()
+  const [now, setNow] = useState(Date.now())
   const autoEnabled = stats?.settings.autoQuotaRefreshEnabled ?? true
   const intervalSec = stats?.settings.quotaPollIntervalSec ?? 300
   const totals = stats?.totals
   const lastCheck = stats?.freshness.lastQuotaCheckAt || null
+
+  useEffect(() => {
+    if (!detailsOpen) return
+    const timer = setInterval(() => setNow(Date.now()), 15_000)
+    return () => clearInterval(timer)
+  }, [detailsOpen])
+
+  const asOfTime = new Date(stats?.generatedAt || now).toLocaleTimeString(locale, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  })
 
   return (
     <div className="rounded-2xl border border-white/[0.08] bg-[#11121b] p-3.5 space-y-3">
@@ -349,10 +401,26 @@ export function AccountsStatsStrip({
             <Gauge className="w-4 h-4 text-violet-300" />
           </div>
           <div>
-            <div className="text-xs font-semibold text-white">{L("Квоты и расход", "Quotas & spend")}</div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-white">{L("Квоты и расход", "Quotas & spend")}</span>
+              {detailsOpen && totals && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-200 tabular-nums">
+                  {L("Аккаунты", "Accounts")}: {totals.enabled}/{totals.accounts} · {totals.healthy} healthy
+                </span>
+              )}
+            </div>
             <div className="text-[10.5px] text-zinc-500">
-              {L("Живые квоты всех аккаунтов · последняя проверка", "Live quotas across all accounts · last check")}{" "}
-              {formatRelativeTime(lastCheck)}
+              {detailsOpen ? (
+                <>
+                  {L("Данные на", "As of")} {asOfTime} · {L("последняя проверка квот", "last quota check")}{" "}
+                  {formatRelativeTime(lastCheck)}
+                </>
+              ) : (
+                <>
+                  {L("Живые квоты всех аккаунтов · последняя проверка", "Live quotas across all accounts · last check")}{" "}
+                  {formatRelativeTime(lastCheck)}
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -400,9 +468,16 @@ export function AccountsStatsStrip({
           <button
             type="button"
             onClick={onOpenDetails}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[11px] text-zinc-200 cursor-pointer transition"
+            aria-pressed={detailsOpen}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] cursor-pointer transition ${
+              detailsOpen
+                ? "bg-violet-600/25 border-violet-500/45 text-violet-100 hover:bg-violet-600/35"
+                : "bg-white/[0.05] hover:bg-white/[0.09] border-white/[0.08] text-zinc-200"
+            }`}
           >
-            <Activity className="w-3 h-3" /> {L("Подробная статистика", "Detailed stats")}
+            <Activity className="w-3 h-3" />
+            {L("Подробная статистика", "Detailed stats")}
+            {detailsOpen ? <ChevronUp className="w-3 h-3 opacity-80" /> : <ChevronDown className="w-3 h-3 opacity-60" />}
           </button>
         </div>
       </div>
@@ -420,7 +495,11 @@ export function AccountsStatsStrip({
             icon={<Layers className="w-3.5 h-3.5" />}
             label={L("Средняя квота", "Avg quota")}
             value={`${Math.round(totals?.avgRemainingPct ?? 0)}%`}
-            hint={`${totals?.healthy ?? 0} healthy · ${totals?.critical ?? 0} ${L("критичных", "critical")}`}
+            hint={
+              detailsOpen
+                ? `${totals?.critical ?? 0} ${L("критичных", "critical")} · ${totals?.low ?? 0} ${L("низких", "low")}`
+                : `${totals?.healthy ?? 0} healthy · ${totals?.critical ?? 0} ${L("критичных", "critical")}`
+            }
             tone={
               (totals?.avgRemainingPct ?? 100) <= 30
                 ? "rose"
@@ -474,6 +553,481 @@ export function AccountsStatsStrip({
             }
             tone={autoEnabled ? "cyan" : "amber"}
           />
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function AccountDetailedStatsSection({
+  account,
+  wide = false,
+  inline = false,
+  showError = false,
+}: {
+  account: AccountStatsEntry
+  wide?: boolean
+  inline?: boolean
+  showError?: boolean
+}) {
+  useDisplayCurrency()
+  const { L } = useI18n()
+  const [period, setPeriod] = useState<"24h" | "7d" | "all">("24h")
+  const windows = account.quota.windows.slice(0, 6)
+  const isApi = isApiKeyAccount(account)
+  const nativeCur = (account.stats.costCurrency || account.billing?.balanceCurrency || "USD").toUpperCase()
+  const useNative = isApi && nativeCur !== "USD" && nativeCur !== ""
+
+  const cooldownActive = useMemo(() => {
+    if (!account.cooldownUntil) return false
+    const ms = Date.parse(account.cooldownUntil)
+    return Number.isFinite(ms) && ms > Date.now()
+  }, [account.cooldownUntil])
+
+  const periodStats = useMemo(() => {
+    if (period === "7d") {
+      const reqs = account.stats.requests7d || 0
+      const errs = account.stats.errors7d || 0
+      const tokens = account.stats.tokens7d || 0
+      const errRate = reqs > 0 ? Math.round((errs / reqs) * 1000) / 10 : 0
+      return {
+        requests: reqs,
+        errors: errs,
+        errorRatePct: errRate,
+        tokens,
+        inputTokens: null as number | null,
+        outputTokens: null as number | null,
+        cachedTokens: null as number | null,
+        costUsd: account.stats.costUsd7d || 0,
+        costNative: account.stats.costNative7d ?? 0,
+        avgLatencyMs: account.stats.avgLatencyMs || 0,
+        maxLatencyMs: account.stats.maxLatencyMs || 0,
+      }
+    }
+    if (period === "all") {
+      const reqs = account.stats.requestsAll ?? account.stats.totalRequests ?? 0
+      const errs = account.stats.errorsAll ?? 0
+      const tokens = account.stats.tokensAll ?? account.stats.totalTokens ?? 0
+      const errRate = reqs > 0 ? Math.round((errs / reqs) * 1000) / 10 : 0
+      return {
+        requests: reqs,
+        errors: errs,
+        errorRatePct: errRate,
+        tokens,
+        inputTokens: account.stats.inputTokensAll ?? null,
+        outputTokens: account.stats.outputTokensAll ?? null,
+        cachedTokens: account.stats.cachedTokensAll ?? null,
+        costUsd: account.stats.costUsdAll ?? 0,
+        costNative: account.stats.costNativeAll ?? 0,
+        avgLatencyMs: account.stats.avgLatencyMsAll ?? account.stats.avgLatencyMs ?? 0,
+        maxLatencyMs: account.stats.maxLatencyMsAll ?? account.stats.maxLatencyMs ?? 0,
+      }
+    }
+    return {
+      requests: account.stats.requests24h || 0,
+      errors: account.stats.errors24h || 0,
+      errorRatePct: Math.round((account.stats.errorRate24h || 0) * 1000) / 10,
+      tokens: account.stats.tokens24h || 0,
+      inputTokens: account.stats.inputTokens24h ?? 0,
+      outputTokens: account.stats.outputTokens24h ?? 0,
+      cachedTokens: account.stats.cachedTokens24h ?? 0,
+      costUsd: account.stats.costUsd24h || 0,
+      costNative: account.stats.costNative24h ?? 0,
+      avgLatencyMs: account.stats.avgLatencyMs || 0,
+      maxLatencyMs: account.stats.maxLatencyMs || 0,
+    }
+  }, [account.stats, period])
+
+  const cacheHitPct =
+    periodStats.inputTokens !== null &&
+    periodStats.cachedTokens !== null &&
+    periodStats.inputTokens > 0
+      ? Math.min(100, Math.round((periodStats.cachedTokens / periodStats.inputTokens) * 100))
+      : null
+
+  const notableModels = useMemo(() => {
+    const list = account.quota.models || []
+    if (list.length === 0) return []
+    return [...list]
+      .filter((m) => m.remainingPct < 99.5 || (m.usedRequests ?? 0) > 0)
+      .sort((a, b) => a.remainingPct - b.remainingPct)
+      .slice(0, wide ? 6 : 4)
+  }, [account.quota.models, wide])
+
+  if (inline) {
+    const tokensPerReq =
+      periodStats.requests > 0 ? Math.round(periodStats.tokens / periodStats.requests) : 0
+    return (
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="inline-flex items-center rounded-lg bg-[#090a10] border border-white/[0.07] p-0.5 text-[10px]">
+            {(
+              [
+                ["24h", L("24ч", "24h")],
+                ["7d", L("7д", "7d")],
+                ["all", L("Всё время", "All")],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setPeriod(id)}
+                className={`px-2 py-0.5 rounded-md font-medium transition cursor-pointer ${
+                  period === id
+                    ? "bg-violet-600/30 text-violet-100"
+                    : "text-zinc-500 hover:text-zinc-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono text-zinc-500">
+            <span
+              className="px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-400"
+              title={L("Приоритет маршрутизации", "Routing priority")}
+            >
+              P{account.priority}
+            </span>
+            {account.quota.source && (
+              <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-400 truncate max-w-[110px]">
+                {account.quota.source}
+              </span>
+            )}
+            {cooldownActive && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200">
+                <Clock className="w-2.5 h-2.5" />
+                {formatRelativeTime(account.cooldownUntil)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className={wide ? "grid grid-cols-2 sm:grid-cols-4 gap-1.5" : "grid grid-cols-2 gap-1.5"}>
+          <div className="rounded-xl border border-white/[0.07] bg-[#0c0d14] px-2.5 py-2 min-w-0">
+            <div className="flex items-center justify-between gap-1 text-[10px] text-zinc-500">
+              <span className="inline-flex items-center gap-1 truncate">
+                <Zap className="w-3 h-3 text-cyan-400/80 shrink-0" />
+                {L("Запросы", "Requests")}
+              </span>
+              {periodStats.errors > 0 ? (
+                <span className="font-mono text-amber-300 tabular-nums shrink-0">
+                  {periodStats.errors} {L("ош.", "err")}
+                </span>
+              ) : (
+                <span className="font-mono text-emerald-400/80 shrink-0">OK</span>
+              )}
+            </div>
+            <div className="text-[14px] font-semibold text-zinc-100 tabular-nums mt-0.5">
+              {formatTokenCount(periodStats.requests)}
+            </div>
+            <div className="text-[10px] text-zinc-500 truncate mt-0.5 tabular-nums">
+              {periodStats.errors > 0
+                ? `${periodStats.errorRatePct}% ${L("ошибок", "error rate")}`
+                : period === "all" && account.stats.firstRequestAt
+                  ? `${L("с", "since")} ${new Date(account.stats.firstRequestAt).toLocaleDateString()}`
+                  : `${L("всего", "total")} ${formatTokenCount(account.stats.requestsAll ?? account.stats.totalRequests)}`}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/[0.07] bg-[#0c0d14] px-2.5 py-2 min-w-0">
+            <div className="flex items-center gap-1 text-[10px] text-zinc-500 truncate">
+              <Database className="w-3 h-3 text-violet-400/80 shrink-0" />
+              <span>{L("Токены", "Tokens")}</span>
+            </div>
+            <div className="text-[14px] font-semibold text-violet-200 tabular-nums mt-0.5">
+              {formatTokenCount(periodStats.tokens)}
+            </div>
+            <div className="text-[10px] text-zinc-500 truncate mt-0.5 font-mono tabular-nums">
+              {periodStats.inputTokens !== null && periodStats.outputTokens !== null
+                ? `↑${formatTokenCount(periodStats.inputTokens)} · ↓${formatTokenCount(periodStats.outputTokens)}`
+                : tokensPerReq > 0
+                  ? `~${formatTokenCount(tokensPerReq)} / ${L("запр.", "req")}`
+                  : "—"}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/[0.07] bg-[#0c0d14] px-2.5 py-2 min-w-0">
+            <div className="flex items-center justify-between gap-1 text-[10px] text-zinc-500">
+              <span className="inline-flex items-center gap-1 truncate">
+                <Layers className="w-3 h-3 text-sky-400/80 shrink-0" />
+                {periodStats.cachedTokens !== null ? L("Кэш", "Cache") : L("Ток / запр.", "Tok / req")}
+              </span>
+              {cacheHitPct !== null && (
+                <span className="font-mono text-sky-300 tabular-nums shrink-0">{cacheHitPct}%</span>
+              )}
+            </div>
+            <div className="text-[14px] font-semibold text-zinc-100 tabular-nums mt-0.5">
+              {periodStats.cachedTokens !== null
+                ? formatTokenCount(periodStats.cachedTokens)
+                : formatTokenCount(tokensPerReq)}
+            </div>
+            <div className="text-[10px] text-zinc-500 truncate mt-0.5 tabular-nums">
+              {periodStats.cachedTokens !== null
+                ? tokensPerReq > 0
+                  ? `~${formatTokenCount(tokensPerReq)} / ${L("запр.", "req")}`
+                  : L("кэшированных токенов", "cached tokens")
+                : `${L("ср. на запрос", "avg per request")}`}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/[0.07] bg-[#0c0d14] px-2.5 py-2 min-w-0">
+            <div className="flex items-center justify-between gap-1 text-[10px] text-zinc-500">
+              <span className="inline-flex items-center gap-1 truncate">
+                <Coins className="w-3 h-3 text-emerald-400/80 shrink-0" />
+                {L("Расход", "Spend")}
+              </span>
+              {periodStats.avgLatencyMs > 0 && (
+                <span className="font-mono text-zinc-400 tabular-nums shrink-0">
+                  {formatLatency(periodStats.avgLatencyMs)}
+                </span>
+              )}
+            </div>
+            <div className="text-[14px] font-semibold text-emerald-300 tabular-nums mt-0.5">
+              {useNative
+                ? formatAmountInDisplayCurrency(periodStats.costNative, nativeCur)
+                : formatUsd(periodStats.costUsd)}
+            </div>
+            <div className="text-[10px] text-zinc-500 truncate mt-0.5 tabular-nums">
+              {periodStats.maxLatencyMs > 0
+                ? `${L("пик", "max")} ${formatLatency(periodStats.maxLatencyMs)}`
+                : L("задержка —", "latency —")}
+            </div>
+          </div>
+        </div>
+
+        {account.quota.credits && !account.quota.credits.unlimited && (
+          <div className="rounded-lg border border-white/[0.06] bg-[#0c0d14] px-2.5 py-1.5">
+            <div className="flex items-center justify-between text-[10px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <Coins className="w-3 h-3 text-emerald-300" /> {L("Кредиты", "Credits")}
+              </span>
+              <span className="tabular-nums text-zinc-200 font-mono">
+                {formatTokenCount(account.quota.credits.remaining)} /{" "}
+                {formatTokenCount(account.quota.credits.limit)} {account.quota.credits.unit}
+              </span>
+            </div>
+            <div className="mt-1">
+              <QuotaBar
+                pct={
+                  (account.quota.credits.remaining /
+                    Math.max(1, account.quota.credits.limit)) *
+                  100
+                }
+                height={4}
+              />
+            </div>
+          </div>
+        )}
+
+        {notableModels.length > 0 && (
+          <div className="rounded-xl border border-white/[0.06] bg-[#0c0d14] px-2.5 py-2 space-y-1">
+            <div className="text-[10px] text-zinc-500 font-medium">
+              {L("Активные лимиты моделей", "Model quota breakdown")}
+            </div>
+            <div className={wide ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-1" : "space-y-1"}>
+              {notableModels.map((m) => (
+                <div key={m.model} className="flex items-center gap-2 text-[10.5px]">
+                  <span className="font-mono text-zinc-300 truncate flex-1" title={m.model}>
+                    {m.model}
+                  </span>
+                  <span
+                    className={`font-mono tabular-nums shrink-0 ${
+                      m.remainingPct <= 15
+                        ? "text-rose-300"
+                        : m.remainingPct <= 40
+                          ? "text-amber-300"
+                          : "text-zinc-300"
+                    }`}
+                  >
+                    {Math.round(m.remainingPct)}%
+                  </span>
+                  {m.resetAt && (
+                    <span className="text-[9.5px] text-zinc-500 shrink-0 tabular-nums">
+                      {formatRelativeTime(m.resetAt)}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div>
+          <div className="flex items-center justify-between text-[10px] text-zinc-500 mb-1 gap-2">
+            <span>{L("Активность за 7 дней", "7-day activity")}</span>
+            <span className="tabular-nums font-mono truncate">
+              {formatTokenCount(account.stats.tokens7d)} {L("ток.", "tok")} · {account.stats.requests7d}{" "}
+              {L("запр.", "req")}
+              {account.stats.errors7d > 0 ? ` · ${account.stats.errors7d} ${L("ош.", "err")}` : ""}
+            </span>
+          </div>
+          <Sparkline series={account.stats.series} />
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="space-y-1.5">
+        <QuotaBar pct={account.quota.overallRemainingPct} height={7} />
+        <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500 flex-wrap">
+          <span>
+            {L("Квота обновлена", "Quota updated")} {formatRelativeTime(account.quota.lastCheckedAt)}
+            {account.quota.source ? ` · ${account.quota.source}` : ""}
+          </span>
+          <span>
+            {L("сброс", "reset")} {account.quota.resetAt ? formatRelativeTime(account.quota.resetAt) : "—"}
+          </span>
+        </div>
+      </div>
+
+      {(account.quota.fiveHourRemainingPct !== null ||
+        account.quota.weeklyRemainingPct !== null) && (
+        <div className="grid grid-cols-2 gap-2">
+          {account.quota.fiveHourRemainingPct !== null && (
+            <div className="rounded-lg border border-white/[0.06] bg-[#0c0d14] px-2 py-1.5">
+              <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                <span>{L("5 часов", "5 hours")}</span>
+                <span className="tabular-nums text-zinc-300">
+                  {Math.round(account.quota.fiveHourRemainingPct)}%
+                </span>
+              </div>
+              <div className="mt-1">
+                <QuotaBar pct={account.quota.fiveHourRemainingPct} height={4} />
+              </div>
+            </div>
+          )}
+          {account.quota.weeklyRemainingPct !== null && (
+            <div className="rounded-lg border border-white/[0.06] bg-[#0c0d14] px-2 py-1.5">
+              <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                <span>{L("Неделя", "Weekly")}</span>
+                <span className="tabular-nums text-zinc-300">
+                  {Math.round(account.quota.weeklyRemainingPct)}%
+                </span>
+              </div>
+              <div className="mt-1">
+                <QuotaBar pct={account.quota.weeklyRemainingPct} height={4} />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {account.quota.credits && !account.quota.credits.unlimited && (
+        <div className="rounded-lg border border-white/[0.06] bg-[#0c0d14] px-2.5 py-2">
+          <div className="flex items-center justify-between text-[10.5px] text-zinc-400">
+            <span className="inline-flex items-center gap-1">
+              <Coins className="w-3 h-3 text-emerald-300" /> {L("Кредиты", "Credits")}
+            </span>
+            <span className="tabular-nums text-zinc-200">
+              {formatTokenCount(account.quota.credits.remaining)} /{" "}
+              {formatTokenCount(account.quota.credits.limit)} {account.quota.credits.unit}
+            </span>
+          </div>
+          <div className="mt-1">
+            <QuotaBar
+              pct={
+                (account.quota.credits.remaining /
+                  Math.max(1, account.quota.credits.limit)) *
+                100
+              }
+              height={4}
+            />
+          </div>
+        </div>
+      )}
+
+      {windows.length > 0 && (
+        <div className={wide ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-1" : "space-y-1"}>
+          {windows.map((windowItem) => (
+            <div
+              key={`${windowItem.group}-${windowItem.id}`}
+              className="flex items-center gap-2 text-[10.5px]"
+            >
+              <span className="text-zinc-400 truncate flex-1" title={windowItem.group}>
+                {windowItem.label || windowItem.id}
+              </span>
+              {windowItem.unlimited ? (
+                <span className="text-emerald-300 shrink-0">∞</span>
+              ) : (
+                <>
+                  <span className="tabular-nums text-zinc-300 shrink-0 w-9 text-right">
+                    {Math.round(windowItem.remainingPct)}%
+                  </span>
+                  <span className="text-zinc-600 shrink-0 w-16 text-right">
+                    {windowItem.resetAt ? formatRelativeTime(windowItem.resetAt) : "—"}
+                  </span>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className={wide ? "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5" : "grid grid-cols-2 gap-1.5"}>
+        <StatTile
+          icon={<Zap className="w-3 h-3" />}
+          label={L("Запросы 24ч", "Requests 24h")}
+          value={formatTokenCount(account.stats.requests24h)}
+          hint={`${L("всего", "total")} ${account.stats.totalRequests}`}
+        />
+        <StatTile
+          icon={<Database className="w-3 h-3" />}
+          label={L("Токены 24ч", "Tokens 24h")}
+          value={formatTokenCount(account.stats.tokens24h)}
+          hint={`${L("кэш", "cache")} ${formatTokenCount(account.stats.cachedTokens24h)}`}
+        />
+        <StatTile
+          icon={<ArrowUpFromLine className="w-3 h-3" />}
+          label={L("Стоимость 24ч", "Spend 24h")}
+          value={
+            useNative
+              ? formatAmountInDisplayCurrency(account.stats.costNative24h ?? 0, nativeCur)
+              : formatUsd(account.stats.costUsd24h)
+          }
+          hint={
+            useNative
+              ? `${formatAmountInDisplayCurrency(account.stats.costNative7d ?? 0, nativeCur)} / ${L("7д", "7d")}`
+              : `${formatUsd(account.stats.costUsd7d)} / ${L("7д", "7d")}`
+          }
+          tone="emerald"
+        />
+        <StatTile
+          icon={<TrendingUp className="w-3 h-3" />}
+          label={L("Задержка", "Latency")}
+          value={formatLatency(account.stats.avgLatencyMs)}
+          hint={`${L("макс", "max")} ${formatLatency(account.stats.maxLatencyMs)}`}
+        />
+        <StatTile
+          icon={<AlertTriangle className="w-3 h-3" />}
+          label={L("Ошибки 24ч", "Errors 24h")}
+          value={formatTokenCount(account.stats.errors24h)}
+          hint={`${Math.round(account.stats.errorRate24h * 1000) / 10}%`}
+          tone={account.stats.errors24h > 0 ? "amber" : "neutral"}
+        />
+        <StatTile
+          icon={<Clock className="w-3 h-3" />}
+          label={L("Последний запрос", "Last request")}
+          value={formatRelativeTime(account.stats.lastRequestAt || account.lastUsedAt)}
+          hint={`${L("кулдаун", "cooldown")} ${formatRelativeTime(account.cooldownUntil)}`}
+          tone={account.cooldownUntil ? "amber" : "neutral"}
+        />
+      </div>
+
+      <div>
+        <div className="flex items-center justify-between text-[10px] text-zinc-500 mb-1">
+          <span>{L("Токены за 7 дней", "Tokens (7d)")}</span>
+          <span className="tabular-nums">{formatTokenCount(account.stats.tokens7d)}</span>
+        </div>
+        <Sparkline series={account.stats.series} />
+      </div>
+
+      {showError && account.lastError && (
+        <div className="text-[10.5px] text-rose-300/90 bg-rose-500/[0.08] border border-rose-500/20 rounded-lg px-2 py-1.5 break-words">
+          {account.lastError}
         </div>
       )}
     </div>
@@ -644,10 +1198,8 @@ export function QuotaStatsModal({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             {accounts.map((account) => {
               const pct = Math.round(account.quota.overallRemainingPct)
-              const windows = account.quota.windows.slice(0, 6)
               const isApi = isApiKeyAccount(account)
               const nativeCur = (account.stats.costCurrency || account.billing?.balanceCurrency || "USD").toUpperCase()
-              const useNative = isApi && nativeCur !== "USD" && nativeCur !== ""
               return (
                 <div
                   key={account.id}
@@ -692,165 +1244,7 @@ export function QuotaStatsModal({
                     )}
                   </div>
 
-                  <div className="space-y-1.5">
-                    <QuotaBar pct={account.quota.overallRemainingPct} height={7} />
-                    <div className="flex items-center justify-between text-[10px] text-zinc-500">
-                      <span>
-                        {L("Квота обновлена", "Quota updated")} {formatRelativeTime(account.quota.lastCheckedAt)}
-                        {account.quota.source ? ` · ${account.quota.source}` : ""}
-                      </span>
-                      <span>
-                        {L("сброс", "reset")} {account.quota.resetAt ? formatRelativeTime(account.quota.resetAt) : "—"}
-                      </span>
-                    </div>
-                  </div>
-
-                  {(account.quota.fiveHourRemainingPct !== null ||
-                    account.quota.weeklyRemainingPct !== null) && (
-                    <div className="grid grid-cols-2 gap-2">
-                      {account.quota.fiveHourRemainingPct !== null && (
-                        <div className="rounded-lg border border-white/[0.06] bg-[#0c0d14] px-2 py-1.5">
-                          <div className="flex items-center justify-between text-[10px] text-zinc-500">
-                            <span>{L("5 часов", "5 hours")}</span>
-                            <span className="tabular-nums text-zinc-300">
-                              {Math.round(account.quota.fiveHourRemainingPct)}%
-                            </span>
-                          </div>
-                          <div className="mt-1">
-                            <QuotaBar pct={account.quota.fiveHourRemainingPct} height={4} />
-                          </div>
-                        </div>
-                      )}
-                      {account.quota.weeklyRemainingPct !== null && (
-                        <div className="rounded-lg border border-white/[0.06] bg-[#0c0d14] px-2 py-1.5">
-                          <div className="flex items-center justify-between text-[10px] text-zinc-500">
-                            <span>{L("Неделя", "Weekly")}</span>
-                            <span className="tabular-nums text-zinc-300">
-                              {Math.round(account.quota.weeklyRemainingPct)}%
-                            </span>
-                          </div>
-                          <div className="mt-1">
-                            <QuotaBar pct={account.quota.weeklyRemainingPct} height={4} />
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {account.quota.credits && !account.quota.credits.unlimited && (
-                    <div className="rounded-lg border border-white/[0.06] bg-[#0c0d14] px-2.5 py-2">
-                      <div className="flex items-center justify-between text-[10.5px] text-zinc-400">
-                        <span className="inline-flex items-center gap-1">
-                          <Coins className="w-3 h-3 text-emerald-300" /> {L("Кредиты", "Credits")}
-                        </span>
-                        <span className="tabular-nums text-zinc-200">
-                          {formatTokenCount(account.quota.credits.remaining)} /{" "}
-                          {formatTokenCount(account.quota.credits.limit)} {account.quota.credits.unit}
-                        </span>
-                      </div>
-                      <div className="mt-1">
-                        <QuotaBar
-                          pct={
-                            (account.quota.credits.remaining /
-                              Math.max(1, account.quota.credits.limit)) *
-                            100
-                          }
-                          height={4}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {windows.length > 0 && (
-                    <div className="space-y-1">
-                      {windows.map((window) => (
-                        <div
-                          key={`${window.group}-${window.id}`}
-                          className="flex items-center gap-2 text-[10.5px]"
-                        >
-                          <span className="text-zinc-400 truncate flex-1" title={window.group}>
-                            {window.label || window.id}
-                          </span>
-                          {window.unlimited ? (
-                            <span className="text-emerald-300 shrink-0">∞</span>
-                          ) : (
-                            <>
-                              <span className="tabular-nums text-zinc-300 shrink-0 w-9 text-right">
-                                {Math.round(window.remainingPct)}%
-                              </span>
-                              <span className="text-zinc-600 shrink-0 w-16 text-right">
-                                {window.resetAt ? formatRelativeTime(window.resetAt) : "—"}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <StatTile
-                      icon={<Zap className="w-3 h-3" />}
-                      label={L("Запросы 24ч", "Requests 24h")}
-                      value={formatTokenCount(account.stats.requests24h)}
-                      hint={`${L("всего", "total")} ${account.stats.totalRequests}`}
-                    />
-                    <StatTile
-                      icon={<Database className="w-3 h-3" />}
-                      label={L("Токены 24ч", "Tokens 24h")}
-                      value={formatTokenCount(account.stats.tokens24h)}
-                      hint={`${L("кэш", "cache")} ${formatTokenCount(account.stats.cachedTokens24h)}`}
-                    />
-                    <StatTile
-                      icon={<ArrowUpFromLine className="w-3 h-3" />}
-                      label={L("Стоимость 24ч", "Spend 24h")}
-                      value={
-                        useNative
-                          ? formatAmountInDisplayCurrency(account.stats.costNative24h ?? 0, nativeCur)
-                          : formatUsd(account.stats.costUsd24h)
-                      }
-                      hint={
-                        useNative
-                          ? `${formatAmountInDisplayCurrency(account.stats.costNative7d ?? 0, nativeCur)} / ${L("7д", "7d")}`
-                          : `${formatUsd(account.stats.costUsd7d)} / ${L("7д", "7d")}`
-                      }
-                      tone="emerald"
-                    />
-                    <StatTile
-                      icon={<TrendingUp className="w-3 h-3" />}
-                      label={L("Задержка", "Latency")}
-                      value={formatLatency(account.stats.avgLatencyMs)}
-                      hint={`${L("макс", "max")} ${formatLatency(account.stats.maxLatencyMs)}`}
-                    />
-                    <StatTile
-                      icon={<AlertTriangle className="w-3 h-3" />}
-                      label={L("Ошибки 24ч", "Errors 24h")}
-                      value={formatTokenCount(account.stats.errors24h)}
-                      hint={`${Math.round(account.stats.errorRate24h * 1000) / 10}%`}
-                      tone={account.stats.errors24h > 0 ? "amber" : "neutral"}
-                    />
-                    <StatTile
-                      icon={<Clock className="w-3 h-3" />}
-                      label={L("Последний запрос", "Last request")}
-                      value={formatRelativeTime(account.stats.lastRequestAt || account.lastUsedAt)}
-                      hint={`${L("кулдаун", "cooldown")} ${formatRelativeTime(account.cooldownUntil)}`}
-                      tone={account.cooldownUntil ? "amber" : "neutral"}
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between text-[10px] text-zinc-500 mb-1">
-                      <span>{L("Токены за 7 дней", "Tokens (7d)")}</span>
-                      <span className="tabular-nums">{formatTokenCount(account.stats.tokens7d)}</span>
-                    </div>
-                    <Sparkline series={account.stats.series} />
-                  </div>
-
-                  {account.lastError && (
-                    <div className="text-[10.5px] text-rose-300/90 bg-rose-500/[0.08] border border-rose-500/20 rounded-lg px-2 py-1.5 break-words">
-                      {account.lastError}
-                    </div>
-                  )}
+                  <AccountDetailedStatsSection account={account} showError />
                 </div>
               )
             })}

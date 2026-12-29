@@ -128,10 +128,12 @@ import type {
   RequestClientContext,
   SanitizedAccount,
   ServerSettings,
+  SessionContentSearchMatch,
   SessionGitRepoSummary,
   SessionLiveRunSnapshot,
   SessionMessage,
   SessionPlan,
+  SessionSortMode,
   SessionSubagentsSnapshot,
   SessionTerminalInfo,
   SubagentPeerMessage,
@@ -291,7 +293,31 @@ export function WorkspaceView({
   const [approvals, setApprovals] = useState<PcApproval[]>([])
 
   const [sessionSearch, setSessionSearch] = useState("")
-  const [sessionSort, setSessionSort] = useState<"updated" | "name" | "active">("updated")
+  const [contentSearchMatches, setContentSearchMatches] = useState<Record<string, SessionContentSearchMatch>>({})
+  const [contentSearchLoading, setContentSearchLoading] = useState(false)
+  const contentSearchSeqRef = useRef(0)
+  const [sessionSort, setSessionSort] = useState<SessionSortMode>(() => {
+    try {
+      const saved = localStorage.getItem("lg:sessions:sort") as SessionSortMode | null
+      if (
+        saved &&
+        ["updated", "oldest", "created", "active", "name", "name_desc", "model"].includes(saved)
+      ) {
+        return saved
+      }
+    } catch {
+      // ignore
+    }
+    return "updated"
+  })
+  const handleSessionSortChange = useCallback((next: SessionSortMode) => {
+    setSessionSort(next)
+    try {
+      localStorage.setItem("lg:sessions:sort", next)
+    } catch {
+      // ignore
+    }
+  }, [])
   const [historyCursor, setHistoryCursor] = useState<number>(-1)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const draftsRef = useRef<Record<string, string>>({})
@@ -349,10 +375,12 @@ export function WorkspaceView({
   )
   const [subagentRuns, setSubagentRuns] = useState<SubagentRunSummary[]>([])
   const [subagentPeerMessages, setSubagentPeerMessages] = useState<SubagentPeerMessage[]>([])
+  const [openSubagentTabIds, setOpenSubagentTabIds] = useState<string[]>([])
   const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null)
   const [selectedSubagentDetail, setSelectedSubagentDetail] = useState<SubagentRunDetail | null>(null)
   const [loadingSubagentDetail, setLoadingSubagentDetail] = useState(false)
   const [subagentLiveBuffers, setSubagentLiveBuffers] = useState<Record<string, SubagentLiveBuffer>>({})
+  const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null)
 
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
   const [editingText, setEditingText] = useState("")
@@ -451,6 +479,43 @@ export function WorkspaceView({
     return { tokens, costUsd }
   }, [messages, serverUsageSummary, hasMoreMessages])
 
+  useEffect(() => {
+    const q = sessionSearch.trim()
+    const reqSeq = ++contentSearchSeqRef.current
+    if (!q) {
+      setContentSearchMatches({})
+      setContentSearchLoading(false)
+      return
+    }
+    setContentSearchLoading(true)
+    const timer = window.setTimeout(() => {
+      client
+        .get<{ sessionMatches?: SessionContentSearchMatch[] }>(
+          `/api/sessions/search?q=${encodeURIComponent(q)}&limit=60`
+        )
+        .then((res) => {
+          if (contentSearchSeqRef.current !== reqSeq) return
+          const map: Record<string, SessionContentSearchMatch> = {}
+          for (const item of res?.sessionMatches || []) {
+            if (item?.sessionId) map[item.sessionId] = item
+          }
+          setContentSearchMatches(map)
+        })
+        .catch(() => {
+          if (contentSearchSeqRef.current !== reqSeq) return
+          setContentSearchMatches({})
+        })
+        .finally(() => {
+          if (contentSearchSeqRef.current === reqSeq) {
+            setContentSearchLoading(false)
+          }
+        })
+    }, 220)
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [sessionSearch, client])
+
   const filteredSortedSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase()
     const filtered = q
@@ -459,21 +524,34 @@ export function WorkspaceView({
           return (
             s.title.toLowerCase().includes(q) ||
             s.model.toLowerCase().includes(q) ||
-            (proj?.name || "").toLowerCase().includes(q)
+            (proj?.name || "").toLowerCase().includes(q) ||
+            Boolean(contentSearchMatches[s.id])
           )
         })
       : sessions
     return [...filtered].sort((a, b) => {
+      const aUpd = Date.parse(a.updatedAt || a.createdAt) || 0
+      const bUpd = Date.parse(b.updatedAt || b.createdAt) || 0
       if (sessionSort === "name") return a.title.localeCompare(b.title)
+      if (sessionSort === "name_desc") return b.title.localeCompare(a.title)
+      if (sessionSort === "oldest") return aUpd - bUpd
+      if (sessionSort === "created") {
+        return (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+      }
+      if (sessionSort === "model") {
+        const diff = (a.model || "").localeCompare(b.model || "")
+        if (diff !== 0) return diff
+        return bUpd - aUpd
+      }
       if (sessionSort === "active") {
         const rank = (st: string) =>
           st === "running" ? 0 : st === "awaiting_pc_approval" ? 1 : st === "error" ? 2 : 3
         const diff = rank(a.status) - rank(b.status)
         if (diff !== 0) return diff
       }
-      return Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt)
+      return bUpd - aUpd
     })
-  }, [sessions, projects, sessionSearch, sessionSort])
+  }, [sessions, projects, sessionSearch, sessionSort, contentSearchMatches])
 
   const userPromptHistory = useMemo(
     () => messages.filter((m) => m.role === "user" && m.content.trim()).map((m) => m.content),
@@ -1396,9 +1474,12 @@ export function WorkspaceView({
       setTerminals([])
       setSubagentRuns([])
       setSubagentPeerMessages([])
+      setOpenSubagentTabIds([])
       setSelectedSubagentId(null)
       setSelectedSubagentDetail(null)
       setSubagentLiveBuffers({})
+      setSelectedTerminalId(null)
+      setRightPanelTab((prev) => (prev.startsWith("subagent:") ? (canUseSandbox ? "files" : "subagents") : prev))
       setGitDirtyCount(0)
       loadSessionDetails(activeSessionId, { jumpToBottom: true }).catch(() => {})
     } else {
@@ -1410,9 +1491,12 @@ export function WorkspaceView({
       setTerminals([])
       setSubagentRuns([])
       setSubagentPeerMessages([])
+      setOpenSubagentTabIds([])
       setSelectedSubagentId(null)
       setSelectedSubagentDetail(null)
       setSubagentLiveBuffers({})
+      setSelectedTerminalId(null)
+      setRightPanelTab((prev) => (prev.startsWith("subagent:") ? (canUseSandbox ? "files" : "subagents") : prev))
     }
   }, [activeSessionId])
 
@@ -1508,9 +1592,11 @@ export function WorkspaceView({
         const nextContext = event.payload?.context as SessionContextStatus | undefined
         if (nextContext) setContextStatus(nextContext)
       } else if (event.type === "session.plan" && event.sessionId === activeSessionId) {
-        const nextPlan = event.payload?.plan as SessionPlan | undefined
+        const nextPlan = event.payload?.plan as SessionPlan | null | undefined
         if (nextPlan && Array.isArray(nextPlan.steps) && nextPlan.steps.length > 0) {
           setActivePlan(nextPlan)
+        } else {
+          setActivePlan(null)
         }
       } else if (event.type === "session.queue" && event.sessionId === activeSessionId) {
         const nextQueue = event.payload?.queue
@@ -1665,6 +1751,9 @@ export function WorkspaceView({
               ? { ...prev[idx] }
               : {
                   subagentId: subId,
+                  ...(typeof p.parentToolCallId === "string" && p.parentToolCallId
+                    ? { parentToolCallId: p.parentToolCallId }
+                    : {}),
                   name: String(p.agent || "subagent"),
                   role: String(p.role || "Subagent"),
                   model: String(p.model || selectedModel),
@@ -1676,6 +1765,9 @@ export function WorkspaceView({
                   messageCount: 0,
                   startedAt: nowIso,
                 }
+          if (typeof p.parentToolCallId === "string" && p.parentToolCallId) {
+            base.parentToolCallId = p.parentToolCallId
+          }
           if (typeof p.agent === "string" && p.agent) base.name = p.agent
           if (typeof p.role === "string" && p.role) base.role = p.role
           if (typeof p.model === "string" && p.model) base.model = p.model
@@ -1871,6 +1963,38 @@ export function WorkspaceView({
     }
   }
 
+  function handleOpenSubagentTab(subId: string) {
+    if (!subId) return
+    toggleSandboxPane(true)
+    setOpenSubagentTabIds((prev) => (prev.includes(subId) ? prev : [...prev, subId]))
+    setSelectedSubagentId(subId)
+    setRightPanelTab(`subagent:${subId}`)
+  }
+
+  function handleCloseSubagentTab(subId: string) {
+    setOpenSubagentTabIds((prev) => {
+      const idx = prev.indexOf(subId)
+      const next = prev.filter((item) => item !== subId)
+      setRightPanelTab((currentTab) => {
+        if (currentTab !== `subagent:${subId}`) return currentTab
+        if (next.length > 0) {
+          const fallbackId = next[Math.max(0, idx - 1)] || next[0]
+          setSelectedSubagentId(fallbackId)
+          return `subagent:${fallbackId}`
+        }
+        return "subagents"
+      })
+      return next
+    })
+  }
+
+  function handleInspectTerminal(terminalId: string) {
+    if (!terminalId) return
+    toggleSandboxPane(true)
+    setSelectedTerminalId(terminalId)
+    setRightPanelTab("terminals")
+  }
+
   // Stable callback ref so React.memo on AgentTurnCard never invalidates historical turns on streaming frames
   const turnCardHandlersRef = useRef({
     onCopy: (_id: string, _text: string) => {},
@@ -1880,6 +2004,7 @@ export function WorkspaceView({
     onFork: (_msg: SessionMessage) => {},
     onOpenFile: (_p: string, _isPc?: boolean) => {},
     onInspectSubagent: (_subId: string) => {},
+    onInspectTerminal: (_terminalId: string) => {},
   })
   turnCardHandlersRef.current = {
     onCopy: handleCopyText,
@@ -1894,11 +2019,8 @@ export function WorkspaceView({
     onOpenFile: (p, isPc) => {
       handleOpenFileFromTimeline(p, isPc).catch(() => {})
     },
-    onInspectSubagent: (subId) => {
-      toggleSandboxPane(true)
-      setRightPanelTab("subagents")
-      setSelectedSubagentId(subId)
-    },
+    onInspectSubagent: handleOpenSubagentTab,
+    onInspectTerminal: handleInspectTerminal,
   }
   const stableTurnOnCopy = useCallback((id: string, text: string) => turnCardHandlersRef.current.onCopy(id, text), [])
   const stableTurnOnRegenerate = useCallback((msg: SessionMessage) => turnCardHandlersRef.current.onRegenerate(msg), [])
@@ -1907,6 +2029,7 @@ export function WorkspaceView({
   const stableTurnOnFork = useCallback((msg: SessionMessage) => turnCardHandlersRef.current.onFork(msg), [])
   const stableTurnOnOpenFile = useCallback((p: string, isPc?: boolean) => turnCardHandlersRef.current.onOpenFile(p, isPc), [])
   const stableTurnOnInspectSubagent = useCallback((subId: string) => turnCardHandlersRef.current.onInspectSubagent(subId), [])
+  const stableTurnOnInspectTerminal = useCallback((terminalId: string) => turnCardHandlersRef.current.onInspectTerminal(terminalId), [])
 
   // Global actions from Command Palette & keyboard shortcuts (⌘N, ⌘B, ⌘\, Esc)
   useEffect(() => {
@@ -3562,8 +3685,26 @@ export function WorkspaceView({
       collapsedProjects={collapsedProjects}
       sessionSearch={sessionSearch}
       sessionSort={sessionSort}
+      contentSearchMatches={contentSearchMatches}
+      contentSearchLoading={contentSearchLoading}
       onSessionSearchChange={setSessionSearch}
-      onSessionSortChange={setSessionSort}
+      onSessionSortChange={handleSessionSortChange}
+      onSelectSearchMatch={(sessionId, seq) => {
+        handleSelectGlobalSearchHit({
+          sessionId,
+          sessionTitle: "",
+          projectId: null,
+          projectName: null,
+          messageId: null,
+          seq,
+          role: "assistant",
+          toolName: null,
+          snippet: "",
+          matchStart: 0,
+          matchLength: 0,
+          createdAt: "",
+        })
+      }}
       onToggleProjectCollapse={(id) =>
         // undefined = default collapsed, so the first click must expand
         setCollapsedProjects((prev) => ({ ...prev, [id]: prev[id] === false }))
@@ -4528,6 +4669,9 @@ export function WorkspaceView({
                     onOpenFile={stableTurnOnOpenFile}
                     onOpenLightbox={setLightboxImage}
                     onInspectSubagent={stableTurnOnInspectSubagent}
+                    onInspectTerminal={stableTurnOnInspectTerminal}
+                    subagentRuns={subagentRuns}
+                    terminals={terminals}
                   />
                 </div>
               )
@@ -4753,14 +4897,20 @@ export function WorkspaceView({
             onOpenGitSettings={onOpenGitSettings}
             subagents={subagentRuns}
             subagentPeerMessages={subagentPeerMessages}
+            openSubagentTabIds={openSubagentTabIds}
             selectedSubagentId={selectedSubagentId}
             selectedSubagentDetail={selectedSubagentDetail}
             loadingSubagentDetail={loadingSubagentDetail}
             subagentLiveBuffers={subagentLiveBuffers}
             onSelectSubagent={setSelectedSubagentId}
+            onOpenSubagentTab={handleOpenSubagentTab}
+            onCloseSubagentTab={handleCloseSubagentTab}
             onStopSubagent={(subId) => {
               handleStopSubagent(subId).catch(() => {})
             }}
+            selectedTerminalId={selectedTerminalId}
+            onInspectTerminal={handleInspectTerminal}
+            onOpenChatFile={stableTurnOnOpenFile}
             previewFile={previewFile}
             editableDraft={editableDraft}
             savingDraft={savingDraft}

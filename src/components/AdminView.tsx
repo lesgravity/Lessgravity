@@ -18,6 +18,7 @@ import {
   Laptop,
   Loader2,
   Minus,
+  Pencil,
   Play,
   Plus,
   Puzzle,
@@ -462,12 +463,13 @@ export function AdminView({
   const [unbindingUserId, setUnbindingUserId] = useState<string | null>(null)
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([])
   const [saving, setSaving] = useState(false)
-  const [freshKey, setFreshKey] = useState<{ key: string; expiresAt?: string | null } | null>(null)
+  const [freshKey, setFreshKey] = useState<{ key: string; name?: string; expiresAt?: string | null } | null>(null)
   const [copiedKey, setCopiedKey] = useState(false)
 
   // New user form
   const [newUsername, setNewUsername] = useState("")
   const [newMaxMonthlyTokens, setNewMaxMonthlyTokens] = useState(0)
+  const [newInitialKeyName, setNewInitialKeyName] = useState("")
   const [newInitialKeyExpiry, setNewInitialKeyExpiry] = useState("")
   const [newCanUseShared, setNewCanUseShared] = useState(true)
   const [newCanAddOwn, setNewCanAddOwn] = useState(true)
@@ -481,6 +483,9 @@ export function AdminView({
   const [newKeyName, setNewKeyName] = useState("")
   const [newKeyExpiry, setNewKeyExpiry] = useState("")
   const [issuingKeyBusy, setIssuingKeyBusy] = useState(false)
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null)
+  const [editingKeyName, setEditingKeyName] = useState("")
+  const [renamingKeyBusy, setRenamingKeyBusy] = useState(false)
 
   // Local Docker & Server Update controls
   const [dockerStatus, setDockerStatus] = useState<DockerStatus | null>(null)
@@ -673,11 +678,14 @@ export function AdminView({
     if (!username) return
     try {
       const initialKeyExpiresAt = localDatetimeToIso(newInitialKeyExpiry)
-      const res = await client.post<{ initialApiKey: { key: string; expiresAt?: string | null } | null }>("/api/users", {
+      const res = await client.post<{
+        initialApiKey: { key: string; name?: string; expiresAt?: string | null } | null
+      }>("/api/users", {
         username,
         displayName: username,
         role: "user",
         createInitialKey: true,
+        initialKeyName: newInitialKeyName.trim() || undefined,
         initialKeyExpiresAt,
         quotas: {
           maxDailyTokens: 0,
@@ -692,10 +700,15 @@ export function AdminView({
         },
       })
       if (res.initialApiKey?.key) {
-        setFreshKey({ key: res.initialApiKey.key, expiresAt: res.initialApiKey.expiresAt ?? initialKeyExpiresAt })
+        setFreshKey({
+          key: res.initialApiKey.key,
+          name: res.initialApiKey.name,
+          expiresAt: res.initialApiKey.expiresAt ?? initialKeyExpiresAt,
+        })
       }
       setNewUsername("")
       setNewMaxMonthlyTokens(0)
+      setNewInitialKeyName("")
       setNewInitialKeyExpiry("")
       toast.success(L(`Пользователь @${username} создан и ключ выдан`, `User @${username} created and API key issued`))
       await loadAll()
@@ -783,11 +796,14 @@ export function AdminView({
     setIssuingKeyBusy(true)
     try {
       const expiresAt = localExpiry ? localDatetimeToIso(localExpiry) : null
-      const res = await client.post<{ key: string; expiresAt?: string | null }>(`/api/users/${userId}/api-keys`, {
-        name: customName?.trim() || `Key ${new Date().toLocaleDateString(locale)}`,
-        expiresAt,
-      })
-      setFreshKey({ key: res.key, expiresAt: res.expiresAt ?? expiresAt })
+      const res = await client.post<{ key: string; name?: string; expiresAt?: string | null }>(
+        `/api/users/${userId}/api-keys`,
+        {
+          name: customName?.trim() || undefined,
+          expiresAt,
+        }
+      )
+      setFreshKey({ key: res.key, name: res.name, expiresAt: res.expiresAt ?? expiresAt })
       setIssuingKeyForUserId(null)
       setNewKeyName("")
       setNewKeyExpiry("")
@@ -797,6 +813,29 @@ export function AdminView({
       toast.error(err, L("Не удалось выдать ключ", "Failed to issue API key"))
     } finally {
       setIssuingKeyBusy(false)
+    }
+  }
+
+  async function handleRenameKey(keyId: string) {
+    const trimmed = editingKeyName.trim()
+    if (!trimmed) return
+    setRenamingKeyBusy(true)
+    try {
+      const res = await client.patch<{ name: string }>(`/api/api-keys/${keyId}`, { name: trimmed })
+      const finalName = res?.name || trimmed
+      setUsers((prev) =>
+        prev.map((u) => ({
+          ...u,
+          apiKeys: u.apiKeys.map((k) => (k.id === keyId ? { ...k, name: finalName } : k)),
+        }))
+      )
+      setEditingKeyId(null)
+      setEditingKeyName("")
+      toast.success(L("Название ключа обновлено", "API key renamed"))
+    } catch (err) {
+      toast.error(err, L("Не удалось переименовать ключ", "Failed to rename API key"))
+    } finally {
+      setRenamingKeyBusy(false)
     }
   }
 
@@ -971,10 +1010,17 @@ export function AdminView({
       {freshKey && (
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-amber-200">
-              {L(
-                "Новый пользовательский API-ключ (сохраните сейчас — повторно он не показывается):",
-                "New user API key (save it now — it will not be shown again):"
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-amber-200">
+              <span>
+                {L(
+                  "Новый пользовательский API-ключ (сохраните сейчас — повторно он не показывается):",
+                  "New user API key (save it now — it will not be shown again):"
+                )}
+              </span>
+              {freshKey.name && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/35 font-mono text-[11px] text-amber-100">
+                  {freshKey.name}
+                </span>
               )}
             </div>
             <button
@@ -1578,15 +1624,21 @@ export function AdminView({
                 <TokenLimitStepper value={newMaxMonthlyTokens} onChange={setNewMaxMonthlyTokens} />
               </div>
 
-              <div className="rounded-xl bg-[#090a10]/80 border border-white/[0.06] px-3 py-2.5 space-y-1.5">
+              <div className="rounded-xl bg-[#090a10]/80 border border-white/[0.06] px-3 py-2.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-zinc-300">
-                    {L("Срок действия API-ключа (опционально)", "API key expiration (optional)")}
+                    {L("Стартовый API-ключ (опционально)", "Initial API key (optional)")}
                   </span>
                   <span className="text-[10px] text-zinc-500">
-                    {L("пусто = бессрочно", "empty = never")}
+                    {L("пусто = 8-значный UUID", "empty = 8-char UUID")}
                   </span>
                 </div>
+                <input
+                  value={newInitialKeyName}
+                  onChange={(e) => setNewInitialKeyName(e.target.value)}
+                  placeholder={L("Название ключа (пусто = 8-значный UUID)", "Key name (empty = 8-char UUID)")}
+                  className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600"
+                />
                 <KeyExpiryPicker value={newInitialKeyExpiry} onChange={setNewInitialKeyExpiry} />
               </div>
             </div>
@@ -1652,44 +1704,42 @@ export function AdminView({
                       >
                         <BarChart3 className="w-3.5 h-3.5 text-cyan-400" /> {L("Квоты", "Quotas")}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (issuingKeyForUserId === u.id) {
+                            setIssuingKeyForUserId(null)
+                          } else {
+                            setIssuingKeyForUserId(u.id)
+                            setNewKeyName("")
+                            setNewKeyExpiry("")
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition ${
+                          issuingKeyForUserId === u.id
+                            ? "bg-violet-600/40 border-violet-400/50 text-white"
+                            : "bg-violet-600/20 hover:bg-violet-600/35 border-violet-500/30 text-violet-200"
+                        }`}
+                      >
+                        <KeyRound className="w-3.5 h-3.5" /> {L("Ключ", "Key")}
+                      </button>
                       {u.id !== "admin" && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (issuingKeyForUserId === u.id) {
-                                setIssuingKeyForUserId(null)
-                              } else {
-                                setIssuingKeyForUserId(u.id)
-                                setNewKeyName("")
-                                setNewKeyExpiry("")
-                              }
-                            }}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition ${
-                              issuingKeyForUserId === u.id
-                                ? "bg-violet-600/40 border-violet-400/50 text-white"
-                                : "bg-violet-600/20 hover:bg-violet-600/35 border-violet-500/30 text-violet-200"
-                            }`}
-                          >
-                            <KeyRound className="w-3.5 h-3.5" /> {L("Ключ", "Key")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await client.del(`/api/users/${u.id}`)
-                                toast.success(L(`Пользователь @${u.username} удалён`, `User @${u.username} deleted`))
-                                await loadAll()
-                              } catch (err) {
-                                toast.error(err, L("Не удалось удалить пользователя", "Failed to delete user"))
-                              }
-                            }}
-                            className="p-1.5 rounded-xl text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                            title={L("Удалить пользователя", "Delete user")}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await client.del(`/api/users/${u.id}`)
+                              toast.success(L(`Пользователь @${u.username} удалён`, `User @${u.username} deleted`))
+                              await loadAll()
+                            } catch (err) {
+                              toast.error(err, L("Не удалось удалить пользователя", "Failed to delete user"))
+                            }
+                          }}
+                          className="p-1.5 rounded-xl text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                          title={L("Удалить пользователя", "Delete user")}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       )}
                     </div>
                   </div>
@@ -1828,86 +1878,103 @@ export function AdminView({
                             </div>
                           )
                         })()}
-
-                        {/* Inline new API key form with optional expiration */}
-                        {issuingKeyForUserId === u.id && (
-                          <div className="rounded-xl bg-violet-500/[0.07] border border-violet-500/30 p-3 space-y-2.5 text-xs">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-violet-200 flex items-center gap-1.5">
-                                <KeyRound className="w-3.5 h-3.5" />
-                                {L("Выдать новый API-ключ", "Issue new API key")}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setIssuingKeyForUserId(null)}
-                                className="text-zinc-400 hover:text-white cursor-pointer"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                              <div className="md:col-span-4">
-                                <label className="block text-[11px] text-zinc-400 mb-1">
-                                  {L("Название (опционально)", "Name (optional)")}
-                                </label>
-                                <input
-                                  value={newKeyName}
-                                  onChange={(e) => setNewKeyName(e.target.value)}
-                                  placeholder={`Key ${new Date().toLocaleDateString(locale)}`}
-                                  className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600"
-                                />
-                              </div>
-                              <div className="md:col-span-8">
-                                <label className="block text-[11px] text-zinc-400 mb-1">
-                                  {L("Срок истечения (опционально)", "Expiration (optional)")}
-                                </label>
-                                <KeyExpiryPicker
-                                  value={newKeyExpiry}
-                                  onChange={setNewKeyExpiry}
-                                  disabled={issuingKeyBusy}
-                                />
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={issuingKeyBusy}
-                                onClick={() => handleIssueKey(u.id, newKeyName, newKeyExpiry)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
-                              >
-                                {issuingKeyBusy ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <KeyRound className="w-3.5 h-3.5" />
-                                )}
-                                <span>{L("Выдать ключ", "Issue key")}</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={issuingKeyBusy}
-                                onClick={() => setIssuingKeyForUserId(null)}
-                                className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
-                              >
-                                {L("Отмена", "Cancel")}
-                              </button>
-                            </div>
-                          </div>
-                        )}
                       </div>
                     )}
 
-                    {u.id === "admin" ? (
+                    {/* Inline new API key form with optional name & expiration (available for all accounts including admin) */}
+                    {issuingKeyForUserId === u.id && (
+                      <div className="rounded-xl bg-violet-500/[0.07] border border-violet-500/30 p-3 space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-violet-200 flex items-center gap-1.5">
+                            <KeyRound className="w-3.5 h-3.5" />
+                            {L("Выдать новый API-ключ", "Issue new API key")}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setIssuingKeyForUserId(null)}
+                            className="text-zinc-400 hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                          <div className="md:col-span-4">
+                            <label className="block text-[11px] text-zinc-400 mb-1">
+                              {L("Название (опционально)", "Name (optional)")}
+                            </label>
+                            <input
+                              value={newKeyName}
+                              onChange={(e) => setNewKeyName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && !issuingKeyBusy) {
+                                  handleIssueKey(u.id, newKeyName, newKeyExpiry)
+                                }
+                              }}
+                              placeholder={L("Пусто = 8-значный UUID", "Empty = 8-char UUID")}
+                              className="w-full rounded-xl bg-[#090a10] border border-white/[0.1] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600"
+                            />
+                          </div>
+                          <div className="md:col-span-8">
+                            <label className="block text-[11px] text-zinc-400 mb-1">
+                              {L("Срок истечения (опционально)", "Expiration (optional)")}
+                            </label>
+                            <KeyExpiryPicker
+                              value={newKeyExpiry}
+                              onChange={setNewKeyExpiry}
+                              disabled={issuingKeyBusy}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={issuingKeyBusy}
+                            onClick={() => handleIssueKey(u.id, newKeyName, newKeyExpiry)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            {issuingKeyBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <KeyRound className="w-3.5 h-3.5" />
+                            )}
+                            <span>{L("Выдать ключ", "Issue key")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={issuingKeyBusy}
+                            onClick={() => setIssuingKeyForUserId(null)}
+                            className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-300 cursor-pointer"
+                          >
+                            {L("Отмена", "Cancel")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {u.id === "admin" && (
                       <p className="text-xs text-zinc-500">
-                        {L("Мастер-ключ задаётся через", "Master key is configured via")}{" "}
-                        <code>LESSGRAVITY_ADMIN_KEY</code> {L("в", "in")} <code>.env</code>.
+                        {L(
+                          "Мастер-ключ задаётся через",
+                          "Master key is configured via"
+                        )}{" "}
+                        <code>LESSGRAVITY_ADMIN_KEY</code> {L("в", "in")} <code>.env</code>{" "}
+                        {L(
+                          "(ниже можно выпустить дополнительные именованные API-токены).",
+                          "(you can also issue additional named API tokens below)."
+                        )}
                       </p>
-                    ) : u.apiKeys.length === 0 ? (
-                      <p className="text-xs text-zinc-500">{L("Нет активных ключей", "No active API keys")}</p>
+                    )}
+
+                    {u.apiKeys.length === 0 ? (
+                      u.id !== "admin" ? (
+                        <p className="text-xs text-zinc-500">{L("Нет активных ключей", "No active API keys")}</p>
+                      ) : null
                     ) : (
                       <div className="space-y-1.5">
                         {u.apiKeys.map((k) => {
                           const expMs = k.expiresAt ? Date.parse(k.expiresAt) : NaN
                           const isExpired = Number.isFinite(expMs) && expMs <= Date.now()
+                          const isEditing = editingKeyId === k.id
                           return (
                             <div
                               key={k.id}
@@ -1915,9 +1982,49 @@ export function AdminView({
                                 k.revoked || isExpired ? "opacity-65" : ""
                               }`}
                             >
-                              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                <span className="text-zinc-200">{k.keyPrefix}...</span>
-                                <span className="text-zinc-500 truncate">{k.name}</span>
+                              <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                                <span className="text-zinc-200 shrink-0">{k.keyPrefix}...</span>
+                                {isEditing ? (
+                                  <div className="inline-flex items-center gap-1 min-w-0 font-sans">
+                                    <input
+                                      value={editingKeyName}
+                                      onChange={(e) => setEditingKeyName(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") handleRenameKey(k.id)
+                                        if (e.key === "Escape") {
+                                          setEditingKeyId(null)
+                                          setEditingKeyName("")
+                                        }
+                                      }}
+                                      autoFocus
+                                      disabled={renamingKeyBusy}
+                                      className="rounded-lg bg-black/50 border border-violet-500/45 px-2 py-0.5 text-xs text-white focus:outline-none w-36 sm:w-44"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={renamingKeyBusy || !editingKeyName.trim()}
+                                      onClick={() => handleRenameKey(k.id)}
+                                      className="p-1 rounded-md bg-violet-600/30 hover:bg-violet-600/50 text-violet-200 cursor-pointer disabled:opacity-40"
+                                      title={L("Сохранить название", "Save name")}
+                                    >
+                                      <Check className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={renamingKeyBusy}
+                                      onClick={() => {
+                                        setEditingKeyId(null)
+                                        setEditingKeyName("")
+                                      }}
+                                      className="p-1 rounded-md bg-white/[0.05] hover:bg-white/[0.1] text-zinc-400 cursor-pointer"
+                                      title={L("Отмена", "Cancel")}
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-zinc-400 truncate font-sans">{k.name}</span>
+                                )}
                                 {k.revoked && (
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
                                     REVOKED
@@ -1942,21 +2049,36 @@ export function AdminView({
                                 )}
                               </div>
                               {!k.revoked && (
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    try {
-                                      await client.del(`/api/api-keys/${k.id}`)
-                                      toast.info(L("API-ключ отозван", "API key revoked"))
-                                      await loadAll()
-                                    } catch (err) {
-                                      toast.error(err, L("Не удалось отозвать ключ", "Failed to revoke key"))
-                                    }
-                                  }}
-                                  className="text-rose-400 hover:underline text-[11px] cursor-pointer"
-                                >
-                                  {L("Отозвать", "Revoke")}
-                                </button>
+                                <div className="flex items-center gap-2 shrink-0 font-sans">
+                                  {!isEditing && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingKeyId(k.id)
+                                        setEditingKeyName(k.name)
+                                      }}
+                                      className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer transition"
+                                      title={L("Переименовать ключ", "Rename key")}
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await client.del(`/api/api-keys/${k.id}`)
+                                        toast.info(L("API-ключ отозван", "API key revoked"))
+                                        await loadAll()
+                                      } catch (err) {
+                                        toast.error(err, L("Не удалось отозвать ключ", "Failed to revoke key"))
+                                      }
+                                    }}
+                                    className="text-rose-400 hover:underline text-[11px] cursor-pointer"
+                                  >
+                                    {L("Отозвать", "Revoke")}
+                                  </button>
+                                </div>
                               )}
                             </div>
                           )

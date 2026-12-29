@@ -203,6 +203,29 @@ export interface DesktopBridgeApi {
     defaultPath?: string
     filters?: Array<{ name: string; extensions: string[] }>
   }) => Promise<string | null>
+  detectLocalGitCredentials?: (extraHosts?: string[]) => Promise<DetectedLocalGitResult>
+}
+
+export interface DetectedLocalGitCredential {
+  host: string
+  provider: GitProviderKind
+  label: string
+  username: string
+  token: string
+  tokenPreview: string
+  source: string
+  authorName?: string
+  authorEmail?: string
+}
+
+export interface DetectedLocalGitResult {
+  authorName: string
+  authorEmail: string
+  defaultBranch: string
+  credentials: DetectedLocalGitCredential[]
+  checkedSources: string[]
+  hostname: string
+  platform: string
 }
 
 declare global {
@@ -564,6 +587,26 @@ export interface GlobalSearchHit {
   matchLength: number
   createdAt: string
 }
+
+export interface SessionContentSearchMatch {
+  sessionId: string
+  matchCount: number
+  bestSeq: number | null
+  role: "session" | "user" | "assistant" | "tool"
+  snippet: string
+  matchStart: number
+  matchLength: number
+  createdAt: string
+}
+
+export type SessionSortMode =
+  | "updated"
+  | "oldest"
+  | "created"
+  | "active"
+  | "name"
+  | "name_desc"
+  | "model"
 
 export interface PromptTemplateRecord {
   id: string
@@ -1119,7 +1162,8 @@ export interface SubagentTranscriptEntry {
   content: string
   thinking?: string
   toolName?: string
-  toolCalls?: Array<{ id: string; name: string; argumentsPreview: string }>
+  toolCallId?: string
+  toolCalls?: Array<{ id: string; name: string; argumentsPreview: string; arguments?: string }>
   fromId?: string
   fromName?: string
   fromRole?: string
@@ -1154,6 +1198,7 @@ export interface CustomSubagentDef {
 
 export interface SubagentRunSummary {
   subagentId: string
+  parentToolCallId?: string
   name: string
   role: string
   model: string
@@ -1172,6 +1217,7 @@ export interface SubagentRunSummary {
 
 export interface SubagentRunDetail {
   subagentId: string
+  parentToolCallId?: string
   sessionId: string
   agentName: string
   role: string
