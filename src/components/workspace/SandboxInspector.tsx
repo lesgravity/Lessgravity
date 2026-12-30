@@ -1222,6 +1222,8 @@ export function SandboxInspector({
             }
           >
             <SubagentsPanel
+              client={client}
+              sessionId={activeSessionId}
               runs={subagents}
               peerMessages={subagentPeerMessages}
               openTabIds={openSubagentTabIds}

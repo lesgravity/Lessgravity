@@ -2,7 +2,7 @@
   "name": "lessgravity",
   "version": "2.49.0",
   "license": "MIT",
-  "description": "Lessgravity — Cross-AI Agent Shell (Vanilla + Claude Code, Codex, OpenCode & Gemini CLI Harnesses), Multi-Currency Quota Console & Remote Engine Controller",
+  "description": "Lessgravity — Cross-AI Agent Harness & Shell (Vanilla + Claude Code, Codex, OpenCode & Gemini CLI), Multi-Currency Quota Console & Remote Engine Controller",
   "author": {
     "name": "Lessgravity",
     "email": "dev@lessgravity.dev"

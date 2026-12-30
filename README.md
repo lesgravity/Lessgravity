@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  Cross-AI Agent Shell (Desktop &amp; Web): <strong>Vanilla</strong> + pluggable harnesses (<strong>Claude Code · Codex · OpenCode · Gemini CLI</strong>),<br>
-  isolated sandboxes, multi-currency quotas, graph orchestrators, and full control over <a href="https://github.com/lesgravity/lessgravity-engine">Lessgravity Engine</a> — with zero SSH.
+  Cross-AI Agent Harness &amp; Shell (Desktop &amp; Web): built-in <strong>Vanilla</strong> + pluggable harnesses (<strong>Claude Code · Codex · OpenCode · Gemini CLI</strong>),<br>
+  isolated sandboxes, standalone MCP, multi-currency quotas, graph orchestrators, and full control over <a href="https://github.com/lesgravity/lessgravity-engine">Lessgravity Engine</a> — with zero SSH.
 </p>
 
 <p align="center">
@@ -38,22 +38,22 @@
 
 ---
 
-**Lessgravity** is a desktop (Electron) and web application for working with AI agents, subscriptions, local LLMs, API keys, agent harnesses, and isolated sandboxes. The agent core, unified API gateway, account pools, proxies, message queues, and workspace files all live in **[Lessgravity Engine](https://github.com/lesgravity/lessgravity-engine)** (Docker + PostgreSQL on your PC or VPS) — so tasks keep running 24/7 even when you close the client or shut down your computer.
+**Lessgravity** is a cross-AI agent harness and desktop (Electron) / web application for working with AI agents, subscriptions, local LLMs, API keys, pluggable CLI harnesses, MCP servers, and isolated sandboxes. The agent core, unified API gateway, account pools, proxies, message queues, and workspace files all live in **[Lessgravity Engine](https://github.com/lesgravity/lessgravity-engine)** (Docker + PostgreSQL on your PC or VPS) — so tasks keep running 24/7 even when you close the client or shut down your computer.
 
 ## Features
 
 - **Monolith UI (RAL 9017 Traffic Black):** A cohesive, restrained dark aesthetic with tactile layered surfaces, kinetic press/transition physics (`src/motion.ts`), monochrome telemetry, live message footers, and the signature Tensegrity-L mark — free of visual or textual clutter.
-- **In-Chat Harness Platform:** Pick your agent harness right next to the model selector — the built-in **Vanilla** engine (default) or optionally installed **Claude Code**, **OpenAI Codex**, **OpenCode**, and **Gemini CLI** (running inside an isolated Engine sandbox or locally on your PC via PC Bridge), with automatic integration of the official [lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin). Every harness runs through the engine's unified gateway and model routing.
-- **Agent Workspace & Subagents:** Projects and sessions, live timeline of steps and reasoning, plan tracker, interactive prompts (`session_ask_user`), subagents with per-agent model selection and collaboration (messaging and reading peer chats), and a *Pull Message* queue with drag-and-drop reordering.
-- **Sandbox, Previews & Terminals:** Native previews for images, media, and code right inside the sandbox; OS-level drag-and-drop of sandbox files into chat, Finder/Explorer, and any desktop app; and persistent multi-terminals with command indexing and native terminal rendering.
+- **In-Chat Harness Platform:** Use Lessgravity as your primary agent harness via the built-in **Vanilla** engine (default), or switch right next to the model selector to **Claude Code**, **OpenAI Codex**, **OpenCode**, and **Gemini CLI** (inside an isolated Engine sandbox or locally on your PC via PC Bridge) with automatic integration of [lessgravity-harness-plugin](https://github.com/lesgravity/lessgravity-harness-plugin). Every harness runs through the engine's unified gateway and model routing.
+- **Agent Workspace, Subagents & Fast Search:** Projects and sessions, live timeline of structured step reasoning/intent and streaming previews, automatic `liveRun` recovery on reload, plan tracker, interactive prompts (`session_ask_user`), prompt templates, subagents with per-agent model selection, mini-chat tabs, full-content search/sorting and peer collaboration, a *Pull Message* queue with drag-and-drop reordering, and fast windowed history navigation for huge chats.
+- **Sandbox, Git, Previews & Terminals:** Shared project workspace with native read-only attachment mounting (`/lg-temp`), built-in multi-repo Git panel (sandbox + PC repos with diff stats), native previews for images, media, and code, OS-level drag-and-drop from sandboxes, and persistent ANSI multi-terminals (sandbox, local PC with live background-task tracking, and SSH).
 - **Multi-PC & Synced Personal Settings:** PC Bridge connects any number of computers to a single account — the agent sees the connected machines, selects the right one, and knows which PC sent a request. Project folders are configured per PC (empty = app-managed private workspace). Personal settings are stored on the server and synced across Desktop and Web; server-wide options live in the **Admin** section. The Web UI is mobile-friendly.
-- **Plugins & Harnesses:** A unified hub for native Lessgravity plugins (`lessgravity-plugin.json`) and installed harness containers with their own native plugins. Includes automatic GitHub icon fetching, capability tags, search sorting (`stars / updated / relevance / forks`), pagination, and a built-in plugin configuration editor.
+- **Plugins, Standalone MCP & Harnesses:** A unified hub for native Lessgravity plugins (`lessgravity-plugin.json`), standalone MCP servers, and installed harness containers with their own native plugins. Includes automatic GitHub icon fetching, capability tags, search sorting (`stars / updated / relevance / forks`), pagination, and a built-in configuration editor.
 - **1-Click Local LLMs:** Automatic discovery of running local LLM APIs (`Ollama`, `LM Studio`, `vLLM`, `llama.cpp`, etc.) simultaneously on the Engine host and on the user's PC.
 - **Import Sessions & Projects from PC:** Migrate conversations and files (copying working directories into isolated storage) from Claude Code, ZCode, GitHub Copilot, Antigravity IDE, OpenAI Codex CLI, and Gemini CLI with deduplication.
-- **Quota Dashboard & Multi-Currency Analytics:** Live quotas (5h + weekly), balances, 24h / 7d / 14d spend, live FX currency switching (`$ USD`, `₽ RUB`, `¥ CNY`, `€ EUR`), prompt-cache accounting, and exact GitHub Copilot AI credit tracking.
+- **Quota Dashboard & Multi-Currency Analytics:** Inline account stats, live quotas (5h + weekly), balances, 24h / 7d / 14d spend, live FX currency switching (`$ USD`, `₽ RUB`, `¥ CNY`, `€ EUR`), prompt-cache accounting, and exact GitHub Copilot AI credit tracking.
 - **Graph Orchestrators & Unified Model Catalog:** Unify all subscriptions, APIs, and local models (Antigravity, Claude, Codex, Copilot, Gemini, GLM, Kimi, ZCode, DeepSeek, OpenRouter, xAI, Ollama/Local) with a visual orchestration graph (Planner → Worker → Reviewer → Fast).
-- **Accounts Console & Proxy Router (`sing-box` / `xray`):** External OAuth 2.0, strict "1 egress IP per provider" isolation, subscription HWID control (`x-hwid`), country pinning, Canary probing, DoH, and bypass rules.
-- **Updates & Server Management Without SSH:** Two-part versions (`2.33`…), single-download in-place client updates, local Docker stack launcher (persisting data in the host AppData directory), and one-click server self-updates with automatic rollback directly from Settings (`⌘,`).
+- **Accounts, Multi-Token Keys & Proxy Router (`sing-box` / `xray`):** External OAuth 2.0, multi-token user API keys with expiry dates and token limits, strict "1 egress IP per provider" isolation, subscription HWID control (`x-hwid`), country pinning, Canary probing, DoH, and bypass rules.
+- **Updates & Server Management Without SSH:** Two-part versions (`2.49`…), single-download in-place client updates, local Docker stack launcher (persisting data in the host AppData directory), and one-click server self-updates with automatic rollback directly from Settings (`⌘,`).
 
 ## Quick Start
 
@@ -89,7 +89,7 @@ npm run package:win    # .exe (portable)
 npm run package:linux  # AppImage + .deb
 ```
 
-CI (`.github/workflows/release-desktop.yml`) runs type checks, builds Windows / Linux / macOS artifacts using two-part versions (`v2.33`…), publishes a GitHub Release, and triggers a rebuild of the embedded Web UI inside the `lesgravity/lessgravity-engine` Docker image.
+CI (`.github/workflows/release-desktop.yml`) runs type checks, builds Windows / Linux / macOS artifacts using two-part versions (`v2.49`…), publishes a GitHub Release, and triggers a rebuild of the embedded Web UI inside the `lesgravity/lessgravity-engine` Docker image.
 
 > **macOS note:** GitHub Release builds are ad-hoc signed without paid Apple Developer Notarization. If macOS Gatekeeper blocks a downloaded `.dmg`/`.zip` on first launch, clear the browser quarantine flag after copying `Lessgravity.app` to `/Applications`:
 > ```bash
@@ -118,13 +118,13 @@ CI (`.github/workflows/release-desktop.yml`) runs type checks, builds Windows / 
 │   ├── version.ts            # Two-part client version and MAJOR compatibility checks
 │   ├── App.tsx               # Navigation, auto-updates, command palette
 │   └── components/
-│       ├── PluginsView.tsx               # Vanilla + harness containers, search/sort, config/removal
+│       ├── PluginsView.tsx               # Vanilla + harness containers, standalone MCP, search/sort, config
 │       ├── SettingsModal.tsx             # Unified settings modal and dynamic plugin forms
 │       ├── DashboardView.tsx + quota/    # Quota dashboard and monochrome charts
-│       ├── AccountsView.tsx + accounts/  # Accounts, local APIs, OAuth, quotas
-│       ├── GatewayView.tsx + orchestrator/ # AI gateway, snippets, and visual graph orchestrator
+│       ├── AccountsView.tsx + accounts/  # Accounts, inline stats, local APIs, OAuth, quotas
+│       ├── GatewayView.tsx + orchestrator/ # AI gateway, multi-token keys, snippets & graph orchestrator
 │       ├── ConnectScreen / ProxiesView / MonitorView / AdminView
-│       └── workspace/                    # Chat, harness selector, queue, terminals, sandbox, previews
+│       └── workspace/                    # Chat, harness selector, Git, templates, queue, terminals, subagents, sandbox
 └── scripts/                  # Electron launch and release packaging scripts
 ```
 

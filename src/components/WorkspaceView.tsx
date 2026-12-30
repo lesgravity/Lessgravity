@@ -231,21 +231,29 @@ export function WorkspaceView({
   } | null>(null)
   const [messages, setMessages] = useState<SessionMessage[]>([])
   const [hasMoreMessages, setHasMoreMessages] = useState(false)
+  const [hasNewerMessages, setHasNewerMessages] = useState(false)
   const [totalMessages, setTotalMessages] = useState(0)
   const [oldestSeq, setOldestSeq] = useState<number | null>(null)
+  const [newestSeq, setNewestSeq] = useState<number | null>(null)
   const oldestSeqRef = useRef<number | null>(null)
   oldestSeqRef.current = oldestSeq
+  const newestSeqRef = useRef<number | null>(null)
+  newestSeqRef.current = newestSeq
   const hasMoreMessagesRef = useRef(false)
   hasMoreMessagesRef.current = hasMoreMessages
+  const hasNewerMessagesRef = useRef(false)
+  hasNewerMessagesRef.current = hasNewerMessages
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
+  const [loadingNewerMessages, setLoadingNewerMessages] = useState(false)
   const [turnIndex, setTurnIndex] = useState<SessionTurnNavItem[]>([])
   const [serverUsageSummary, setServerUsageSummary] = useState<{ tokens: number; costUsd: number } | null>(null)
   const pendingInstantScrollRef = useRef(false)
   const pendingJumpToSeqRef = useRef<number | null>(null)
   const suppressAutoScrollOnceRef = useRef(false)
   const loadingOlderRef = useRef(false)
+  const loadingNewerRef = useRef(false)
   const prependScrollRestoreRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null)
   const loadedSessionForScrollRef = useRef<string | null>(null)
   const [streamingText, setStreamingText] = useState("")
@@ -461,7 +469,7 @@ export function WorkspaceView({
   )
 
   const sessionTotals = useMemo(() => {
-    if (serverUsageSummary && hasMoreMessages) {
+    if (serverUsageSummary && (hasMoreMessages || hasNewerMessages)) {
       return serverUsageSummary
     }
     let tokens = 0
@@ -477,7 +485,7 @@ export function WorkspaceView({
       return serverUsageSummary
     }
     return { tokens, costUsd }
-  }, [messages, serverUsageSummary, hasMoreMessages])
+  }, [messages, serverUsageSummary, hasMoreMessages, hasNewerMessages])
 
   useEffect(() => {
     const q = sessionSearch.trim()
@@ -583,33 +591,81 @@ export function WorkspaceView({
 
   // Split timeline computation:
   // 1) Heavy historical grouping runs ONLY when committed `messages` change (never on streaming frames!).
-  // 2) Live streaming/tool/stage overlay applies in O(1) to the last entry ONLY, preserving reference equality
-  //    for all completed turns so React.memo skips re-rendering historical Markdown/code/diff cards.
-  const committedTimelineEntries = useMemo(
-    () =>
-      groupSessionMessages(messages, {
-        sessionStatus: "idle",
-        streamingThinking: "",
-        streamingText: "",
-        activeTool: null,
-        activeTools: undefined,
-        liveStage: null,
-        sending: false,
-        activeModel: activeSession?.model || selectedModel,
-        activeEffort: activeEffectiveEffort,
-        activeHarness: normalizeClientHarnessId(activeSession?.runtime || selectedHarness),
-        runStartedAt: null,
-      }),
-    [
-      messages,
-      activeSession?.model,
-      activeSession?.runtime,
-      selectedModel,
-      selectedHarness,
-      activeEffectiveEffort,
-      lang,
-    ]
-  )
+  //    Reuse identical entry object references across prepends/appends so React.memo on AgentTurnCard
+  //    never re-renders unchanged turns in large chats.
+  // 2) Live streaming/tool/stage overlay applies in O(1) to the last entry ONLY.
+  const committedEntriesCacheRef = useRef<{
+    lang: string
+    byId: Map<string, ReturnType<typeof groupSessionMessages>[number]>
+  }>({ lang: "", byId: new Map() })
+
+  const committedTimelineEntries = useMemo(() => {
+    const rawEntries = groupSessionMessages(messages, {
+      sessionStatus: "idle",
+      streamingThinking: "",
+      streamingText: "",
+      activeTool: null,
+      activeTools: undefined,
+      liveStage: null,
+      sending: false,
+      activeModel: activeSession?.model || selectedModel,
+      activeEffort: activeEffectiveEffort,
+      activeHarness: normalizeClientHarnessId(activeSession?.runtime || selectedHarness),
+      runStartedAt: null,
+    })
+    const prevCache = committedEntriesCacheRef.current
+    const canReuse = prevCache.lang === lang
+    const nextById = new Map<string, ReturnType<typeof groupSessionMessages>[number]>()
+    const stabilized = rawEntries.map((entry) => {
+      if (canReuse) {
+        const prev = prevCache.byId.get(entry.id)
+        if (prev && prev.kind === entry.kind) {
+          if (entry.kind === "user" && prev.kind === "user" && prev.message === entry.message) {
+            nextById.set(entry.id, prev)
+            return prev
+          }
+          if (
+            entry.kind === "agent_turn" &&
+            prev.kind === "agent_turn" &&
+            prev.firstMessage === entry.firstMessage &&
+            prev.finalMessage === entry.finalMessage &&
+            prev.model === entry.model &&
+            prev.effort === entry.effort &&
+            prev.harness === entry.harness &&
+            prev.steps.length === entry.steps.length &&
+            prev.metrics.llmSteps === entry.metrics.llmSteps &&
+            prev.metrics.inputTokens === entry.metrics.inputTokens &&
+            prev.metrics.outputTokens === entry.metrics.outputTokens &&
+            prev.steps.every((ps, idx) => {
+              const ns = entry.steps[idx]
+              if (ps.id !== ns.id || ps.kind !== ns.kind) return false
+              if (ps.kind === "tool" && ns.kind === "tool") {
+                return ps.status === ns.status && ps.resultRaw === ns.resultRaw && ps.argsRaw === ns.argsRaw
+              }
+              if (ps.kind === "thinking" && ns.kind === "thinking") return ps.text === ns.text
+              if (ps.kind === "note" && ns.kind === "note") return ps.text === ns.text
+              return true
+            })
+          ) {
+            nextById.set(entry.id, prev)
+            return prev
+          }
+        }
+      }
+      nextById.set(entry.id, entry)
+      return entry
+    })
+    committedEntriesCacheRef.current = { lang, byId: nextById }
+    return stabilized
+  }, [
+    messages,
+    activeSession?.model,
+    activeSession?.runtime,
+    selectedModel,
+    selectedHarness,
+    activeEffectiveEffort,
+    lang,
+  ])
 
   const timelineEntries = useMemo(
     () =>
@@ -698,6 +754,7 @@ export function WorkspaceView({
         const preferredSession =
           (savedId ? sessRes.sessions.find((s) => s.id === savedId) : undefined) || sessRes.sessions[0]
         skipNextSessionEffectIdRef.current = preferredSession.id
+        activeSessionIdRef.current = preferredSession.id
         pendingInstantScrollRef.current = true
         setSessionLoading(true)
         setActiveSessionId(preferredSession.id)
@@ -751,47 +808,65 @@ export function WorkspaceView({
     }
   }
 
-  async function loadSessionDetails(sessionId: string, opts?: { jumpToBottom?: boolean }) {
+  async function loadSessionDetails(
+    sessionId: string,
+    opts?: { jumpToBottom?: boolean; authoritativeReplace?: boolean }
+  ) {
     const loadSeq = ++sessionLoadSeqRef.current
     const isSwitchingSession =
       Boolean(opts?.jumpToBottom) || loadedSessionForScrollRef.current !== sessionId
+    const authoritativeReplace = Boolean(opts?.authoritativeReplace)
+    // Fetch sandbox file list independently so slow .followg / PC file scans never delay session open
+    // or hold a stale empty message snapshot over a newly sent first message!
+    client
+      .get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`)
+      .then((filesRes) => {
+        if (activeSessionIdRef.current === sessionId) {
+          setSandboxFiles(filesRes.files || [])
+        }
+      })
+      .catch(() => {
+        if (activeSessionIdRef.current === sessionId) {
+          setSandboxFiles([])
+        }
+      })
     try {
-      const [detail, filesRes] = await Promise.all([
-        client.get<{
-          session: AgentSession
-          messages: SessionMessage[]
-          totalMessages?: number
-          hasMoreMessages?: boolean
-          oldestSeq?: number | null
-          turnIndex?: SessionTurnNavItem[]
-          usageSummary?: { tokens: number; costUsd: number }
-          pendingApprovals: PcApproval[]
-          pendingQuestion?: AgentQuestionPrompt | null
-          liveRun?: SessionLiveRunSnapshot | null
-          queue?: QueuedSessionMessage[]
-          terminals?: SessionTerminalInfo[]
-          tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
-          context?: SessionContextStatus
-          subagents?: SessionSubagentsSnapshot
-        }>(`/api/sessions/${sessionId}?turns=6`),
-        client.get<{ files: SandboxFileItem[] }>(`/api/sessions/${sessionId}/files`).catch(() => ({
-          files: [],
-        })),
-      ])
-      // Guard against stale responses when the user switches sessions rapidly
-      if (sessionLoadSeqRef.current !== loadSeq) return
+      const detail = await client.get<{
+        session: AgentSession
+        messages: SessionMessage[]
+        totalMessages?: number
+        hasMoreMessages?: boolean
+        hasNewerMessages?: boolean
+        oldestSeq?: number | null
+        newestSeq?: number | null
+        turnIndex?: SessionTurnNavItem[]
+        usageSummary?: { tokens: number; costUsd: number }
+        pendingApprovals: PcApproval[]
+        pendingQuestion?: AgentQuestionPrompt | null
+        liveRun?: SessionLiveRunSnapshot | null
+        queue?: QueuedSessionMessage[]
+        terminals?: SessionTerminalInfo[]
+        tempDir?: { path: string; location: "pc_appdata" | "server_appdata" }
+        context?: SessionContextStatus
+        subagents?: SessionSubagentsSnapshot
+      }>(`/api/sessions/${sessionId}?turns=6`)
+      // Guard against stale responses when the user switches sessions rapidly or sends a new message
+      if (sessionLoadSeqRef.current !== loadSeq || activeSessionIdRef.current !== sessionId) return
       if (isSwitchingSession) {
         pendingInstantScrollRef.current = true
         loadedSessionForScrollRef.current = sessionId
       }
       const nextMsgs = detail.messages || []
+      let preservedNewerLocal = false
+      let preservedOlderLocal = false
       // Preserve unchanged message object references so background detail refreshes never force
-      // full Markdown/KaTeX/Highlight re-parses across already-rendered historical turns!
+      // full Markdown/KaTeX/Highlight re-parses across already-rendered historical turns, AND
+      // never wipe newer locally-dispatched messages or already-scrolled older history on non-authoritative loads!
       setMessages((prev) => {
-        if (prev.length === 0) return nextMsgs
+        const prevMatchesSession = prev.length > 0 && prev.every((m) => m.sessionId === sessionId)
+        if (!prevMatchesSession || prev.length === 0) return nextMsgs
         const prevById = new Map(prev.map((m) => [m.id, m]))
-        let allSame = prev.length === nextMsgs.length
-        const merged = nextMsgs.map((m, idx) => {
+        const reusePrev = (m: SessionMessage): SessionMessage => {
           const old = prevById.get(m.id)
           if (
             old &&
@@ -801,25 +876,62 @@ export function WorkspaceView({
             (old.toolCalls?.length ?? 0) === (m.toolCalls?.length ?? 0) &&
             old.createdAt === m.createdAt
           ) {
-            if (allSame && prev[idx] !== old) allSame = false
             return old
           }
-          allSame = false
           return m
-        })
-        return allSame ? prev : merged
+        }
+        if (authoritativeReplace) {
+          let allSame = prev.length === nextMsgs.length
+          const merged = nextMsgs.map((m, idx) => {
+            const picked = reusePrev(m)
+            if (allSame && prev[idx] !== picked) allSame = false
+            return picked
+          })
+          return allSame ? prev : merged
+        }
+
+        const nextById = new Map(nextMsgs.map((m) => [m.id, m]))
+        const minNextSeq = nextMsgs.length > 0 ? nextMsgs[0].seq : Infinity
+        const maxNextSeq = nextMsgs.length > 0 ? nextMsgs[nextMsgs.length - 1].seq : -1
+        const olderKept = prev.filter((m) => m.seq < minNextSeq && !nextById.has(m.id))
+        const newerKept = prev.filter((m) => m.seq > maxNextSeq && !nextById.has(m.id))
+        if (olderKept.length > 0) preservedOlderLocal = true
+        if (newerKept.length > 0) preservedNewerLocal = true
+        const combined = [...olderKept, ...nextMsgs.map(reusePrev), ...newerKept]
+        if (combined.length === prev.length && combined.every((m, idx) => prev[idx] === m)) {
+          return prev
+        }
+        return combined
       })
-      setHasMoreMessages(Boolean(detail.hasMoreMessages))
-      setTotalMessages(
-        typeof detail.totalMessages === "number" ? detail.totalMessages : nextMsgs.length
-      )
-      setOldestSeq(
-        typeof detail.oldestSeq === "number"
-          ? detail.oldestSeq
+      if (!preservedOlderLocal) {
+        setHasMoreMessages(Boolean(detail.hasMoreMessages))
+        hasMoreMessagesRef.current = Boolean(detail.hasMoreMessages)
+        const nextOldest =
+          typeof detail.oldestSeq === "number"
+            ? detail.oldestSeq
+            : nextMsgs.length > 0
+              ? nextMsgs[0].seq
+              : null
+        setOldestSeq(nextOldest)
+        oldestSeqRef.current = nextOldest
+      }
+      const nextHasNewer = Boolean(detail.hasNewerMessages)
+      setHasNewerMessages(nextHasNewer)
+      hasNewerMessagesRef.current = nextHasNewer
+      const nextNewest =
+        typeof detail.newestSeq === "number"
+          ? detail.newestSeq
           : nextMsgs.length > 0
-            ? nextMsgs[0].seq
+            ? nextMsgs[nextMsgs.length - 1].seq
             : null
-      )
+      if (!preservedNewerLocal) {
+        setNewestSeq(nextNewest)
+        newestSeqRef.current = nextNewest
+      }
+      setTotalMessages((prevTotal) => {
+        const srv = typeof detail.totalMessages === "number" ? detail.totalMessages : nextMsgs.length
+        return preservedNewerLocal ? Math.max(prevTotal, srv) : srv
+      })
       setTurnIndex(Array.isArray(detail.turnIndex) ? detail.turnIndex : [])
       setServerUsageSummary(detail.usageSummary || null)
       setTerminals(Array.isArray(detail.terminals) ? detail.terminals : [])
@@ -851,11 +963,13 @@ export function WorkspaceView({
       )
       setSessions((prev) => prev.map((s) => (s.id === detail.session.id ? detail.session : s)))
       if (detail.session.status === "idle" || detail.session.status === "error") {
-        resetStreamingBuffers()
-        setActiveTools({})
-        setLiveStage(null)
-        setLiveMetrics(null)
-        setRunStartedAt(null)
+        if (!preservedNewerLocal) {
+          resetStreamingBuffers()
+          setActiveTools({})
+          setLiveStage(null)
+          setLiveMetrics(null)
+          setRunStartedAt(null)
+        }
       } else if (
         detail.session.status === "running" ||
         detail.session.status === "awaiting_pc_approval" ||
@@ -943,7 +1057,6 @@ export function WorkspaceView({
       if (detail.session.metadata?.reasoningEffort) {
         setSelectedEffort(detail.session.metadata.reasoningEffort)
       }
-      setSandboxFiles(filesRes.files || [])
       if (canUseSandbox) {
         client
           .get<{ repos?: SessionGitRepoSummary[] }>(`/api/sessions/${sessionId}/git/repos`)
@@ -970,7 +1083,11 @@ export function WorkspaceView({
               : null
         if (detail.hasMoreMessages && loadedOldest !== null && crossJump.seq < loadedOldest) {
           setTimeout(() => {
-            handleLoadOlderMessages({ downToSeq: crossJump.seq }).catch(() => {})
+            if (loadedOldest - crossJump.seq > 600) {
+              handleJumpWindowToSeq(crossJump.seq).catch(() => {})
+            } else {
+              handleLoadOlderMessages({ downToSeq: crossJump.seq }).catch(() => {})
+            }
           }, 0)
         }
       }
@@ -1069,8 +1186,128 @@ export function WorkspaceView({
         oldestSeqRef.current !== null &&
         pendingSeq < oldestSeqRef.current
       ) {
-        handleLoadOlderMessages({ downToSeq: pendingSeq }).catch(() => {})
+        if (oldestSeqRef.current - pendingSeq > 600) {
+          handleJumpWindowToSeq(pendingSeq).catch(() => {})
+        } else {
+          handleLoadOlderMessages({ downToSeq: pendingSeq }).catch(() => {})
+        }
       }
+    }
+  }
+
+  async function handleJumpWindowToSeq(targetSeq: number) {
+    const targetSessionId = activeSessionIdRef.current
+    if (!targetSessionId || loadingOlderRef.current) return
+    const cleanTarget = Math.max(1, Math.floor(targetSeq))
+    loadingOlderRef.current = true
+    setLoadingOlderMessages(true)
+    pendingJumpToSeqRef.current = cleanTarget
+    pendingInstantScrollRef.current = false
+    prependScrollRestoreRef.current = null
+    isNearBottomRef.current = false
+    suppressAutoScrollOnceRef.current = true
+    try {
+      const res = await client.get<{
+        messages: SessionMessage[]
+        totalMessages: number
+        hasMoreMessages: boolean
+        hasNewerMessages?: boolean
+        oldestSeq: number | null
+        newestSeq?: number | null
+      }>(
+        `/api/sessions/${targetSessionId}/messages?aroundSeq=${cleanTarget}&turnsBefore=2&turnsAfter=4`
+      )
+      if (activeSessionIdRef.current !== targetSessionId) return
+      const nextMsgs = res.messages || []
+      setMessages(nextMsgs)
+      const nextHasMore = Boolean(res.hasMoreMessages)
+      const nextHasNewer = Boolean(res.hasNewerMessages)
+      const nextOldest =
+        typeof res.oldestSeq === "number" && res.oldestSeq > 0
+          ? res.oldestSeq
+          : nextMsgs.length > 0
+            ? nextMsgs[0].seq
+            : null
+      const nextNewest =
+        typeof res.newestSeq === "number" && res.newestSeq > 0
+          ? res.newestSeq
+          : nextMsgs.length > 0
+            ? nextMsgs[nextMsgs.length - 1].seq
+            : null
+      setHasMoreMessages(nextHasMore)
+      hasMoreMessagesRef.current = nextHasMore
+      setHasNewerMessages(nextHasNewer)
+      hasNewerMessagesRef.current = nextHasNewer
+      setOldestSeq(nextOldest)
+      oldestSeqRef.current = nextOldest
+      setNewestSeq(nextNewest)
+      newestSeqRef.current = nextNewest
+      if (typeof res.totalMessages === "number") setTotalMessages(res.totalMessages)
+      if (nextHasNewer) setShowScrollBottom(true)
+    } catch (err) {
+      toast.error(err, tr("Не удалось перейти к сообщению", "Failed to jump to message"))
+    } finally {
+      loadingOlderRef.current = false
+      setLoadingOlderMessages(false)
+      const pendingSeq = pendingJumpToSeqRef.current
+      const curOldest = oldestSeqRef.current
+      const curNewest = newestSeqRef.current
+      if (
+        pendingSeq !== null &&
+        pendingSeq !== cleanTarget &&
+        activeSessionIdRef.current === targetSessionId &&
+        ((curOldest !== null && pendingSeq < curOldest) ||
+          (curNewest !== null && pendingSeq > curNewest))
+      ) {
+        handleJumpWindowToSeq(pendingSeq).catch(() => {})
+      }
+    }
+  }
+
+  async function handleLoadNewerMessages() {
+    const targetSessionId = activeSessionIdRef.current
+    const curNewest = newestSeqRef.current
+    if (!targetSessionId || !hasNewerMessagesRef.current || loadingNewerRef.current || curNewest === null) {
+      return
+    }
+    loadingNewerRef.current = true
+    setLoadingNewerMessages(true)
+    try {
+      const res = await client.get<{
+        messages: SessionMessage[]
+        totalMessages: number
+        hasMoreMessages?: boolean
+        hasNewerMessages?: boolean
+        oldestSeq?: number | null
+        newestSeq?: number | null
+      }>(`/api/sessions/${targetSessionId}/messages?afterSeq=${curNewest}&turns=6`)
+      if (activeSessionIdRef.current !== targetSessionId) return
+      const newer = res.messages || []
+      if (newer.length > 0) {
+        suppressAutoScrollOnceRef.current = true
+        setMessages((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id))
+          const uniqueNewer = newer.filter((m) => !existingIds.has(m.id))
+          return uniqueNewer.length > 0 ? [...prev, ...uniqueNewer] : prev
+        })
+      }
+      const nextHasNewer = Boolean(res.hasNewerMessages)
+      setHasNewerMessages(nextHasNewer)
+      hasNewerMessagesRef.current = nextHasNewer
+      if (typeof res.totalMessages === "number") setTotalMessages(res.totalMessages)
+      const nextNewest =
+        typeof res.newestSeq === "number" && res.newestSeq > 0
+          ? res.newestSeq
+          : newer.length > 0
+            ? newer[newer.length - 1].seq
+            : curNewest
+      setNewestSeq(nextNewest)
+      newestSeqRef.current = nextNewest
+    } catch (err) {
+      toast.error(err, tr("Не удалось загрузить следующие сообщения", "Failed to load newer messages"))
+    } finally {
+      loadingNewerRef.current = false
+      setLoadingNewerMessages(false)
     }
   }
 
@@ -1085,9 +1322,9 @@ export function WorkspaceView({
         const tRect = existing.getBoundingClientRect()
         const delta = Math.abs(tRect.top - cRect.top)
         const nextTop = Math.max(0, el.scrollTop + (tRect.top - cRect.top) - 20)
-        const nearAfter = el.scrollHeight - nextTop - el.clientHeight < 80
+        const nearAfter = !hasNewerMessagesRef.current && el.scrollHeight - nextTop - el.clientHeight < 80
         isNearBottomRef.current = nearAfter
-        setShowScrollBottom(!nearAfter && messages.length > 2)
+        setShowScrollBottom(hasNewerMessagesRef.current || (!nearAfter && messages.length > 2))
         el.scrollTo({
           top: nextTop,
           behavior: delta < 2400 ? "smooth" : "auto",
@@ -1099,8 +1336,16 @@ export function WorkspaceView({
     pendingJumpToSeqRef.current = targetSeq
     isNearBottomRef.current = false
     suppressAutoScrollOnceRef.current = true
-    if (hasMoreMessagesRef.current && oldestSeqRef.current !== null && targetSeq < oldestSeqRef.current) {
+    const curOldest = oldestSeqRef.current
+    const isCloseAbove =
+      hasMoreMessagesRef.current &&
+      curOldest !== null &&
+      targetSeq < curOldest &&
+      curOldest - targetSeq <= 600
+    if (isCloseAbove) {
       handleLoadOlderMessages({ downToSeq: targetSeq }).catch(() => {})
+    } else {
+      handleJumpWindowToSeq(targetSeq).catch(() => {})
     }
   }
 
@@ -1325,11 +1570,37 @@ export function WorkspaceView({
     const msgs = pendingMessagesRef.current
     if (msgs.length > 0) {
       pendingMessagesRef.current = []
-      setMessages((prev) => {
-        const existingIds = new Set(prev.map((m) => m.id))
-        const unique = msgs.filter((m) => !existingIds.has(m.id))
-        return unique.length > 0 ? [...prev, ...unique] : prev
-      })
+      if (hasNewerMessagesRef.current) {
+        setTotalMessages((prev) => prev + msgs.length)
+      } else {
+        let addedCount = 0
+        let minAddedSeq: number | null = null
+        let maxAddedSeq: number | null = null
+        setMessages((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id))
+          const unique = msgs.filter((m) => !existingIds.has(m.id))
+          if (unique.length === 0) return prev
+          addedCount = unique.length
+          for (const u of unique) {
+            if (typeof u.seq === "number") {
+              if (minAddedSeq === null || u.seq < minAddedSeq) minAddedSeq = u.seq
+              if (maxAddedSeq === null || u.seq > maxAddedSeq) maxAddedSeq = u.seq
+            }
+          }
+          return [...prev, ...unique]
+        })
+        if (addedCount > 0) {
+          setTotalMessages((prev) => prev + addedCount)
+        }
+        if (minAddedSeq !== null && oldestSeqRef.current === null) {
+          setOldestSeq(minAddedSeq)
+          oldestSeqRef.current = minAddedSeq
+        }
+        if (maxAddedSeq !== null && (newestSeqRef.current === null || maxAddedSeq > newestSeqRef.current)) {
+          setNewestSeq(maxAddedSeq)
+          newestSeqRef.current = maxAddedSeq
+        }
+      }
     }
   }
 
@@ -1455,11 +1726,20 @@ export function WorkspaceView({
       pendingInstantScrollRef.current = true
       pendingJumpToSeqRef.current = null
       loadingOlderRef.current = false
+      loadingNewerRef.current = false
+      setLoadingOlderMessages(false)
+      setLoadingNewerMessages(false)
       prependScrollRestoreRef.current = null
       setMessages([])
       setHasMoreMessages(false)
+      hasMoreMessagesRef.current = false
+      setHasNewerMessages(false)
+      hasNewerMessagesRef.current = false
       setTotalMessages(0)
       setOldestSeq(null)
+      oldestSeqRef.current = null
+      setNewestSeq(null)
+      newestSeqRef.current = null
       setTurnIndex([])
       setServerUsageSummary(null)
       setSessionLoading(true)
@@ -1484,6 +1764,14 @@ export function WorkspaceView({
       loadSessionDetails(activeSessionId, { jumpToBottom: true }).catch(() => {})
     } else {
       setSessionLoading(false)
+      setHasMoreMessages(false)
+      hasMoreMessagesRef.current = false
+      setHasNewerMessages(false)
+      hasNewerMessagesRef.current = false
+      setOldestSeq(null)
+      oldestSeqRef.current = null
+      setNewestSeq(null)
+      newestSeqRef.current = null
       setActivePlan(null)
       setQueuedMessages([])
       setPendingQuestion(null)
@@ -1678,7 +1966,7 @@ export function WorkspaceView({
               setTotalMessages((prev) => Math.max(0, prev - removed.size))
             }
           } else if (action === "edited" || action === "reverted") {
-            loadSessionDetails(activeSessionId).catch(() => {})
+            loadSessionDetails(activeSessionId, { authoritativeReplace: true }).catch(() => {})
           } else if (st === "idle" || st === "error" || event.type === "session.updated") {
             scheduleSandboxRefresh(activeSessionId, 300)
           }
@@ -1839,9 +2127,9 @@ export function WorkspaceView({
         const tRect = target.getBoundingClientRect()
         const nextTop = Math.max(0, el.scrollTop + (tRect.top - cRect.top) - 20)
         el.scrollTop = nextTop
-        const nearAfter = el.scrollHeight - nextTop - el.clientHeight < 80
+        const nearAfter = !hasNewerMessagesRef.current && el.scrollHeight - nextTop - el.clientHeight < 80
         isNearBottomRef.current = nearAfter
-        setShowScrollBottom(!nearAfter && messages.length > 2)
+        setShowScrollBottom(hasNewerMessagesRef.current || (!nearAfter && messages.length > 2))
         flashHighlightedSeq(targetSeq)
         return
       }
@@ -1904,6 +2192,7 @@ export function WorkspaceView({
     if (
       !uiPrefs.autoScroll ||
       !isNearBottomRef.current ||
+      hasNewerMessagesRef.current ||
       !el ||
       pendingInstantScrollRef.current ||
       pendingJumpToSeqRef.current !== null ||
@@ -1938,6 +2227,7 @@ export function WorkspaceView({
         !el ||
         !uiPrefs.autoScroll ||
         !isNearBottomRef.current ||
+        hasNewerMessagesRef.current ||
         pendingInstantScrollRef.current ||
         pendingJumpToSeqRef.current !== null ||
         prependScrollRestoreRef.current
@@ -2152,12 +2442,62 @@ export function WorkspaceView({
         workingDir: effectiveWorkingDir,
         ...(createClientCtx ? { clientContext: createClientCtx } : {}),
       })
+      const newSid = res.session.id
+      sessionLoadSeqRef.current += 1
+      skipNextSessionEffectIdRef.current = newSid
+      activeSessionIdRef.current = newSid
+      loadedSessionForScrollRef.current = newSid
+      resetStreamingBuffers()
+      pendingToolsPatchRef.current = []
+      pendingMessagesRef.current = []
+      if (wsBatchRafRef.current !== null) {
+        cancelAnimationFrame(wsBatchRafRef.current)
+        wsBatchRafRef.current = null
+      }
+      pendingInstantScrollRef.current = false
+      pendingJumpToSeqRef.current = null
+      loadingOlderRef.current = false
+      loadingNewerRef.current = false
+      prependScrollRestoreRef.current = null
+      setLoadingOlderMessages(false)
+      setLoadingNewerMessages(false)
+      setSessionLoading(false)
+      setMessages([])
+      setHasMoreMessages(false)
+      hasMoreMessagesRef.current = false
+      setHasNewerMessages(false)
+      hasNewerMessagesRef.current = false
+      setTotalMessages(0)
+      setOldestSeq(null)
+      oldestSeqRef.current = null
+      setNewestSeq(null)
+      newestSeqRef.current = null
+      setTurnIndex([])
+      setServerUsageSummary(null)
+      setActiveTools({})
+      setLiveStage(null)
+      setLiveMetrics(null)
+      setActivePlan(null)
+      setQueuedMessages([])
+      setPendingQuestion(null)
+      replacePreviewFile(null)
+      setContextStatus(null)
+      setTerminals([])
+      setSubagentRuns([])
+      setSubagentPeerMessages([])
+      setOpenSubagentTabIds([])
+      setSelectedSubagentId(null)
+      setSelectedSubagentDetail(null)
+      setSubagentLiveBuffers({})
+      setSelectedTerminalId(null)
+      setGitDirtyCount(0)
       setSessions((prev) => [res.session, ...prev])
       if (projectId) {
         setCollapsedProjects((prev) => ({ ...prev, [projectId]: false }))
       }
-      setActiveSessionId(res.session.id)
-      setMessages([])
+      setActiveSessionId(newSid)
+      // Populate sandbox files / tempDir / context in background without blocking or wiping first message
+      loadSessionDetails(newSid).catch(() => {})
     } catch (err) {
       toast.error(err, tr("Не удалось создать сессию", "Failed to create session"))
     }
@@ -2216,10 +2556,37 @@ export function WorkspaceView({
             }
           : {}),
       })
-      setSessions((prev) => [res.session, ...prev.filter((s) => s.id !== res.session.id)])
-      setCollapsedProjects((prev) => ({ ...prev, [created.project.id]: false }))
-      setActiveSessionId(res.session.id)
+      const newSid = res.session.id
+      sessionLoadSeqRef.current += 1
+      skipNextSessionEffectIdRef.current = newSid
+      activeSessionIdRef.current = newSid
+      loadedSessionForScrollRef.current = newSid
+      resetStreamingBuffers()
+      pendingToolsPatchRef.current = []
+      pendingMessagesRef.current = []
+      setSessionLoading(false)
       setMessages([])
+      setHasMoreMessages(false)
+      hasMoreMessagesRef.current = false
+      setHasNewerMessages(false)
+      hasNewerMessagesRef.current = false
+      setTotalMessages(0)
+      setOldestSeq(null)
+      oldestSeqRef.current = null
+      setNewestSeq(null)
+      newestSeqRef.current = null
+      setTurnIndex([])
+      setServerUsageSummary(null)
+      setActiveTools({})
+      setLiveStage(null)
+      setLiveMetrics(null)
+      setActivePlan(null)
+      setQueuedMessages([])
+      setPendingQuestion(null)
+      setSessions((prev) => [res.session, ...prev.filter((s) => s.id !== newSid)])
+      setCollapsedProjects((prev) => ({ ...prev, [created.project.id]: false }))
+      setActiveSessionId(newSid)
+      loadSessionDetails(newSid).catch(() => {})
     } catch (err) {
       toast.error(
         err,
@@ -2458,8 +2825,32 @@ export function WorkspaceView({
         sid = created.session.id
         delete draftsRef.current["__new__"]
         if (!overrideAttachments) delete attachmentDraftsRef.current["__new__"]
+        // Prevent the activeSessionId useEffect from wiping messages or racing an empty loadSessionDetails
+        // while the very first POST /messages is in flight!
+        skipNextSessionEffectIdRef.current = sid
+        activeSessionIdRef.current = sid
+        loadedSessionForScrollRef.current = sid
+        sessionLoadSeqRef.current += 1
+        setSessionLoading(false)
+        setHasMoreMessages(false)
+        hasMoreMessagesRef.current = false
+        setHasNewerMessages(false)
+        hasNewerMessagesRef.current = false
+        setOldestSeq(null)
+        oldestSeqRef.current = null
+        setNewestSeq(null)
+        newestSeqRef.current = null
+        setTotalMessages(0)
+        setTurnIndex([])
+        setMessages([])
         setSessions((prev) => [created.session, ...prev])
         setActiveSessionId(sid)
+      } else {
+        // Cancel any in-flight empty loadSessionDetails (e.g. right after clicking "+ New session")
+        // so a stale response can never overwrite the newly dispatched message!
+        sessionLoadSeqRef.current += 1
+        loadedSessionForScrollRef.current = sid
+        setSessionLoading(false)
       }
       setPrompt("")
       setUndoEnhancePrompt(null)
@@ -2494,10 +2885,31 @@ export function WorkspaceView({
             `Added to queue (#${res.queue?.length || queuedMessages.length + 1})`
           )
         )
+      } else if (hasNewerMessagesRef.current) {
+        if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
+        await loadSessionDetails(sid, { jumpToBottom: true, authoritativeReplace: true })
       } else if (res?.userMessage) {
         if (Array.isArray(res.queue)) setQueuedMessages(res.queue)
         const dispatched = res.userMessage
-        setMessages((prev) => (prev.some((m) => m.id === dispatched.id) ? prev : [...prev, dispatched]))
+        let wasInserted = false
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === dispatched.id)) return prev
+          wasInserted = true
+          return [...prev, dispatched]
+        })
+        if (wasInserted) {
+          setTotalMessages((prev) => prev + 1)
+        }
+        if (typeof dispatched.seq === "number") {
+          if (oldestSeqRef.current === null) {
+            setOldestSeq(dispatched.seq)
+            oldestSeqRef.current = dispatched.seq
+          }
+          if (newestSeqRef.current === null || dispatched.seq > newestSeqRef.current) {
+            setNewestSeq(dispatched.seq)
+            newestSeqRef.current = dispatched.seq
+          }
+        }
         requestAnimationFrame(() => scrollToBottomSticky(false))
       } else {
         await loadSessionDetails(sid, { jumpToBottom: true })
@@ -2605,7 +3017,9 @@ export function WorkspaceView({
         itemId ? { itemId } : {}
       )
       if (Array.isArray(res?.queue)) setQueuedMessages(res.queue)
-      if (res?.userMessage) {
+      if (hasNewerMessagesRef.current) {
+        await loadSessionDetails(activeSessionId, { jumpToBottom: true, authoritativeReplace: true })
+      } else if (res?.userMessage) {
         const dispatched = res.userMessage
         setMessages((prev) => (prev.some((m) => m.id === dispatched.id) ? prev : [...prev, dispatched]))
       } else {
@@ -2682,6 +3096,12 @@ export function WorkspaceView({
         sid = created.session.id
         delete draftsRef.current["__new__"]
         delete attachmentDraftsRef.current["__new__"]
+        skipNextSessionEffectIdRef.current = sid
+        activeSessionIdRef.current = sid
+        loadedSessionForScrollRef.current = sid
+        sessionLoadSeqRef.current += 1
+        setSessionLoading(false)
+        setMessages([])
         setSessions((prev) => [created.session, ...prev])
         setActiveSessionId(sid)
       }
@@ -2968,7 +3388,7 @@ export function WorkspaceView({
         clientContext: buildClientContext(activeSessionId),
       })
       cancelEditingMessage()
-      await loadSessionDetails(activeSessionId)
+      await loadSessionDetails(activeSessionId, { authoritativeReplace: true })
     } catch (err) {
       setLiveStage(null)
       setRunStartedAt(null)
@@ -3019,7 +3439,7 @@ export function WorkspaceView({
       if (res.restoredPrompt) setPrompt(res.restoredPrompt)
       setEditingMsgId(null)
       toast.info(tr("Откат выполнен", "Reverted"))
-      await loadSessionDetails(activeSessionId)
+      await loadSessionDetails(activeSessionId, { authoritativeReplace: true })
     } catch (err) {
       toast.error(err, tr("Не удалось выполнить откат", "Failed to revert"))
     } finally {
@@ -3047,7 +3467,7 @@ export function WorkspaceView({
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
         revertFiles: true,
       })
-      await loadSessionDetails(activeSessionId)
+      await loadSessionDetails(activeSessionId, { authoritativeReplace: true })
     } catch (err) {
       setLiveStage(null)
       setRunStartedAt(null)
@@ -4071,11 +4491,15 @@ export function WorkspaceView({
               lastScrollTopRef.current = el.scrollTop
 
               if (distFromBottom <= 44) {
-                // User reached bottom -> engage sticky follow automatically
-                if (!isNearBottomRef.current) {
-                  isNearBottomRef.current = true
+                // User reached bottom -> engage sticky follow automatically (only if viewing live tail)
+                if (!hasNewerMessagesRef.current) {
+                  if (!isNearBottomRef.current) {
+                    isNearBottomRef.current = true
+                  }
+                  setShowScrollBottom(false)
+                } else {
+                  setShowScrollBottom(true)
                 }
-                setShowScrollBottom(false)
               } else {
                 const inProgrammatic = Date.now() < programmaticScrollUntilRef.current
                 const scrolledUpward = el.scrollTop < prevTop - 2
@@ -4098,6 +4522,16 @@ export function WorkspaceView({
                 !prependScrollRestoreRef.current
               ) {
                 handleLoadOlderMessages()
+              }
+              if (
+                distFromBottom < 280 &&
+                hasNewerMessages &&
+                !loadingNewerRef.current &&
+                !pendingInstantScrollRef.current &&
+                !pendingJumpToSeqRef.current &&
+                !prependScrollRestoreRef.current
+              ) {
+                handleLoadNewerMessages()
               }
             }}
             className="flex-1 overflow-y-auto px-3 sm:px-6 sm:pr-8 relative z-0 min-w-0"
@@ -4285,7 +4719,9 @@ export function WorkspaceView({
                     data-lg-user-seq={m.seq}
                     className="group flex flex-col items-end w-full min-w-0"
                   >
-                    <div className="max-w-[92%] sm:max-w-[82%] min-w-0 flex flex-col items-end gap-1">
+                    <div
+                      className={`${isEditingMsg ? "w-full " : ""}max-w-[92%] sm:max-w-[82%] min-w-0 flex flex-col items-end gap-1`}
+                    >
                       <div
                         onContextMenu={
                           isEditingMsg
@@ -4355,7 +4791,7 @@ export function WorkspaceView({
                         }
                         className={`lg-chat-bubble max-w-full min-w-0 overflow-hidden rounded-2xl rounded-br-sm bg-gradient-to-br from-violet-600/30 to-indigo-600/25 border px-3 py-2.5 sm:px-4 sm:py-3 text-sm text-zinc-100 space-y-2 transition ${
                           isEditingMsg
-                            ? "border-white/30 ring-1 ring-white/15 w-[min(560px,100%)]"
+                            ? "border-white/30 ring-1 ring-white/15 w-full"
                             : highlightedSeq === m.seq
                               ? "border-violet-300/80 ring-2 ring-violet-400/50 shadow-[0_0_24px_rgba(139,92,246,0.28)]"
                               : "border-violet-500/35"
@@ -4676,6 +5112,41 @@ export function WorkspaceView({
                 </div>
               )
             })}
+              {hasNewerMessages && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2 pb-1">
+                  <button
+                    type="button"
+                    disabled={loadingNewerMessages}
+                    onClick={() => handleLoadNewerMessages()}
+                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.09] text-[11px] text-zinc-400 hover:text-zinc-200 transition cursor-pointer disabled:opacity-70"
+                  >
+                    {loadingNewerMessages ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin text-zinc-300" />
+                        <span>{L("Загрузка следующих сообщений...", "Loading newer messages...")}</span>
+                      </>
+                    ) : (
+                      <span>{L("Загрузить ниже", "Load newer")}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingNewerMessages || !activeSessionId}
+                    onClick={() => {
+                      if (activeSessionId) {
+                        loadSessionDetails(activeSessionId, {
+                          jumpToBottom: true,
+                          authoritativeReplace: true,
+                        }).catch(() => {})
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/25 text-[11px] font-medium text-violet-200 transition cursor-pointer disabled:opacity-60"
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                    <span>{L("К последним", "Jump to latest")}</span>
+                  </button>
+                </div>
+              )}
             </>
           )}
           </div>
@@ -4693,24 +5164,34 @@ export function WorkspaceView({
               sessionId={activeSessionId}
               turns={effectiveTurnIndex}
               loadedMinSeq={oldestSeq}
+              loadedMaxSeq={hasNewerMessages ? newestSeq : null}
               scrollContainerRef={scrollRef}
               onJumpToSeq={handleJumpToTurnSeq}
-              loadingOlder={loadingOlderMessages}
+              loadingOlder={loadingOlderMessages || loadingNewerMessages}
             />
           )}
 
           {/* Scroll-to-bottom button — clean bottom-right inside the messages feed */}
-          {showScrollBottom && (
+          {(showScrollBottom || hasNewerMessages) && (
             <button
               type="button"
-              onClick={() => scrollToBottomSticky(true)}
+              onClick={() => {
+                if (hasNewerMessagesRef.current && activeSessionIdRef.current) {
+                  loadSessionDetails(activeSessionIdRef.current, {
+                    jumpToBottom: true,
+                    authoritativeReplace: true,
+                  }).catch(() => {})
+                } else {
+                  scrollToBottomSticky(true)
+                }
+              }}
               className={`absolute bottom-4 ${
                 !initialLoading && effectiveTurnIndex.length >= 2 ? "right-4 sm:right-10" : "right-5"
               } z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/[0.14] bg-[#16161a]/98 hover:bg-[#1f1f25] shadow-lg shadow-black/60 text-xs font-medium text-zinc-200 cursor-pointer transition lg-scale-in`}
               title={L("Прокрутить вниз к последнему сообщению", "Scroll down to latest message")}
             >
               <ArrowDown className="w-3.5 h-3.5 text-zinc-300" />
-              {L("Вниз", "Bottom")}
+              {hasNewerMessages ? L("К последним", "Latest") : L("Вниз", "Bottom")}
             </button>
           )}
         </div>

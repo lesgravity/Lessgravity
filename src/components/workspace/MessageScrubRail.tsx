@@ -14,6 +14,7 @@ interface MessageScrubRailProps {
   sessionId?: string | null
   turns: SessionTurnNavItem[]
   loadedMinSeq: number | null
+  loadedMaxSeq?: number | null
   scrollContainerRef: React.RefObject<HTMLDivElement | null>
   onJumpToSeq: (seq: number) => void
   loadingOlder?: boolean
@@ -149,6 +150,7 @@ export function MessageScrubRail({
   sessionId = null,
   turns,
   loadedMinSeq,
+  loadedMaxSeq = null,
   scrollContainerRef,
   onJumpToSeq,
   loadingOlder = false,
@@ -678,7 +680,9 @@ export function MessageScrubRail({
             const turn = entry.turn
             const isHovered = hoveredKey === entry.key
             const isActive = activeSeq === turn.seq
-            const isLoaded = loadedMinSeq === null || turn.seq >= loadedMinSeq
+            const isLoaded =
+              (loadedMinSeq === null || turn.seq >= loadedMinSeq) &&
+              (loadedMaxSeq === null || turn.seq <= loadedMaxSeq)
 
             return (
               <button

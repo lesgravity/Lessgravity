@@ -2220,11 +2220,34 @@ export class PcBridgeClient {
       case "pc_copy_to_sandbox": {
         const target = expandPcPath(args.path, "")
         const st = statSync(target)
-        if (st.size > 512 * 1024) {
-          throw new Error(`File too large (${st.size} bytes, limit 512KB)`)
+        const maxCopyBytes = 10 * 1024 * 1024
+        if (st.size > maxCopyBytes) {
+          throw new Error(`File too large (${st.size} bytes, limit 10MB)`)
         }
-        const content = readFileSync(target, "utf8")
-        return { path: target, size: st.size, content }
+        const buf = readFileSync(target)
+        const sampleLen = Math.min(buf.length, 4096)
+        let isBinary = false
+        for (let i = 0; i < sampleLen; i++) {
+          if (buf[i] === 0) {
+            isBinary = true
+            break
+          }
+        }
+        if (
+          !isBinary &&
+          /\.(?:png|jpe?g|gif|webp|bmp|ico|pdf|zip|gz|tar|mp3|wav|m4a|flac|mp4|mov|webm|woff2?|ttf|otf|wasm|bin|exe|dmg|app)$/i.test(
+            target
+          )
+        ) {
+          isBinary = true
+        }
+        if (isBinary) {
+          return { path: target, size: st.size, encoding: "base64", contentBase64: buf.toString("base64") }
+        }
+        if (st.size > 512 * 1024) {
+          throw new Error(`Text file too large (${st.size} bytes, limit 512KB)`)
+        }
+        return { path: target, size: st.size, content: buf.toString("utf8") }
       }
 
       case "pc_read_file": {

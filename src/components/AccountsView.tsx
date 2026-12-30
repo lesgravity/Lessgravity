@@ -1046,8 +1046,9 @@ export function AccountsView({
         </div>
       ) : (
         (() => {
-          // True tight masonry columns (keep identical column count when detailed stats open so cards never blow up in width)
-          const colCount = Math.max(1, Math.min(masonryCols, visibleAccounts.length))
+          // True tight masonry columns: keep full responsive column count even with 1-2 cards
+          // so a single subscription card never stretches across the entire viewport.
+          const colCount = Math.max(1, masonryCols)
           const columns: SanitizedAccount[][] = Array.from({ length: colCount }, () => [])
           const colHeights = new Array<number>(colCount).fill(0)
           const estimateHeight = (acc: SanitizedAccount) => {

@@ -1333,10 +1333,44 @@ const AgentTurnCardInner = function AgentTurnCard({
         }
 
         const terminalItems: TurnBackgroundTerminalItem[] = []
-        const seenTerminalIds = new Set<string>()
+        const terminalItemById = new Map<string, TurnBackgroundTerminalItem>()
         const terminalById = new Map<string, SessionTerminalInfo>()
         for (const term of terminals || []) {
           terminalById.set(term.id, term)
+        }
+
+        const upsertTerminalItem = (
+          termId: string,
+          patch: {
+            label?: string
+            commandPreview?: string
+            isRunning: boolean
+            exitCode?: number | null
+          }
+        ) => {
+          const existing = terminalItemById.get(termId)
+          if (existing) {
+            if (patch.label && (existing.label === termId || !existing.label)) {
+              existing.label = patch.label
+            }
+            if (patch.commandPreview && !existing.commandPreview) {
+              existing.commandPreview = patch.commandPreview
+            }
+            existing.isRunning = patch.isRunning
+            if (patch.exitCode !== undefined && patch.exitCode !== null) {
+              existing.exitCode = patch.exitCode
+            }
+            return
+          }
+          const created: TurnBackgroundTerminalItem = {
+            terminalId: termId,
+            label: patch.label || termId,
+            commandPreview: patch.commandPreview,
+            isRunning: patch.isRunning,
+            exitCode: patch.exitCode ?? null,
+          }
+          terminalItemById.set(termId, created)
+          terminalItems.push(created)
         }
 
         for (const step of turn.steps) {
@@ -1411,7 +1445,12 @@ const AgentTurnCardInner = function AgentTurnCard({
             }
           }
 
-          if (cleanTool === "terminal_exec" || cleanTool === "terminal_wait") {
+          if (
+            cleanTool === "terminal_exec" ||
+            cleanTool === "terminal_wait" ||
+            cleanTool === "terminal_read" ||
+            cleanTool === "terminal_close"
+          ) {
             const parsedArgs = safeParseJson(step.argsRaw)
             const argsObj =
               parsedArgs && typeof parsedArgs === "object" && !Array.isArray(parsedArgs)
@@ -1432,11 +1471,19 @@ const AgentTurnCardInner = function AgentTurnCard({
                 (typeof resObj.terminalId === "string" && resObj.terminalId) ||
                 (typeof argsObj.terminal_id === "string" && argsObj.terminal_id) ||
                 ""
-              if (termId && !seenTerminalIds.has(termId)) {
-                seenTerminalIds.add(termId)
+              if (termId) {
                 const liveTerm = terminalById.get(termId)
-                terminalItems.push({
-                  terminalId: termId,
+                const isRunning = liveTerm
+                  ? liveTerm.status === "running"
+                  : step.status === "running" || (Boolean(turn.isLive) && resObj.status === "running")
+                const exitCode = liveTerm
+                  ? liveTerm.lastExitCode
+                  : typeof resObj.exitCode === "number"
+                    ? resObj.exitCode
+                    : typeof resObj.lastExitCode === "number"
+                      ? resObj.lastExitCode
+                      : null
+                upsertTerminalItem(termId, {
                   label:
                     liveTerm?.name ||
                     (typeof resObj.terminalName === "string" && resObj.terminalName) ||
@@ -1444,23 +1491,52 @@ const AgentTurnCardInner = function AgentTurnCard({
                     termId,
                   commandPreview:
                     typeof argsObj.command === "string" ? truncateText(argsObj.command, 56) : undefined,
-                  isRunning: liveTerm ? liveTerm.status === "running" : step.status === "running" || resObj.status === "running",
-                  exitCode: liveTerm ? liveTerm.lastExitCode : typeof resObj.exitCode === "number" ? resObj.exitCode : null,
+                  isRunning,
+                  exitCode,
+                })
+              }
+            } else if (cleanTool === "terminal_exec") {
+              const termId =
+                (typeof resObj.terminalId === "string" && resObj.terminalId) ||
+                (typeof argsObj.terminal_id === "string" && argsObj.terminal_id) ||
+                ""
+              if (termId && terminalItemById.has(termId)) {
+                const liveTerm = terminalById.get(termId)
+                const exitCode = liveTerm
+                  ? liveTerm.lastExitCode
+                  : typeof resObj.exitCode === "number"
+                    ? resObj.exitCode
+                    : typeof resObj.lastExitCode === "number"
+                      ? resObj.lastExitCode
+                      : undefined
+                upsertTerminalItem(termId, {
+                  isRunning: liveTerm ? liveTerm.status === "running" : step.status === "running",
+                  exitCode,
                 })
               }
             } else if (cleanTool === "terminal_wait") {
-              const waitResults = Array.isArray(resObj.results) ? (resObj.results as Array<Record<string, unknown>>) : []
+              const waitResults = Array.isArray(resObj.results)
+                ? (resObj.results as Array<Record<string, unknown>>)
+                : []
               for (const entry of waitResults) {
                 const termId = typeof entry.terminalId === "string" ? entry.terminalId : ""
-                if (!termId || seenTerminalIds.has(termId)) continue
-                seenTerminalIds.add(termId)
+                if (!termId) continue
                 const liveTerm = terminalById.get(termId)
-                terminalItems.push({
-                  terminalId: termId,
+                const entryRunning = entry.status === "running"
+                const entryExitCode =
+                  typeof entry.exitCode === "number"
+                    ? entry.exitCode
+                    : typeof entry.lastExitCode === "number"
+                      ? entry.lastExitCode
+                      : null
+                upsertTerminalItem(termId, {
                   label: liveTerm?.name || (typeof entry.name === "string" && entry.name) || termId,
-                  commandPreview: typeof entry.command === "string" ? truncateText(entry.command, 56) : undefined,
-                  isRunning: liveTerm ? liveTerm.status === "running" : entry.status === "running",
-                  exitCode: liveTerm ? liveTerm.lastExitCode : typeof entry.exitCode === "number" ? entry.exitCode : null,
+                  commandPreview:
+                    typeof entry.command === "string" ? truncateText(entry.command, 56) : undefined,
+                  isRunning: liveTerm
+                    ? liveTerm.status === "running"
+                    : step.status === "running" || (Boolean(turn.isLive) && entryRunning),
+                  exitCode: liveTerm ? liveTerm.lastExitCode : entryExitCode,
                 })
               }
               if (waitResults.length === 0) {
@@ -1474,16 +1550,49 @@ const AgentTurnCardInner = function AgentTurnCard({
                   }
                 }
                 for (const termId of argIds) {
-                  if (seenTerminalIds.has(termId)) continue
-                  seenTerminalIds.add(termId)
                   const liveTerm = terminalById.get(termId)
-                  terminalItems.push({
-                    terminalId: termId,
+                  upsertTerminalItem(termId, {
                     label: liveTerm?.name || termId,
                     isRunning: liveTerm ? liveTerm.status === "running" : step.status === "running",
                     exitCode: liveTerm?.lastExitCode ?? null,
                   })
                 }
+              }
+            } else if (cleanTool === "terminal_read") {
+              const termId =
+                (typeof resObj.terminalId === "string" && resObj.terminalId) ||
+                (typeof argsObj.terminal_id === "string" && argsObj.terminal_id) ||
+                ""
+              if (termId && terminalItemById.has(termId)) {
+                const liveTerm = terminalById.get(termId)
+                const resRunning = resObj.status === "running"
+                const exitCode = liveTerm
+                  ? liveTerm.lastExitCode
+                  : typeof resObj.lastExitCode === "number"
+                    ? resObj.lastExitCode
+                    : typeof resObj.exitCode === "number"
+                      ? resObj.exitCode
+                      : undefined
+                upsertTerminalItem(termId, {
+                  isRunning: liveTerm
+                    ? liveTerm.status === "running"
+                    : step.status === "running" || (Boolean(turn.isLive) && resRunning),
+                  exitCode,
+                })
+              }
+            } else if (cleanTool === "terminal_close") {
+              const termId =
+                (typeof resObj.terminalId === "string" && resObj.terminalId) ||
+                (typeof argsObj.terminal_id === "string" && argsObj.terminal_id) ||
+                ""
+              if (termId && terminalItemById.has(termId)) {
+                const liveTerm = terminalById.get(termId)
+                upsertTerminalItem(termId, {
+                  isRunning: liveTerm ? liveTerm.status === "running" : false,
+                  exitCode:
+                    liveTerm?.lastExitCode ??
+                    (typeof resObj.exitCode === "number" ? resObj.exitCode : undefined),
+                })
               }
             }
           }
