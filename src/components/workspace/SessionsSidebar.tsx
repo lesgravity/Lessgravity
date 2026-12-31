@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type DragEvent, type MouseEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from "react"
 import {
   CheckSquare,
   ChevronRight,
@@ -188,6 +188,7 @@ function SessionRow({
 
   return (
     <div
+      data-active-session={active ? "1" : undefined}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData(SESSIONS_DRAG_MIME, JSON.stringify(bulkTargets))
@@ -378,16 +379,36 @@ export function SessionsSidebar({
   const [bulkBusy, setBulkBusy] = useState(false)
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null)
 
+  const listContainerRef = useRef<HTMLDivElement>(null)
   const GENERAL_GROUP_KEY = "__general__"
   const hasActiveSearch = Boolean(sessionSearch.trim())
-  const generalCollapsed = hasActiveSearch ? false : Boolean(collapsedProjects[GENERAL_GROUP_KEY])
-  const validProjIds = new Set(projects.map((p) => p.id))
-  const unassigned = filteredSessions.filter((s) => !s.projectId || !validProjIds.has(s.projectId))
+  const validProjIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects])
+  const unassigned = useMemo(
+    () => filteredSessions.filter((s) => !s.projectId || !validProjIds.has(s.projectId)),
+    [filteredSessions, validProjIds]
+  )
+  const activeOrRunningProjectIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const s of sessions) {
+      if (s.id === activeSessionId || s.status === "running") {
+        if (s.projectId && validProjIds.has(s.projectId)) {
+          ids.add(s.projectId)
+        } else {
+          ids.add(GENERAL_GROUP_KEY)
+        }
+      }
+    }
+    return ids
+  }, [sessions, activeSessionId, validProjIds])
+  const generalLockedOpen = hasActiveSearch || activeOrRunningProjectIds.has(GENERAL_GROUP_KEY)
+  const generalCollapsed = generalLockedOpen ? false : Boolean(collapsedProjects[GENERAL_GROUP_KEY])
 
   const visibleSessionOrder = useMemo(() => {
     const order: string[] = []
     for (const proj of projects) {
-      if (!hasActiveSearch && collapsedProjects[proj.id] !== false) continue
+      const projLockedOpen = hasActiveSearch || activeOrRunningProjectIds.has(proj.id)
+      const projCollapsed = projLockedOpen ? false : collapsedProjects[proj.id] !== false
+      if (projCollapsed) continue
       for (const s of filteredSessions) {
         if (s.projectId === proj.id) order.push(s.id)
       }
@@ -396,7 +417,18 @@ export function SessionsSidebar({
       for (const s of unassigned) order.push(s.id)
     }
     return order
-  }, [projects, collapsedProjects, filteredSessions, unassigned, generalCollapsed, hasActiveSearch])
+  }, [projects, collapsedProjects, filteredSessions, unassigned, generalCollapsed, hasActiveSearch, activeOrRunningProjectIds])
+
+  useEffect(() => {
+    if (!activeSessionId) return
+    const frame = requestAnimationFrame(() => {
+      const el = listContainerRef.current?.querySelector<HTMLElement>('[data-active-session="1"]')
+      if (el) {
+        el.scrollIntoView({ block: "nearest", behavior: "auto" })
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [activeSessionId])
 
   useEffect(() => {
     const validIds = new Set(sessions.map((s) => s.id))
@@ -562,7 +594,7 @@ export function SessionsSidebar({
   return (
     <div
       style={fullWidth ? undefined : { width }}
-      className={`${fullWidth ? "w-full h-full" : "shrink-0"} border-r border-white/[0.07] bg-[#0a0b10] flex flex-col min-w-0 lg-panel-left relative`}
+      className={`${fullWidth ? "w-full h-full" : "shrink-0"} border-r border-white/[0.07] bg-[#0a0b10] flex flex-col min-w-0 lg-panel-left relative z-20 overflow-hidden`}
     >
       <div className="px-3 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -676,7 +708,7 @@ export function SessionsSidebar({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto p-2 space-y-2">
+      <div ref={listContainerRef} className="flex-1 overflow-y-auto p-2 space-y-2">
         {loading && projects.length === 0 && sessions.length === 0 ? (
           <BootSplash
             variant="compact"
@@ -722,7 +754,8 @@ export function SessionsSidebar({
               ) {
                 return null
               }
-              const collapsed = hasActiveSearch ? false : collapsedProjects[proj.id] !== false
+              const projLockedOpen = hasActiveSearch || activeOrRunningProjectIds.has(proj.id)
+              const collapsed = projLockedOpen ? false : collapsedProjects[proj.id] !== false
               const shortPath = proj.rootPath
                 ? proj.rootPath.split(/[\\/]/).filter(Boolean).slice(-2).join("/")
                 : ""
@@ -735,13 +768,22 @@ export function SessionsSidebar({
                 <div key={proj.id} className="space-y-1">
                   <div
                     {...makeDropHandlers(proj.id, proj.id)}
-                    onClick={() => onToggleProjectCollapse(proj.id)}
-                    className={`group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl border cursor-pointer transition ${
+                    onClick={() => {
+                      if (projLockedOpen) return
+                      onToggleProjectCollapse(proj.id)
+                    }}
+                    className={`group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl border transition ${
+                      projLockedOpen ? "cursor-default" : "cursor-pointer"
+                    } ${
                       isDropTarget
                         ? "bg-white/[0.12] border-white/[0.45] ring-1 ring-white/30"
                         : "bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06]"
                     }`}
-                    title={proj.rootPath || proj.name}
+                    title={
+                      activeOrRunningProjectIds.has(proj.id)
+                        ? `${proj.rootPath || proj.name} — ${L("папка открыта, пока внутри активная или запущенная сессия", "folder stays open while an active or running session is inside")}`
+                        : proj.rootPath || proj.name
+                    }
                   >
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       {selectionMode && projSessionIds.length > 0 && (
@@ -877,16 +919,28 @@ export function SessionsSidebar({
                   className="space-y-1"
                 >
                   <div
-                    onClick={() => onToggleProjectCollapse(GENERAL_GROUP_KEY)}
-                    className={`group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl border cursor-pointer transition ${
+                    onClick={() => {
+                      if (generalLockedOpen) return
+                      onToggleProjectCollapse(GENERAL_GROUP_KEY)
+                    }}
+                    className={`group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl border transition ${
+                      generalLockedOpen ? "cursor-default" : "cursor-pointer"
+                    } ${
                       isGeneralDropTarget
                         ? "bg-white/[0.12] border-white/[0.45] ring-1 ring-white/30"
                         : "bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06]"
                     }`}
-                    title={L(
-                      "Общие сессии (без привязки к проекту — независимые настройки)",
-                      "General sessions (not linked to a project — independent settings)"
-                    )}
+                    title={
+                      activeOrRunningProjectIds.has(GENERAL_GROUP_KEY)
+                        ? L(
+                            "Общие сессии — группа открыта, пока внутри активная или запущенная сессия",
+                            "General sessions — stays open while an active or running session is inside"
+                          )
+                        : L(
+                            "Общие сессии (без привязки к проекту — независимые настройки)",
+                            "General sessions (not linked to a project — independent settings)"
+                          )
+                    }
                   >
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       {selectionMode && unassignedIds.length > 0 && (

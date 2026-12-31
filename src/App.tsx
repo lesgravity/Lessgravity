@@ -3231,6 +3231,7 @@ export function App() {
           <div className={tab === "workspace" ? "h-full w-full lg-view-enter" : "hidden"}>
             <ErrorBoundary sectionName={t("nav.workspace")}>
               <WorkspaceView
+                key={`${activeProfile?.id || ""}:${client.baseUrl}`}
                 client={client}
                 isAdmin={isAdmin}
                 quotas={auth.user.quotas}

@@ -1610,7 +1610,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                     type="button"
                     onClick={() => onInspectSubagent?.(item.subagentId)}
                     disabled={!onInspectSubagent}
-                    className={`group/sub inline-flex items-center gap-2 max-w-full rounded-xl border px-2.5 py-1.5 text-left transition ${
+                    className={`group/sub inline-flex items-center gap-2 max-w-full overflow-hidden rounded-xl border px-2.5 py-1.5 text-left transition ${
                       onInspectSubagent ? "cursor-pointer" : "cursor-default"
                     } ${
                       item.status === "running"
@@ -1629,8 +1629,8 @@ const AgentTurnCardInner = function AgentTurnCard({
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     )}
                     <Bot className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                    <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="text-xs font-medium text-zinc-100 truncate max-w-[180px]">
+                    <div className="flex-1 min-w-0 overflow-hidden flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-zinc-100 truncate min-w-0 max-w-[180px]">
                         {item.label}
                       </span>
                       {typeof item.stepCount === "number" && item.stepCount > 0 && (
@@ -1639,7 +1639,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                         </span>
                       )}
                       {item.model && (
-                        <span className="hidden sm:inline font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 truncate max-w-[130px]">
+                        <span className="hidden sm:inline font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 truncate min-w-0 max-w-[130px]">
                           {item.model}
                         </span>
                       )}
@@ -1663,7 +1663,7 @@ const AgentTurnCardInner = function AgentTurnCard({
                     type="button"
                     onClick={() => onInspectTerminal?.(item.terminalId)}
                     disabled={!onInspectTerminal}
-                    className={`group/term inline-flex items-center gap-2 max-w-full rounded-xl border px-2.5 py-1.5 text-left transition ${
+                    className={`group/term inline-flex items-center gap-2 max-w-full overflow-hidden rounded-xl border px-2.5 py-1.5 text-left transition ${
                       onInspectTerminal ? "cursor-pointer" : "cursor-default"
                     } ${
                       item.isRunning
@@ -1682,12 +1682,12 @@ const AgentTurnCardInner = function AgentTurnCard({
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     )}
                     <Terminal className="w-3.5 h-3.5 text-emerald-300/80 shrink-0" />
-                    <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="text-xs font-medium text-zinc-100 truncate max-w-[160px]">
+                    <div className="flex-1 min-w-0 overflow-hidden flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-zinc-100 truncate min-w-0 max-w-[160px]">
                         {item.label}
                       </span>
                       {item.commandPreview && (
-                        <span className="hidden sm:inline font-mono text-[10px] text-zinc-400 truncate max-w-[170px]">
+                        <span className="hidden sm:inline font-mono text-[10px] text-zinc-400 truncate min-w-0 max-w-[170px]">
                           {item.commandPreview}
                         </span>
                       )}

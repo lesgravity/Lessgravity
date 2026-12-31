@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import {
   Bot,
   Braces,
@@ -25,6 +25,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  PanelLeftOpen,
   PanelRightClose,
   Paperclip,
   RefreshCw,
@@ -254,6 +255,11 @@ export type SandboxInspectorTab =
 interface SandboxInspectorProps {
   width: number
   fullWidth?: boolean
+  expandedFullChat?: boolean
+  panelRef?: RefObject<HTMLDivElement | null>
+  showSessionsOpenButton?: boolean
+  onOpenSessionsPane?: () => void
+  sessionsCount?: number
   client: EngineApiClient
   activeSessionId: string | null
   sandboxFiles: SandboxFileItem[]
@@ -307,6 +313,11 @@ interface SandboxInspectorProps {
 export function SandboxInspector({
   width,
   fullWidth = false,
+  expandedFullChat = false,
+  panelRef,
+  showSessionsOpenButton = false,
+  onOpenSessionsPane,
+  sessionsCount = 0,
   client,
   activeSessionId,
   sandboxFiles,
@@ -940,11 +951,29 @@ export function SandboxInspector({
 
   return (
     <div
-      style={fullWidth ? undefined : { width }}
-      className={`${fullWidth ? "w-full h-full" : "shrink-0"} border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0 lg-panel-right`}
+      ref={panelRef}
+      style={fullWidth || expandedFullChat ? undefined : { width }}
+      className={`${
+        fullWidth ? "w-full h-full" : expandedFullChat ? "flex-1 min-w-0 h-full" : "shrink-0"
+      } relative z-[35] border-l border-white/[0.07] bg-[#0c0d14] flex flex-col min-w-0 overflow-hidden lg-panel-right`}
     >
       {/* Header with Files / Git / Terminals / Subagents switcher (balanced compact pills so labels never clip) */}
-      <div className="px-2 py-2 border-b border-white/[0.06] flex items-center justify-between gap-1 min-w-0">
+      <div className="px-2 py-2 border-b border-white/[0.06] flex items-center justify-between gap-1 min-w-0 shrink-0">
+        {showSessionsOpenButton && onOpenSessionsPane && (
+          <button
+            type="button"
+            onClick={onOpenSessionsPane}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-white/[0.1] bg-[#131522] hover:bg-[#1a1d30] text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer shrink-0 mr-0.5"
+            title={L("Открыть панель сессий", "Open sessions sidebar")}
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5 text-violet-400" />
+            {sessionsCount > 0 && (
+              <span className="px-1 rounded bg-violet-500/20 text-violet-300 font-mono text-[10px]">
+                {sessionsCount}
+              </span>
+            )}
+          </button>
+        )}
         <div className="flex-1 min-w-0 flex items-center gap-0.5 p-0.5 rounded-lg bg-[#090a10] border border-white/[0.06]">
           {canUseSandbox && (
             <>
@@ -1058,14 +1087,25 @@ export function SandboxInspector({
           <button
             type="button"
             onClick={onToggleExpandWidth}
-            className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+            className={`inline-flex items-center gap-1 rounded-lg transition cursor-pointer shrink-0 ${
+              isWideExpanded
+                ? "px-2 py-1 bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/35 text-violet-100 text-[11px] font-medium"
+                : "p-1.5 text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06]"
+            }`}
             title={
               isWideExpanded
-                ? L("Вернуть обычную ширину панели", "Restore sidebar width")
-                : L("Развернуть панель на большую часть экрана", "Expand sidebar width")
+                ? L("Вернуть раздельный вид с чатом", "Restore split view with chat")
+                : L("Развернуть панель на весь чат", "Expand panel to cover entire chat")
             }
           >
-            {isWideExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            {isWideExpanded ? (
+              <>
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>{L("Чат", "Chat")}</span>
+              </>
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
           </button>
         )}
         <button

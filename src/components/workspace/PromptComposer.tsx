@@ -839,10 +839,10 @@ export function PromptComposer({
           }`}
         />
 
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 sm:gap-1.5 pt-1.5 sm:pt-2.5 border-t border-white/[0.06] mt-1 sm:mt-2">
-          <div className="contents sm:flex sm:flex-nowrap sm:items-center sm:gap-1.5 sm:min-w-0 sm:flex-1">
+        <div className="relative flex flex-wrap items-center gap-1 sm:gap-1.5 pt-1.5 sm:pt-2.5 border-t border-white/[0.06] mt-1 sm:mt-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
             {/* Model & Orchestrator Picker */}
-            <div className="relative min-w-0 shrink">
+            <div className="relative sm:static min-w-0 shrink">
               <button
                 type="button"
                 onClick={() => togglePicker("model")}
@@ -875,7 +875,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "model" && (
-                <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-11 z-50 w-auto sm:w-[420px] sm:max-w-[min(85vw,calc(100vw-2rem))] max-h-[60dvh] sm:max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-pop-in">
+                <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-full sm:mb-2 z-50 w-auto sm:w-[min(420px,100%)] sm:max-w-full max-h-[60dvh] sm:max-h-[440px] rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 flex flex-col overflow-hidden lg-pop-in">
                   <div className="p-2 border-b border-white/[0.07]">
                     <div className="flex items-center gap-2 rounded-xl border border-white/[0.09] bg-black/40 focus-within:border-white/[0.22] px-2.5 py-1.5 transition-colors">
                       <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -1042,7 +1042,7 @@ export function PromptComposer({
 
             {/* Effort Picker */}
             {activeEfforts.length > 0 && currentEffort && (
-              <div className="relative shrink-0">
+              <div className="relative sm:static shrink-0">
                 <button
                   type="button"
                   onClick={() => togglePicker("effort")}
@@ -1055,7 +1055,7 @@ export function PromptComposer({
                 </button>
 
                 {openPicker === "effort" && (
-                  <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-11 z-50 w-auto sm:w-60 sm:max-w-[calc(100vw-2rem)] max-h-[60dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
+                  <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-full sm:mb-2 z-50 w-auto sm:w-[min(240px,100%)] sm:max-w-full max-h-[60dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                     <div className="px-2.5 py-1 text-[10px] font-medium text-zinc-400 border-b border-white/[0.07]">
                       {L("Уровень размышлений (Effort)", "Reasoning effort")}
                     </div>
@@ -1108,7 +1108,7 @@ export function PromptComposer({
                 } as unknown as HarnessRecord)
               const isExternal = selectedHarness !== "vanilla"
               return (
-                <div className="relative shrink-0">
+                <div className="relative sm:static shrink-0">
                   <button
                     type="button"
                     onClick={() => togglePicker("harness")}
@@ -1143,7 +1143,7 @@ export function PromptComposer({
                   </button>
 
                   {openPicker === "harness" && (
-                    <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-11 z-50 w-auto sm:w-72 sm:max-w-[calc(100vw-2rem)] max-h-[62dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
+                    <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:left-0 sm:bottom-full sm:mb-2 z-50 w-auto sm:w-[min(288px,100%)] sm:max-w-full max-h-[62dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                       <div className="px-2.5 py-1 text-[10px] font-medium text-zinc-400 border-b border-white/[0.07] flex items-center justify-between">
                         <span>{L("Агентная оболочка (Harness)", "Agent harness")}</span>
                         <span className="text-[9px] text-zinc-500">
@@ -1336,7 +1336,7 @@ export function PromptComposer({
             })()}
 
             {/* Permission Level Picker */}
-            <div className="relative min-w-0 shrink">
+            <div className="relative sm:static min-w-0 shrink">
               <button
                 type="button"
                 onClick={() => togglePicker("perm")}
@@ -1374,7 +1374,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "perm" && (
-                <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-11 z-50 w-auto sm:w-72 sm:max-w-[calc(100vw-2rem)] max-h-[60dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
+                <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-full sm:mb-2 z-50 w-auto sm:w-[min(288px,100%)] sm:max-w-full max-h-[60dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-1.5 space-y-1 lg-pop-in">
                   <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] text-zinc-400 border-b border-white/[0.07]">
                     <span>{L("Уровень разрешений", "Permission level")}</span>
                     {canUsePcBridge && window.lessgravityDesktop ? (
@@ -1447,7 +1447,7 @@ export function PromptComposer({
           <div className="flex items-center gap-1 sm:gap-1.5 ml-auto shrink-0">
           {/* Context Window Meter + manual compaction (auto-compaction kicks in at the threshold) */}
           {context && (
-            <div className="relative shrink-0">
+            <div className="relative sm:static shrink-0">
               <button
                 type="button"
                 onClick={() => togglePicker("context")}
@@ -1471,7 +1471,7 @@ export function PromptComposer({
               </button>
 
               {openPicker === "context" && (
-                <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-11 z-50 w-auto sm:w-80 sm:max-w-[calc(100vw-2rem)] max-h-[62dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
+                <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-full sm:mb-2 z-50 w-auto sm:w-[min(320px,100%)] sm:max-w-full max-h-[62dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-zinc-100">{L("Контекст модели", "Model context")}</span>
                     <span className="text-[10px] text-zinc-400 tabular-nums">
@@ -1644,7 +1644,7 @@ export function PromptComposer({
               </button>
             )}
             {onQueueWithTrigger && (
-              <div className="relative shrink-0">
+              <div className="relative sm:static shrink-0">
                 <button
                   type="button"
                   onClick={() => togglePicker("schedule")}
@@ -1670,7 +1670,7 @@ export function PromptComposer({
                 </button>
 
                 {openPicker === "schedule" && (
-                  <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-11 z-50 w-auto sm:w-[376px] sm:max-w-[calc(100vw-2rem)] max-h-[68dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
+                  <div className="fixed inset-x-3 bottom-[7.2rem] sm:inset-x-auto sm:absolute sm:right-0 sm:bottom-full sm:mb-2 z-50 w-auto sm:w-[min(376px,100%)] sm:max-w-full max-h-[68dvh] overflow-y-auto rounded-2xl border border-white/[0.14] bg-[#12131f] shadow-2xl shadow-black/80 p-3 space-y-2.5 lg-pop-in">
                     <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <CalendarClock className="w-4 h-4 text-amber-300 shrink-0" />

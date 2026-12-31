@@ -1132,6 +1132,8 @@ export interface UserAgentPreferences {
   autoRotateOn429?: boolean
   autoRefreshOn401?: boolean
   autoSkipOn403?: boolean
+  lastSessionId?: string
+  lastSessionUpdatedAt?: number
 }
 
 export type GitProviderKind = "github" | "gitlab" | "bitbucket" | "gitea" | "custom"

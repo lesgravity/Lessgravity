@@ -6,9 +6,10 @@ export function useResizableWidth(storageKey: string, defaultWidth: number, min:
     try {
       const saved = Number(localStorage.getItem(storageKey))
       if (Number.isFinite(saved) && saved >= min) {
-        const dynamicMax =
-          typeof window !== "undefined" ? Math.max(max, Math.round(window.innerWidth * 0.85)) : max
-        return Math.min(saved, dynamicMax)
+        const viewportCap =
+          typeof window !== "undefined" ? Math.max(min, Math.round(window.innerWidth * 0.85)) : max
+        const effectiveMax = Math.min(max, viewportCap)
+        return Math.max(min, Math.min(saved, effectiveMax))
       }
     } catch {
       // ignore
@@ -46,8 +47,12 @@ export function ResizeHandle({
   max?: number | (() => number)
   /** Called once on pointerup with the final clamped width */
   onCommit?: (finalWidth: number) => void
-  /** Optional hook called during drag with exact raw pointer width & clamped width (e.g. nav collapse threshold) */
-  onDragRawWidth?: (rawWidth: number, clampedWidth: number) => boolean | void
+  /** Optional hook called during drag with exact raw pointer width & clamped width (e.g. nav collapse / full-expand threshold) */
+  onDragRawWidth?: (
+    rawWidth: number,
+    clampedWidth: number,
+    meta: { startWidth: number }
+  ) => boolean | void
   /** Legacy incremental delta callback (used only if onCommit is not provided) */
   onDelta?: (deltaPx: number) => void
   onReset?: () => void
@@ -142,7 +147,7 @@ export function ResizeHandle({
         sess.latestClamped = clamped
 
         if (onDragRawWidthRef.current) {
-          const handled = onDragRawWidthRef.current(rawWidth, clamped)
+          const handled = onDragRawWidthRef.current(rawWidth, clamped, { startWidth: sess.startWidth })
           if (handled === true) return
         }
 
@@ -176,7 +181,7 @@ export function ResizeHandle({
         endDrag(false)
         onReset?.()
       }}
-      className="relative w-1.5 -mx-[3px] shrink-0 cursor-col-resize group z-20 flex items-center justify-center touch-none"
+      className="relative w-1.5 -mx-[3px] shrink-0 cursor-col-resize group z-[36] flex items-center justify-center touch-none"
     >
       <div
         className={`w-[2px] h-full transition-colors duration-150 ${

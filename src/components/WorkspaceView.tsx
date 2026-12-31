@@ -141,6 +141,7 @@ import type {
   SubagentRunSummary,
   SubagentTranscriptEntry,
   UnifiedModel,
+  UserAgentPreferences,
   UserQuotas,
 } from "../types"
 
@@ -159,6 +160,60 @@ interface WorkspaceViewProps {
 }
 
 const LAST_SESSION_ID_KEY = "lg:lastSessionId"
+const LAST_SESSION_TS_KEY = "lg:lastSessionIdTs"
+const COLLAPSED_PROJECTS_KEY = "lg:collapsedProjects"
+const SANDBOX_EXPANDED_KEY = "lg:panel:sandboxExpanded"
+const MIN_CHAT_PANE_WIDTH = 340
+
+function normalizeServerScope(baseUrl: string): string {
+  return String(baseUrl || "")
+    .trim()
+    .replace(/\/+$/, "")
+    .toLowerCase()
+}
+
+function getScopedLastSessionKey(baseUrl: string): string {
+  const scope = normalizeServerScope(baseUrl)
+  return scope ? `${LAST_SESSION_ID_KEY}:${scope}` : LAST_SESSION_ID_KEY
+}
+
+function readLocalLastSession(baseUrl: string): { id: string | null; updatedAt: number } {
+  try {
+    const scopedRaw = localStorage.getItem(getScopedLastSessionKey(baseUrl))
+    if (scopedRaw) {
+      if (scopedRaw.startsWith("{")) {
+        const parsed = JSON.parse(scopedRaw) as { id?: unknown; updatedAt?: unknown }
+        const id = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : null
+        const updatedAt = typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0
+        if (id) return { id, updatedAt }
+      } else if (scopedRaw.trim()) {
+        return { id: scopedRaw.trim(), updatedAt: 0 }
+      }
+    }
+    const legacyId = localStorage.getItem(LAST_SESSION_ID_KEY)?.trim() || null
+    const legacyTs = Number(localStorage.getItem(LAST_SESSION_TS_KEY) || "0") || 0
+    return { id: legacyId, updatedAt: legacyTs }
+  } catch {
+    return { id: null, updatedAt: 0 }
+  }
+}
+
+function writeLocalLastSession(baseUrl: string, sessionId: string | null, updatedAt = Date.now()): void {
+  try {
+    const scopedKey = getScopedLastSessionKey(baseUrl)
+    if (sessionId) {
+      localStorage.setItem(scopedKey, JSON.stringify({ id: sessionId, updatedAt }))
+      localStorage.setItem(LAST_SESSION_ID_KEY, sessionId)
+      localStorage.setItem(LAST_SESSION_TS_KEY, String(updatedAt))
+    } else {
+      localStorage.removeItem(scopedKey)
+      localStorage.removeItem(LAST_SESSION_ID_KEY)
+      localStorage.removeItem(LAST_SESSION_TS_KEY)
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function WorkspaceView({
   client,
@@ -198,7 +253,27 @@ export function WorkspaceView({
   const initialReadyFiredRef = useRef(false)
   const onInitialReadyRef = useRef(onInitialReady)
   onInitialReadyRef.current = onInitialReady
-  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({})
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(COLLAPSED_PROJECTS_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed as Record<string, boolean>
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return {}
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLLAPSED_PROJECTS_KEY, JSON.stringify(collapsedProjects))
+    } catch {
+      // ignore
+    }
+  }, [collapsedProjects])
   const [projectModalState, setProjectModalState] = useState<{
     open: boolean
     project: AgentProject | null
@@ -375,7 +450,20 @@ export function WorkspaceView({
   }, [isMobile])
   const sessionsPanel = useResizableWidth("lg:panel:sessionsWidth", 256, 190, 440)
   const sandboxPanel = useResizableWidth("lg:panel:sandboxWidth", 380, 280, 1400)
-  const preExpandSandboxWidthRef = useRef<number>(380)
+  const [sandboxExpanded, setSandboxExpanded] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      window.innerWidth >= 768 &&
+      localStorage.getItem("lg:panel:showSandbox") === "true" &&
+      localStorage.getItem(SANDBOX_EXPANDED_KEY) === "true"
+  )
+  const sandboxExpandedRef = useRef(sandboxExpanded)
+  sandboxExpandedRef.current = sandboxExpanded
+  const workspaceContainerRef = useRef<HTMLDivElement>(null)
+  const sandboxPanelElRef = useRef<HTMLDivElement>(null)
+  const preExpandSandboxWidthRef = useRef<number>(Math.min(460, Math.max(320, sandboxPanel.width || 380)))
+  const lastSessionServerSyncRef = useRef<string | null>(null)
+  const lastSessionSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastEscAtRef = useRef<number>(0)
   const editMsgTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [rightPanelTab, setRightPanelTab] = useState<SandboxInspectorTab>(
@@ -431,9 +519,61 @@ export function WorkspaceView({
   const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null)
   const dragDepthRef = useRef(0)
 
+  const setSandboxExpandedWithPersist = useCallback((next: boolean) => {
+    sandboxExpandedRef.current = next
+    setSandboxExpanded(next)
+    try {
+      localStorage.setItem(SANDBOX_EXPANDED_KEY, String(next))
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const getChatAndSandboxAvailableWidth = useCallback((): number => {
+    const containerWidth = workspaceContainerRef.current?.clientWidth
+    if (typeof containerWidth === "number" && containerWidth > 0) {
+      const sessionsOccupied = !isMobile && showSessionsPane ? sessionsPanel.width : 0
+      return Math.max(320, containerWidth - sessionsOccupied)
+    }
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280
+    const sessionsOccupied = !isMobile && showSessionsPane ? sessionsPanel.width : 0
+    return Math.max(320, vw - 220 - sessionsOccupied)
+  }, [isMobile, showSessionsPane, sessionsPanel.width])
+
+  const getMaxSplitSandboxWidth = useCallback((): number => {
+    const avail = getChatAndSandboxAvailableWidth()
+    return Math.max(280, avail - MIN_CHAT_PANE_WIDTH)
+  }, [getChatAndSandboxAvailableWidth])
+
+  useEffect(() => {
+    if (isMobile || !showSandboxPane || sandboxExpanded) return
+    const clampIfNeeded = () => {
+      const maxSplit = getMaxSplitSandboxWidth()
+      if (sandboxPanel.width > maxSplit) {
+        sandboxPanel.setWidth(maxSplit)
+      }
+    }
+    clampIfNeeded()
+    const el = workspaceContainerRef.current
+    if (typeof ResizeObserver !== "undefined" && el) {
+      const ro = new ResizeObserver(clampIfNeeded)
+      ro.observe(el)
+      return () => ro.disconnect()
+    }
+    window.addEventListener("resize", clampIfNeeded)
+    return () => window.removeEventListener("resize", clampIfNeeded)
+  }, [isMobile, showSandboxPane, sandboxExpanded, sandboxPanel.width, sandboxPanel.setWidth, getMaxSplitSandboxWidth])
+
   function toggleSandboxPane(next: boolean) {
     setShowSandboxPane(next)
-    localStorage.setItem("lg:panel:showSandbox", String(next))
+    if (!next) {
+      setSandboxExpandedWithPersist(false)
+    }
+    try {
+      localStorage.setItem("lg:panel:showSandbox", String(next))
+    } catch {
+      // ignore
+    }
   }
 
   const activeSession = useMemo(
@@ -742,23 +882,95 @@ export function WorkspaceView({
             .get<{ harnesses: HarnessRecord[] }>("/api/harnesses")
             .catch(() => ({ harnesses: [] }))
         : Promise.resolve({ harnesses: [] as HarnessRecord[] })
+      const userPrefsPromise =
+        opts?.isInitialBoot && !activeSessionIdRef.current
+          ? client
+              .get<{ preferences?: Partial<UserAgentPreferences> }>("/api/user/preferences")
+              .catch(() => ({ preferences: undefined }))
+          : Promise.resolve({ preferences: undefined as Partial<UserAgentPreferences> | undefined })
 
-      const sessRes = await client.get<{ sessions: AgentSession[]; projects?: AgentProject[] }>("/api/sessions")
-      setSessions(sessRes.sessions)
+      const [sessRes, userPrefsRes] = await Promise.all([
+        client.get<{ sessions: AgentSession[]; projects?: AgentProject[] }>("/api/sessions"),
+        userPrefsPromise,
+      ])
+      let loadedSessions = Array.isArray(sessRes.sessions) ? sessRes.sessions : []
       if (Array.isArray(sessRes.projects)) setProjects(sessRes.projects)
       setLoadError(null)
 
       let bootDetailsPromise: Promise<void> | null = null
-      if (!activeSessionIdRef.current && sessRes.sessions.length > 0) {
-        const savedId = localStorage.getItem(LAST_SESSION_ID_KEY)
-        const preferredSession =
-          (savedId ? sessRes.sessions.find((s) => s.id === savedId) : undefined) || sessRes.sessions[0]
+      if (!activeSessionIdRef.current && loadedSessions.length > 0) {
+        const localSaved = readLocalLastSession(client.baseUrl)
+        const serverSavedId =
+          typeof userPrefsRes.preferences?.lastSessionId === "string" &&
+          userPrefsRes.preferences.lastSessionId.trim()
+            ? userPrefsRes.preferences.lastSessionId.trim()
+            : null
+        const serverSavedTs =
+          typeof userPrefsRes.preferences?.lastSessionUpdatedAt === "number" &&
+          Number.isFinite(userPrefsRes.preferences.lastSessionUpdatedAt)
+            ? userPrefsRes.preferences.lastSessionUpdatedAt
+            : 0
+
+        const candidateIds: string[] = []
+        if (localSaved.id && serverSavedId && localSaved.id !== serverSavedId) {
+          if (serverSavedTs > localSaved.updatedAt) {
+            candidateIds.push(serverSavedId, localSaved.id)
+          } else {
+            candidateIds.push(localSaved.id, serverSavedId)
+          }
+        } else {
+          if (localSaved.id) candidateIds.push(localSaved.id)
+          if (serverSavedId && !candidateIds.includes(serverSavedId)) candidateIds.push(serverSavedId)
+        }
+
+        let preferredSession: AgentSession | undefined
+        for (const candId of candidateIds) {
+          const found = loadedSessions.find((s) => s.id === candId)
+          if (found) {
+            preferredSession = found
+            break
+          }
+        }
+
+        if (!preferredSession && candidateIds.length > 0) {
+          for (const candId of candidateIds) {
+            try {
+              const single = await client.get<{ session?: AgentSession }>(
+                `/api/sessions/${encodeURIComponent(candId)}?messagesLimit=1`
+              )
+              if (single?.session?.id) {
+                preferredSession = single.session
+                if (!loadedSessions.some((s) => s.id === single.session!.id)) {
+                  loadedSessions = [single.session, ...loadedSessions]
+                }
+                break
+              }
+            } catch {
+              // Saved session may have been deleted — try next candidate or fallback
+            }
+          }
+        }
+
+        if (!preferredSession) {
+          preferredSession = loadedSessions[0]
+        }
+
+        setSessions(loadedSessions)
         skipNextSessionEffectIdRef.current = preferredSession.id
         activeSessionIdRef.current = preferredSession.id
         pendingInstantScrollRef.current = true
         setSessionLoading(true)
         setActiveSessionId(preferredSession.id)
-        localStorage.setItem(LAST_SESSION_ID_KEY, preferredSession.id)
+        const restoredTs =
+          preferredSession.id === localSaved.id && localSaved.updatedAt > 0
+            ? localSaved.updatedAt
+            : preferredSession.id === serverSavedId && serverSavedTs > 0
+              ? serverSavedTs
+              : Date.now()
+        writeLocalLastSession(client.baseUrl, preferredSession.id, restoredTs)
+        if (preferredSession.id === serverSavedId) {
+          lastSessionServerSyncRef.current = preferredSession.id
+        }
         setSelectedModel(preferredSession.model || "auto")
         const prefRuntime = normalizeClientHarnessId(preferredSession.runtime)
         setSelectedHarness(prefRuntime)
@@ -766,6 +978,8 @@ export function WorkspaceView({
           resolveHarnessTargetFor(prefRuntime, preferredSession.metadata?.harnessTarget)
         )
         bootDetailsPromise = loadSessionDetails(preferredSession.id, { jumpToBottom: true }).catch(() => {})
+      } else {
+        setSessions(loadedSessions)
       }
 
       const [modelsRes, appRes, harnessesRes] = await Promise.all([
@@ -781,7 +995,7 @@ export function WorkspaceView({
       if (Array.isArray(harnessesRes.harnesses) && harnessesRes.harnesses.length > 0) {
         setHarnesses(harnessesRes.harnesses)
         // Reconcile default target once harness capabilities arrive on initial boot
-        const activeSess = sessRes.sessions.find((s) => s.id === activeSessionIdRef.current)
+        const activeSess = loadedSessions.find((s) => s.id === activeSessionIdRef.current)
         if (activeSess) {
           const rt = normalizeClientHarnessId(activeSess.runtime)
           setSelectedHarnessTarget(
@@ -1673,6 +1887,7 @@ export function WorkspaceView({
       if (modelsRefreshTimerRef.current) clearTimeout(modelsRefreshTimerRef.current)
       if (harnessesRefreshTimerRef.current) clearTimeout(harnessesRefreshTimerRef.current)
       if (sandboxRefreshTimerRef.current) clearTimeout(sandboxRefreshTimerRef.current)
+      if (lastSessionSyncTimerRef.current) clearTimeout(lastSessionSyncTimerRef.current)
     }
   }, [client])
 
@@ -1709,9 +1924,56 @@ export function WorkspaceView({
     }
   }, [client, activeSessionId, selectedSubagentId])
 
+  // Keep parent folders expanded whenever the active session or any running session is inside them
+  useEffect(() => {
+    const validProjIds = new Set(projects.map((p) => p.id))
+    const openProjIds = new Set<string>()
+    let openGeneral = false
+    for (const s of sessions) {
+      if (s.id === activeSessionId || s.status === "running") {
+        if (s.projectId && validProjIds.has(s.projectId)) {
+          openProjIds.add(s.projectId)
+        } else {
+          openGeneral = true
+        }
+      }
+    }
+    if (openProjIds.size === 0 && !openGeneral) return
+    setCollapsedProjects((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const pid of openProjIds) {
+        if (next[pid] !== false) {
+          next[pid] = false
+          changed = true
+        }
+      }
+      if (openGeneral && next["__general__"]) {
+        next["__general__"] = false
+        changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [activeSessionId, sessions, projects])
+
   useEffect(() => {
     if (activeSessionId) {
-      localStorage.setItem(LAST_SESSION_ID_KEY, activeSessionId)
+      const now = Date.now()
+      writeLocalLastSession(client.baseUrl, activeSessionId, now)
+      if (lastSessionServerSyncRef.current !== activeSessionId) {
+        if (lastSessionSyncTimerRef.current) clearTimeout(lastSessionSyncTimerRef.current)
+        const targetSid = activeSessionId
+        lastSessionSyncTimerRef.current = setTimeout(() => {
+          lastSessionSyncTimerRef.current = null
+          lastSessionServerSyncRef.current = targetSid
+          client
+            .patch("/api/user/preferences", {
+              lastSessionId: targetSid,
+              lastSessionUpdatedAt: now,
+            })
+            .catch(() => {})
+        }, 350)
+      }
       if (skipNextSessionEffectIdRef.current === activeSessionId) {
         skipNextSessionEffectIdRef.current = null
         return
@@ -2648,10 +2910,16 @@ export function WorkspaceView({
       await client.del(`/api/sessions/${id}`)
       delete draftsRef.current[id]
       delete attachmentDraftsRef.current[id]
-      setSessions((prev) => prev.filter((s) => s.id !== id))
+      const remaining = sessions.filter((s) => s.id !== id)
+      setSessions(remaining)
       if (activeSessionId === id) {
         sessionLoadSeqRef.current += 1
-        setActiveSessionId(null)
+        const nextId = remaining[0]?.id ?? null
+        if (!nextId) {
+          writeLocalLastSession(client.baseUrl, null)
+          client.patch("/api/user/preferences", { lastSessionId: "", lastSessionUpdatedAt: Date.now() }).catch(() => {})
+        }
+        setActiveSessionId(nextId)
         setMessages([])
         setActiveTempDir(null)
         setContextStatus(null)
@@ -2684,7 +2952,12 @@ export function WorkspaceView({
       setSessions(remaining)
       if (activeSessionId && deletedSet.has(activeSessionId)) {
         sessionLoadSeqRef.current += 1
-        setActiveSessionId(remaining[0]?.id ?? null)
+        const nextId = remaining[0]?.id ?? null
+        if (!nextId) {
+          writeLocalLastSession(client.baseUrl, null)
+          client.patch("/api/user/preferences", { lastSessionId: "", lastSessionUpdatedAt: Date.now() }).catch(() => {})
+        }
+        setActiveSessionId(nextId)
         setMessages([])
         setActiveTempDir(null)
         setContextStatus(null)
@@ -4126,8 +4399,12 @@ export function WorkspaceView({
         })
       }}
       onToggleProjectCollapse={(id) =>
-        // undefined = default collapsed, so the first click must expand
-        setCollapsedProjects((prev) => ({ ...prev, [id]: prev[id] === false }))
+        setCollapsedProjects((prev) => ({
+          ...prev,
+          // "__general__" defaults to expanded (undefined/false = open, true = collapsed);
+          // project folders default to collapsed (undefined/true = collapsed, false = open).
+          [id]: id === "__general__" ? !Boolean(prev[id]) : prev[id] === false,
+        }))
       }
       onOpenProjectModal={(project) => setProjectModalState({ open: true, project })}
       onCreateSession={(projectId) => {
@@ -4162,8 +4439,10 @@ export function WorkspaceView({
     />
   )
 
+  const isSandboxFullChat = !isMobile && showSandboxPane && sandboxExpanded
+
   return (
-    <div className="h-full flex overflow-hidden relative">
+    <div ref={workspaceContainerRef} className="h-full flex overflow-hidden relative">
       {showSessionsPane &&
         (isMobile ? (
           <div
@@ -4192,7 +4471,9 @@ export function WorkspaceView({
 
       {/* Main Agent Chat Center (with Drag & Drop support for images and files) */}
       <div
-        className="flex-1 flex flex-col min-w-0 bg-[#09090d] relative"
+        className={`${
+          isSandboxFullChat ? "hidden" : "flex-1 flex flex-col"
+        } min-w-0 bg-[#09090d] relative isolate z-0 overflow-x-clip`}
         onDragEnter={(e) => {
           const types = e.dataTransfer?.types
           if (types?.includes("Files") || types?.includes(SANDBOX_DRAG_MIME)) {
@@ -4257,8 +4538,8 @@ export function WorkspaceView({
         )}
 
         {/* Compact Top Session Bar */}
-        <div className="h-9 sm:h-11 px-2 sm:px-3.5 border-b border-white/[0.14] bg-[#0c0d16] shadow-[0_4px_16px_rgba(0,0,0,0.55)] relative z-30 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <div className="h-9 sm:h-11 px-2 sm:px-3.5 border-b border-white/[0.14] bg-[#0c0d16] shadow-[0_4px_16px_rgba(0,0,0,0.55)] relative z-30 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 min-w-0 overflow-hidden">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
             {(!showSessionsPane || isMobile) && (
               <button
                 type="button"
@@ -5359,6 +5640,11 @@ export function WorkspaceView({
           <SandboxInspector
             width={sandboxPanel.width}
             fullWidth={isMobile}
+            expandedFullChat={isSandboxFullChat}
+            panelRef={sandboxPanelElRef}
+            showSessionsOpenButton={isSandboxFullChat && !showSessionsPane}
+            onOpenSessionsPane={() => setShowSessionsPane(true)}
+            sessionsCount={sessions.length}
             client={client}
             activeSessionId={activeSessionId}
             sandboxFiles={sandboxFiles}
@@ -5438,17 +5724,29 @@ export function WorkspaceView({
               undefined
             }
             sandboxPath={activeSession?.sandboxPath || undefined}
-            isWideExpanded={
-              typeof window !== "undefined" && sandboxPanel.width >= Math.round(window.innerWidth * 0.58)
-            }
+            isWideExpanded={isSandboxFullChat}
             onToggleExpandWidth={() => {
-              const vw = typeof window !== "undefined" ? window.innerWidth : 1280
-              const wideTarget = Math.max(640, Math.round(vw * 0.68))
-              if (sandboxPanel.width >= Math.round(vw * 0.58)) {
-                sandboxPanel.setWidth(Math.max(280, Math.min(wideTarget - 120, preExpandSandboxWidthRef.current || 380)))
+              if (sandboxExpandedRef.current) {
+                setSandboxExpandedWithPersist(false)
+                const maxSplit = getMaxSplitSandboxWidth()
+                const restored = Math.max(
+                  280,
+                  Math.min(maxSplit, preExpandSandboxWidthRef.current || 380)
+                )
+                sandboxPanel.setWidth(restored)
+                if (sandboxPanelElRef.current) {
+                  sandboxPanelElRef.current.style.width = `${restored}px`
+                }
               } else {
-                preExpandSandboxWidthRef.current = sandboxPanel.width
-                sandboxPanel.setWidth(wideTarget)
+                const maxSplit = getMaxSplitSandboxWidth()
+                preExpandSandboxWidthRef.current = Math.max(
+                  280,
+                  Math.min(maxSplit, sandboxPanel.width || 380)
+                )
+                setSandboxExpandedWithPersist(true)
+                if (sandboxPanelElRef.current) {
+                  sandboxPanelElRef.current.style.width = ""
+                }
               }
             }}
           />
@@ -5474,14 +5772,63 @@ export function WorkspaceView({
           <>
             <ResizeHandle
               side="left"
+              panelRef={sandboxPanelElRef}
               min={280}
-              max={() =>
-                typeof window !== "undefined"
-                  ? Math.max(620, Math.round(window.innerWidth * 0.84))
-                  : 1200
-              }
-              onCommit={sandboxPanel.setWidth}
-              onReset={sandboxPanel.reset}
+              max={() => getMaxSplitSandboxWidth()}
+              onDragRawWidth={(rawWidth, clampedWidth, { startWidth }) => {
+                const avail = getChatAndSandboxAvailableWidth()
+                const maxSplit = Math.max(280, avail - MIN_CHAT_PANE_WIDTH)
+                const startedExpanded = startWidth >= avail - 40
+                const expandTriggerWidth = startedExpanded
+                  ? Math.max(280, startWidth - 32)
+                  : Math.min(avail - 120, maxSplit + 72)
+                const unexpandThreshold = startedExpanded
+                  ? Math.max(280, startWidth - 80)
+                  : Math.max(280, expandTriggerWidth - 24)
+                if (sandboxExpandedRef.current) {
+                  if (rawWidth <= unexpandThreshold) {
+                    setSandboxExpandedWithPersist(false)
+                    const nextW = Math.max(280, Math.min(maxSplit, Math.round(rawWidth)))
+                    if (sandboxPanelElRef.current) {
+                      sandboxPanelElRef.current.style.width = `${nextW}px`
+                    }
+                    return false
+                  }
+                  if (sandboxPanelElRef.current) {
+                    sandboxPanelElRef.current.style.width = ""
+                  }
+                  return true
+                }
+                if (rawWidth >= expandTriggerWidth) {
+                  preExpandSandboxWidthRef.current = Math.max(
+                    280,
+                    Math.min(maxSplit, sandboxPanel.width || 380)
+                  )
+                  setSandboxExpandedWithPersist(true)
+                  if (sandboxPanelElRef.current) {
+                    sandboxPanelElRef.current.style.width = ""
+                  }
+                  return true
+                }
+                if (sandboxPanelElRef.current) {
+                  sandboxPanelElRef.current.style.width = `${clampedWidth}px`
+                }
+                return true
+              }}
+              onCommit={(finalWidth) => {
+                if (sandboxExpandedRef.current) {
+                  if (sandboxPanelElRef.current) {
+                    sandboxPanelElRef.current.style.width = ""
+                  }
+                  return
+                }
+                const clamped = Math.max(280, Math.min(getMaxSplitSandboxWidth(), finalWidth))
+                sandboxPanel.setWidth(clamped)
+              }}
+              onReset={() => {
+                setSandboxExpandedWithPersist(false)
+                sandboxPanel.reset()
+              }}
             />
             {inspectorNode}
           </>
