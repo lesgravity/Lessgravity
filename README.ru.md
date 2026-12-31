@@ -27,6 +27,7 @@
 </p>
 
 <p align="center">
+  <a href="#обзор-интерфейса">Обзор</a> ·
   <a href="#возможности">Возможности</a> ·
   <a href="#быстрый-старт">Быстрый старт</a> ·
   <a href="#подключение-к-движку">Подключение</a> ·
@@ -39,6 +40,41 @@
 ---
 
 **Lessgravity** — кросс-ИИ харнесс (десктопное Electron- и веб-приложение) для работы с ИИ-агентами, подписками, локальными LLM, API-ключами, подключаемыми CLI-харнессами, MCP-серверами и изолированными песочницами. Сам агент, единый API-шлюз, пулы аккаунтов, прокси, очереди сообщений и файлы живут в **[Lessgravity Engine](https://github.com/lesgravity/lessgravity-engine)** (Docker + PostgreSQL на вашем ПК или VPS) — поэтому задачи продолжают выполняться 24/7, даже если вы закроете клиент или выключите компьютер.
+
+## Обзор интерфейса
+
+<p align="center">
+  <img src="assets/demo/01-workspace-harnesses-git.gif" alt="Lessgravity Workspace — 5 CLI-харнессов, субагенты и развёрнутый Git Diff" width="100%" />
+  <br>
+  <sub><strong>Рабочее пространство и 5 CLI-харнессов:</strong> Vanilla, Claude Code, Codex, OpenCode и Gemini CLI · Параллельные субагенты · Трекер плана · Развёрнутый Git Diff</sub>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/demo/02-accounts-local-llm.gif" alt="Все ИИ-подписки, API-балансы и Local Ollama" width="100%" />
+      <br>
+      <sub><strong>Все ИИ-аккаунты и локальные LLM</strong> — подписки OAuth, балансы API и Local Ollama в 1 клик</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/demo/03-visual-orchestrator.gif" alt="Визуальный граф-оркестратор моделей и API-шлюз" width="100%" />
+      <br>
+      <sub><strong>Визуальный граф-оркестратор</strong> — маршрутизация моделей, балансировка квот и авто-failover</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/demo/04-vpn-plugins-mcp.gif" alt="Встроенный sing-box VPN, плагины и MCP-серверы" width="100%" />
+      <br>
+      <sub><strong>sing-box VPN, плагины и MCP</strong> — 1 IP на провайдера, нативные плагины и standalone MCP-серверы</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/demo/05-quotas-analytics.gif" alt="Дашборд живых квот и мультивалютной аналитики" width="100%" />
+      <br>
+      <sub><strong>Живые квоты и аналитика</strong> — контроль лимитов в реальном времени, графики токенов и расходы</sub>
+    </td>
+  </tr>
+</table>
 
 ## Возможности
 
@@ -99,7 +135,7 @@ CI (`.github/workflows/release-desktop.yml`) проверяет типы, соб
 ## Структура проекта
 
 ```text
-├── assets/                   # фирменная иконка Tensegrity-L (icon.png)
+├── assets/                   # фирменная иконка Tensegrity-L (icon.png) и демо-GIF для README (demo/)
 ├── build/                    # иконки пакетов (.icns / .ico / .png)
 ├── electron/
 │   ├── main.ts               # окно, IPC, меню, нативный Drag-and-Drop, автообновление

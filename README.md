@@ -27,6 +27,7 @@
 </p>
 
 <p align="center">
+  <a href="#preview">Preview</a> ·
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#connecting-to-the-engine">Connect</a> ·
@@ -39,6 +40,41 @@
 ---
 
 **Lessgravity** is a cross-AI agent harness and desktop (Electron) / web application for working with AI agents, subscriptions, local LLMs, API keys, pluggable CLI harnesses, MCP servers, and isolated sandboxes. The agent core, unified API gateway, account pools, proxies, message queues, and workspace files all live in **[Lessgravity Engine](https://github.com/lesgravity/lessgravity-engine)** (Docker + PostgreSQL on your PC or VPS) — so tasks keep running 24/7 even when you close the client or shut down your computer.
+
+## Preview
+
+<p align="center">
+  <img src="assets/demo/01-workspace-harnesses-git.gif" alt="Lessgravity Workspace — 5 CLI Harnesses, Subagents & Expanded Git Diff" width="100%" />
+  <br>
+  <sub><strong>Agent Workspace &amp; 5 CLI Harnesses:</strong> Vanilla, Claude Code, Codex, OpenCode &amp; Gemini CLI · Parallel Subagents · Plan Tracker · Expanded Git Diff</sub>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/demo/02-accounts-local-llm.gif" alt="Unified AI Accounts, API Balances & Local Ollama" width="100%" />
+      <br>
+      <sub><strong>All AI Accounts &amp; Local LLMs</strong> — OAuth subscriptions, API balances &amp; 1-click Local Ollama</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/demo/03-visual-orchestrator.gif" alt="Visual Graph Orchestrator & Unified API Gateway" width="100%" />
+      <br>
+      <sub><strong>Visual Graph Orchestrator</strong> — drag-and-drop model routing, quota balancing &amp; auto-failover</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/demo/04-vpn-plugins-mcp.gif" alt="Built-in sing-box VPN Router, Plugins & Standalone MCP" width="100%" />
+      <br>
+      <sub><strong>sing-box VPN, Plugins &amp; MCP</strong> — 1 IP per provider, native plugins &amp; standalone MCP servers</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/demo/05-quotas-analytics.gif" alt="Live Quotas & Multi-Currency Spend Analytics" width="100%" />
+      <br>
+      <sub><strong>Live Quotas &amp; Analytics</strong> — real-time 5h/weekly quotas, token charts &amp; multi-currency spend</sub>
+    </td>
+  </tr>
+</table>
 
 ## Features
 
@@ -99,7 +135,7 @@ CI (`.github/workflows/release-desktop.yml`) runs type checks, builds Windows / 
 ## Project Structure
 
 ```text
-├── assets/                   # Signature Tensegrity-L icon (icon.png)
+├── assets/                   # Signature Tensegrity-L icon (icon.png) & README demo GIFs (demo/)
 ├── build/                    # Packaged app icons (.icns / .ico / .png)
 ├── electron/
 │   ├── main.ts               # Window lifecycle, IPC, menus, native drag-and-drop, auto-updater
